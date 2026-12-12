@@ -92,9 +92,24 @@ function useLoad<T>(key: string, revision: number, load: () => Promise<T>, enabl
   return result.key === key ? result : { key, loading: enabled };
 }
 
-function Status({ result, retry }: { result: { value?: unknown; error?: string; loading: boolean }; retry: () => void }) {
-  return result.error ? <p role="alert" className="muted">{result.error} <Button onClick={retry}>Retry</Button></p>
-    : result.loading && result.value === undefined ? <p role="status" className="muted">Loading…</p> : null;
+function useSlowOperation(pending: boolean, identity?: string) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (!pending) return;
+    const timer = window.setTimeout(() => setSlow(true), 3000);
+    return () => window.clearTimeout(timer);
+  }, [pending, identity]);
+  return pending && slow;
+}
+
+function Status({ result, retry, label = 'data' }: { result: { value?: unknown; error?: string; loading: boolean; refreshing?: boolean }; retry: () => void; label?: string }) {
+  const pending = result.loading || !!result.refreshing;
+  const slow = useSlowOperation(pending);
+  return result.error ? <p role="alert" className="connection-error">{result.error}{result.value !== undefined && ' Showing previously loaded data.'} <Button onClick={retry}>Retry</Button></p>
+    : pending && (result.value === undefined || slow) ? <p role="status" className="muted">{slow
+      ? `Still waiting for ${label}. You can continue browsing.`
+      : label === 'data' ? 'Loading…' : `Loading ${label}…`}</p> : null;
 }
 
 type Revisions = {
@@ -761,7 +776,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
   const launching = useRef(false);
   useBackLayer(!!selected, () => setSelected(undefined));
   const queue = useLoad('youtube-home', actions.revisions.youtube, async () => {
-    const status = await actions.api.youtubeStatus().catch(() => undefined);
+    const status = await actions.api.youtubeStatus();
     if (!status?.connected) return [];
     return (await actions.api.youtubeQueue()).items;
   });
@@ -782,7 +797,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     <HomeShelf {...actions} view="live" title="Recently Opened Channels" />
     <HomeShelf {...actions} view="resume" title="Continue Watching" />
     <HomeShelf {...actions} view="next" title="Watch Next" extra={cards} extraCount={cards?.length ?? 0} />
-    {queue.error && <p role="alert">YouTube Watch Next unavailable. <Button onClick={actions.retry}>Retry</Button></p>}
+    {queue.error && <p role="alert">YouTube Watch Next unavailable: {queue.error} <Button onClick={() => actions.refreshTopic('youtube')}>Retry</Button></p>}
     {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued queueChanged={actions.retry} />}
   </div>;
 }
@@ -838,7 +853,7 @@ function HomeShelf({ api, grantId, revisions, retry, open, play, favorite, notic
     catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
-  return <><Shelf title={title}>{!result.value?.length && <Status result={result} retry={retry} />}{result.value?.length
+  return <><Shelf title={title}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} />}{result.value?.length
       ? result.value.map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} grantId={grantId} catalogId={row.catalog_id}
         progress={view === 'resume' && row.item.progress != null && row.item.progress > 0 && row.item.progress < 1 ? row.item.progress : undefined}
         caption={homeCardCaption(view, row)}
@@ -1044,7 +1059,9 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
     lastLiveChannels.set(memoryKey(category), { id: next.id, limit });
     setPreview(next);
   }
+  const slowRefresh = useSlowOperation(refreshing);
   async function refresh() {
+    if (refreshing) return;
     setRefreshing(true);
     try { if (category === 'favorites') await api.favorites(kind, 0, true, sort); else await api.refresh(kind, category || undefined); retry(); notice(''); }
     catch (e) { notice(errorText(e)); }
@@ -1063,12 +1080,13 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
     <div className="browse-actions" role="group" aria-label="Browse actions">
-    <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} disabled={refreshing} onClick={() => void refresh()}><RefreshCw /></IconButton>
+    <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} aria-disabled={refreshing} data-focus-id="browse-refresh" onClick={() => void refresh()}><RefreshCw /></IconButton>
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
     <BrowseOrderControls kind={kind} sort={sort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'}
       changeSort={sort => { updatePrefs({ sort }); setLimit(100); }}
       changePin={pinFavorites => { updatePrefs({ pinFavorites }); setLimit(100); }} /></div></Heading>
+    {refreshing && <p role="status" className="muted">{slowRefresh ? 'The portal is taking longer than usual. You can continue browsing.' : 'Refreshing from the portal…'}</p>}
     <div className={live ? 'live-layout' : 'browse-layout'}>
       <aside className="panel categories" data-browse-pane="categories">
         <header><h3>Categories{visibleCategories && ` (${visibleCategories.length})`}</h3>
@@ -1087,7 +1105,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
       <section data-browse-pane={live ? 'channels' : 'results'} className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
         <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
         <Status result={result} retry={retry} />
-        {!items.length && !result.loading && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
+        {!items.length && !result.loading && !result.error && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
         {live ? items.map(item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
           const selected = selectedChannelId === item.id;
@@ -1201,6 +1219,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const [scanRunning, setScanRunning] = useState(false);
   const runningRef = useRef(false);
   const [scanError, setScanError] = useState('');
+  const slowScan = useSlowOperation(scanRunning);
   const [heldChannel, setHeldChannel] = useState<ServerItem>();
   useBackLayer(!!heldChannel, () => setHeldChannel(undefined));
   const channelList = useRef<HTMLElement>(null);
@@ -1230,7 +1249,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
       await api.archive(channel.id, selectedDay.date, true);
       setArchiveRevision(value => value + 1);
     } catch (error) {
-      setScanError(errorText(error));
+      setScanError(`${channel.title} · ${selectedDay.heading}: ${errorText(error)}`);
     } finally {
       runningRef.current = false;
       setScanRunning(false);
@@ -1255,8 +1274,8 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
           <IconButton label="Refresh selected catch-up guide" aria-busy={scanRunning} aria-disabled={scanRunning || !channel} data-list-config="" onClick={() => void refreshAvailability()}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton>
         </div>
         <small>Channels with advertised or verified recordings</small>
-        {scanRunning && <small role="status">Refreshing selected channel and date…</small>}
-        {scanError && <small role="alert">{scanError}</small>}
+        {scanRunning && <small role="status">{slowScan ? 'Still waiting for the portal. You can change channels or leave this screen.' : 'Refreshing selected channel and date…'}</small>}
+        {scanError && <small role="alert">{scanError} Previously loaded recordings are retained.</small>}
         <Status result={channelsResult} retry={retry} />
         <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
           <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }} onHold={() => setHeldChannel(item)}
@@ -1274,7 +1293,8 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
             <IconButton label="Next day" disabled={currentDay >= days.length - 1} onClick={() => setDayIndex(Math.min(days.length - 1, currentDay + 1))}><ChevronRight /></IconButton>
           </div>
           <h3>{selectedDay.heading} · Recorded programs</h3>
-          <Status result={archive} retry={() => setArchiveRevision(value => value + 1)} />
+          <Status result={archive} retry={() => setArchiveRevision(value => value + 1)} label="recorded programmes" />
+          {archive.value?.stale && <p role="status" className="muted">Showing cached recordings. Refresh from the portal may be pending or unavailable.</p>}
           {archive.value?.items.map(program => {
             const range = `${formatTime(program.start)} – ${formatTime(program.end)}`;
             const selection = { kind: 'catchup', id: channel.id, date: selectedDay.date, program: program.id } as const;
@@ -1288,7 +1308,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
                 label={`Download ${program.title}`} notice={notice} after={openDownloads} />}
             </div>;
           })}
-          {!archive.loading && !archive.error && !archive.value?.items.length && <Empty>No archived programmes for this date.</Empty>}
+          {!archive.loading && !archive.error && !archive.value?.stale && !archive.value?.items.length && <Empty>No archived programmes for this date.</Empty>}
           <small>Recording availability and retention are provided by your portal.</small>
         </> : <Empty>Select a catch-up channel.</Empty>}
       </section>
@@ -1405,8 +1425,14 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
   </div>;
 }
 
-function GuideView({ api, id, revision, retry, onCurrentChange }: { api: ServerApi; id: string; revision: number; retry: () => void; onCurrentChange: (channelId: string, title?: string) => void }) {
-  const result = useLoad('epg-' + id, revision, () => api.epg(id));
+function GuideView({ api, id, revision, onCurrentChange }: { api: ServerApi; id: string; revision: number; retry: () => void; onCurrentChange: (channelId: string, title?: string) => void }) {
+  const [guideRetry, setGuideRetry] = useState(0);
+  const forceGuide = useRef(false);
+  const result = useLoad('epg-' + id, revision + guideRetry, () => {
+    const force = forceGuide.current; forceGuide.current = false;
+    return api.epg(id, force);
+  });
+  const retryGuide = () => { forceGuide.current = true; setGuideRetry(value => value + 1); };
   const [now, setNow] = useState(() => Date.now() / 1000);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now() / 1000), 30_000);
@@ -1418,7 +1444,7 @@ function GuideView({ api, id, revision, retry, onCurrentChange }: { api: ServerA
   useEffect(() => { onCurrentChange(id, current?.title); }, [id, current?.title, onCurrentChange]);
   const upcoming = programs.filter(program => program.start > now);
   const range = (program: { start: number; end: number }) => `${time(program.start)} – ${time(program.end)}`;
-  return <><Status result={result} retry={retry} />{result.value?.refresh_failed && <p className="muted">Showing cached guide; refresh failed.</p>}
+  return <><Status result={result} retry={retryGuide} label="programme guide" />{result.value?.refresh_failed && <p role="alert" className="connection-error">Showing cached guide; the portal could not refresh it. <Button onClick={retryGuide}>Retry guide</Button></p>}
     {current && <><p className="muted">{current.title}</p><div className="epg-progress">
       <span>{range(current)}</span><Meter value={(now - current.start) / (current.end - current.start)} /><span className="accent">Live</span>
     </div></>}
@@ -1564,7 +1590,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
       {kind === 'series' && <IconButton data-focus-id="detail-watch-next" className={`detail-icon-action ${current.watch_next_tracked ? 'selected' : ''}`}
         label={current.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'} aria-pressed={!!current.watch_next_tracked} aria-disabled={busy || !watch.value} aria-busy={busy}
         onClick={() => { if (watch.value) void mark(() => api.changeWatchNext(item.id, current.watch_next_tracked ? 'hide' : 'add')); }}><WatchNextGlyph /></IconButton>}
-    </div><Status result={details} retry={retry} />
+    </div><Status result={details} retry={retry} label="title details" />
     {(parsed?.synopsis || year || parsed?.director || parsed?.cast) && <section className="title-details" aria-label="Title details">
       {parsed?.synopsis && <><h3>Synopsis</h3><p id="series-synopsis" className={`synopsis${kind === 'series' && !synopsisExpanded ? ' synopsis-collapsed' : ''}`} style={{ whiteSpace: synopsisExpanded || kind === 'movie' ? 'pre-wrap' : undefined }}>{parsed.synopsis}</p>
         {kind === 'series' && <button className="synopsis-toggle" aria-expanded={synopsisExpanded} aria-controls="series-synopsis" onClick={() => setSynopsisExpanded(value => !value)}>{synopsisExpanded ? 'Show less' : 'Show more'}</button>}</>}
@@ -1574,7 +1600,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
         {parsed?.cast && <><dt>Cast</dt><dd>{parsed.cast}</dd></>}
       </dl>}
     </section>}
-  </div></section>{kind === 'series' && <><Status result={series} retry={retry} />
+  </div></section>{kind === 'series' && <><Status result={series} retry={retry} label="episodes" />
     <div className="episode-layout"><div className="panel season-list"><header><h4>Seasons{series.value && ` (${seasons.size})`}</h4>
       <IconButton data-focus-id="refresh-episodes" className="detail-icon-action" label={busy || series.loading ? 'Refreshing episodes…' : 'Refresh episodes'} aria-disabled={busy || series.loading} aria-busy={busy || series.loading} onClick={() => void refresh()}><RefreshCw /></IconButton></header>
       {[...seasons].map(([id, seasonEpisodes], index) => <Button selectOnFocus key={id} data-focus-id={'season:' + id} primary={id === currentSeason} aria-pressed={id === currentSeason} autoFocus={id === currentSeason}
@@ -2230,6 +2256,7 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
   const play = !!(state?.playWhenReady && state.status !== 'error' && state.status !== 'ended');
   const failed = !state || state.status === 'error';
   const busyStatus = !!state && ['loading', 'buffering'].includes(state.status);
+  const slowPlayback = useSlowOperation(busyStatus, selectionKey + ':' + state?.status);
   const seekableMode = selection.kind !== 'live';
 
   useEffect(() => {
@@ -2295,7 +2322,7 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
 
   const retryButton = <Button onClick={() => send?.({ type: 'retry' })}>Retry</Button>;
   const status = failed ? <div className="tv-status" role="alert">{state?.error ?? 'Playback unavailable'} {(!live || full) && retryButton}</div>
-    : busyStatus ? <div className="tv-status" role="status">{state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div> : null;
+    : busyStatus ? <div className="tv-status" role="status">{slowPlayback ? (state.status === 'loading' ? 'Still waiting to open the stream. You can go back or change channels.' : 'The stream is taking longer than usual to buffer. You can go back or change channels.') : state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div> : null;
 
   const positionMs = state?.positionMs ?? 0;
   const durationMs = state?.durationMs ?? 0;

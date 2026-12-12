@@ -35,7 +35,7 @@ export class ServerPlayback {
         let lease: Lease;
         try { lease = await this.api.start(selection, key, this.browser); }
         catch (error) {
-          if (error instanceof ServerError && !error.retryable) throw error;
+          if (error instanceof ServerError) throw error;
           // A transport failure can hide a successful server-side POST. Recover with the same key even if cancelled.
           lease = await this.api.start(selection, key, this.browser);
         }

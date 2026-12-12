@@ -79,6 +79,7 @@ export type Guide = { fetched: number; refresh_failed: boolean; programs: { star
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
+export type ArchiveGuide = { items: ArchiveProgram[]; stale?: boolean };
 export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode' | 'catchup'; archive?: { channel: string; channel_title: string; start: number }; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
 export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string } | Extract<Selection, { kind: 'catchup' }>;
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean; allow_http_media?: boolean };
@@ -102,8 +103,20 @@ export interface Transport {
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean, message?: string) {
     super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_client_token' && message ? message : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? message || 'This portal account already has an active stream.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+      code === 'portal_busy' ? 'The IPTV portal is handling another request. Retry shortly.' :
+      code === 'portal_timeout' ? 'The IPTV portal did not respond in time. Retry when ready.' :
+      code === 'portal_unreachable' ? 'Media Hub could not reach the IPTV portal. Check the provider connection.' :
+      code === 'portal_authentication' ? 'The IPTV portal rejected its credentials. Check Portal Management settings.' :
+      code === 'portal_invalid_response' ? 'The IPTV portal returned an invalid response. Retry shortly.' :
+      code === 'portal_http_error' ? (message && /^The IPTV portal returned HTTP [1-5][0-9]{2}\.$/.test(message) ? message : 'The IPTV portal returned an HTTP error.') :
+      code === 'portal_error' ? 'The upstream service could not complete this request. Retry shortly.' :
+      code === 'storage_error' ? 'Media Hub could not read or update its library. Retry; check server logs if this persists.' :
       status === 429 ? 'Portal is busy; try again' : status === 404 ? 'Item or session no longer available' :
-      'Server request failed');
+      status === 504 ? 'The upstream service timed out. Retry shortly.' :
+      status === 502 || status === 503 ? 'The upstream service is unavailable. Retry shortly.' :
+      status === 400 ? 'The server rejected this request.' :
+      status === 409 ? 'This operation conflicts with the current server state.' :
+      'Media Hub request failed (HTTP ' + status + ').');
   }
 }
 
@@ -267,8 +280,8 @@ export class ServerApi {
   }
   async archive(id: string, date: string, force = false) {
     const path = endpoint('catchup', {id,date});
-    if (!force) return this.call<{items: ArchiveProgram[]}>('GET', path);
-    const value = await this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', {id,date,force:true}));
+    if (!force) return this.call<ArchiveGuide>('GET', path);
+    const value = await this.call<ArchiveGuide>('GET', endpoint('catchup', {id,date,force:true}));
     this.reads.delete(path);
     this.reads.set(path, {expires: Date.now() + 60_000, promise: Promise.resolve(value)});
     if (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value!);

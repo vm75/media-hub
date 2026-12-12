@@ -116,8 +116,9 @@ export class BrowserServer implements ServerBridge {
             referrerPolicy: 'same-origin',
             signal: AbortSignal.timeout(120_000),
           });
-        } catch {
-          throw new Error('Server unavailable. Check the connection and retry.');
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'TimeoutError') throw new Error('Media Hub server did not respond in time. Retry shortly.');
+          throw new Error('Cannot reach the Media Hub server. Check the connection and retry.');
         }
         return { status: response.status, data: await response.json().catch(() => undefined) };
       },

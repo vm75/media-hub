@@ -129,7 +129,7 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
     } catch (e) {
       if (generation.current === id) {
         setState(old => {
-          const items = more && old.key === activeKey ? old.items : [];
+          const items = old.key === activeKey ? old.items : [];
           return { key: activeKey, items, next: token, loading: false, refreshing: false, error: message(e) };
         });
       }
@@ -236,7 +236,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
             {c.favorite && <Heart size={16} fill="currentColor" className="accent" aria-hidden="true" />}<strong>{c.title}</strong>
             <small className="subscription-count" title={c.video_count == null ? 'Video count unavailable' : 'Public videos'} aria-label={c.video_count == null ? 'Video count unavailable' : c.video_count.toLocaleString() + ' public videos'}>{c.video_count == null ? '—' : c.video_count.toLocaleString()}</small>
           </Button>)}
-        {subs.loading && <p role="status">Loading subscriptions…</p>}{subs.error && <p role="alert">{subs.error}</p>}
+        {subs.refreshing && <p role="status">Loading subscriptions… You can continue browsing.</p>}{subs.error && <p role="alert">{subs.error}{subs.items.length > 0 && ' Showing previously loaded subscriptions.'}</p>}
         {subs.next && <BrowseLoadMarker shown={subs.items.length} loadMore={() => void subs.fetchPage(true)} />}
         {subs.error && <Button onClick={() => void subs.fetchPage()}>Retry subscriptions</Button>}
       </aside><section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
@@ -255,8 +255,8 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
             }}><WatchNextGlyph /></IconButton>}
           </div>
         </div>}
-        {videos.loading && <p role="status">Loading videos…</p>}
-        {videos.error && <p role="alert">{videos.error} <Button onClick={() => void videos.fetchPage(!!videos.next)}>Retry videos</Button></p>}
+        {videos.refreshing && <p role="status">Loading videos… You can continue browsing.</p>}
+        {videos.error && <p role="alert">{videos.error}{videos.items.length > 0 && ' Showing previously loaded videos.'} <Button onClick={() => void videos.fetchPage(!!videos.next)}>Retry videos</Button></p>}
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
         {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={v.id} title={v.title} detail={v.channel + (v.watched ? ' · Watched' : '')}
           leading={<RowArtwork src={v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined} kind="video" />}
