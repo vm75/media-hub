@@ -52,7 +52,10 @@ async fn run() -> Result<(), String> {
     let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
     let startup = media_hub_core::diagnostics::Span::new("server.startup");
     let logo_index = config.database.with_extension("channel-logos.json");
-    let archive_time = archive::refresh_time()?;
+    // Bulk archive probing is opt-in. Normal browsing refreshes only the selected guide.
+    let archive_time = if std::env::var_os("MEDIA_HUB_CATCHUP_REFRESH_TIME").is_some() {
+        Some(archive::refresh_time()?)
+    } else { None };
     let app = state::App::new(config)?;
     let listener = tokio::net::TcpListener::bind(address).await
         .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
@@ -63,7 +66,9 @@ async fn run() -> Result<(), String> {
     for grant in app.default_grants() {
         if app.transfers.contains_key(&grant.account) { tokio::spawn(transfers::maintain(app.clone(),grant.clone())); }
         tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
-        tokio::spawn(archive::maintain(app.clone(), grant.clone(), archive_time.clone()));
+        if let Some(time)=archive_time.as_ref() {
+            tokio::spawn(archive::maintain(app.clone(), grant.clone(), time.clone()));
+        }
         tokio::spawn(media::maintain_favorites(app.clone(), grant));
     }
     drop(startup);

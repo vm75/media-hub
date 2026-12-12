@@ -1131,3 +1131,12 @@ html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="r
 html.tv .catchup-channel-rows { scrollbar-width:none; }
 html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 @media (max-width:650px) { .catchup-channel-rows { max-height:40dvh; } }
+
+/* Keep a real placeholder visible until valid artwork has loaded. */
+.artwork-placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text); opacity: .55; }
+.artwork-placeholder svg { width: 32%; height: 32%; max-width: 64px; max-height: 64px; }
+.artwork > .thumbnail:not(.is-loaded), .artwork > .thumbnail[hidden] { visibility: hidden; }
+.artwork:has(> .thumbnail.is-loaded:not([hidden])) > .artwork-placeholder { visibility: hidden; }
+.virtual-episode-rows { max-height: min(65dvh, 640px); overflow-y: auto; overflow-anchor: none; }
+.virtual-episode-rows .episode { height: 64px; min-height: 64px; box-sizing: border-box; overflow: hidden; }
+.virtual-episode-rows .episode > button:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

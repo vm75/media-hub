@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 19 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 20 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -214,10 +214,35 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             PRAGMA user_version=19;")?;
         tx.commit()?;
     }
+    if version < 20 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS archive_guide_cache(
+            scope TEXT NOT NULL, channel TEXT NOT NULL, day TEXT NOT NULL,
+            fetched INTEGER NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(scope,channel,day));
+            CREATE INDEX IF NOT EXISTS archive_guide_fetched ON archive_guide_cache(fetched);
+            PRAGMA user_version=20;")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
 impl Library {
+    /// Visibility must be checked before serving any cached response.
+    pub fn cached_archive_guide(&self, scope: &str, channel: &str, day: &str) -> Result<Option<(String,bool)>> {
+        self.db.query_row("SELECT payload, fetched <= unixepoch() AND
+            unixepoch()-fetched < CASE WHEN day >= date('now','localtime','-1 day') THEN 300 ELSE 86400 END
+            FROM archive_guide_cache WHERE scope=?1 AND channel=?2 AND day=?3",
+            params![scope,channel,day], |r| Ok((r.get(0)?,r.get(1)?))).optional()
+    }
+    pub fn save_archive_guide(&self, scope: &str, channel: &str, day: &str, payload: &str) -> Result<()> {
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("INSERT INTO archive_guide_cache VALUES(?1,?2,?3,unixepoch(),?4)
+            ON CONFLICT(scope,channel,day) DO UPDATE SET fetched=excluded.fetched,payload=excluded.payload",
+            params![scope,channel,day,payload])?;
+        tx.execute("DELETE FROM archive_guide_cache WHERE fetched < unixepoch()-2592000", [])?;
+        tx.commit()
+    }
     pub fn archive_availability(&self) -> Result<Vec<(String,String,bool)>> {
         let mut stmt = self.db.prepare("SELECT scope,channel,available FROM archive_availability")?;
         let rows = stmt.query_map([], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
@@ -542,7 +567,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),19);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),20);
     }
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {
@@ -713,5 +738,21 @@ mod catalog_v2_tests {
             assert_eq!(db.cached_metadata("a","series","s").unwrap().as_deref(),Some(r#"{"plot":"test"}"#));
         }
         std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod archive_guide_cache_tests {
+    use super::*;
+    #[test]
+    fn archive_guide_cache_is_scoped_and_retains_stale_and_empty_results() {
+        let db=Library::memory().unwrap();
+        let (day,_,_)=db.archive_clock().unwrap();
+        db.save_archive_guide("a","1",&day,"{\"items\":[]}").unwrap();
+        assert_eq!(db.cached_archive_guide("a","1",&day).unwrap(),Some(("{\"items\":[]}".into(),true)));
+        assert!(db.cached_archive_guide("b","1",&day).unwrap().is_none());
+        assert!(db.cached_archive_guide("a","2",&day).unwrap().is_none());
+        db.db.execute("UPDATE archive_guide_cache SET fetched=unixepoch()-90000",[]).unwrap();
+        assert_eq!(db.cached_archive_guide("a","1",&day).unwrap(),Some(("{\"items\":[]}".into(),false)));
     }
 }

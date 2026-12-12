@@ -3,7 +3,10 @@ import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv,
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, selectOnFocus, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; selectOnFocus?: boolean; ref?: Ref<HTMLButtonElement> }) {
-  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} onClick={event => {
+    if (props['aria-disabled'] === true || props['aria-disabled'] === 'true') { event.preventDefault(); return; }
+    props.onClick?.(event);
+  }} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
@@ -64,7 +67,8 @@ export function Meter({ value }: { value: number }) {
 
 export function Artwork({ item, progress, badge, watched }: { item: Media; progress?: number; badge?: boolean; watched?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
-    <Thumbnail src={item.artwork} />
+    <span className="artwork-placeholder" aria-hidden="true">{item.kind === 'Live TV' ? <Tv /> : item.kind === 'TV Series' ? <Clapperboard /> : item.kind === 'YouTube' ? <Play /> : <Film />}</span>
+    <Thumbnail src={item.artwork} fallback={item.fallbackArtwork} />
     {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span>{item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}</>}
     {watched && <span className="watched-badge">Watched</span>}
     {progress !== undefined && <Meter value={progress} />}

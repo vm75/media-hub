@@ -29,7 +29,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
     let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
-    let cached = app.reads.run(move |db| db.fresh_metadata(&account, &kind, &id))
+    let cached = app.reads.run(move |db| db.cached_metadata(&account, &kind, &id))
         .await.map_err(|_| Error::internal())?;
     let artwork_base = portal.artwork_base();
     if let Some(raw) = cached {
@@ -99,16 +99,61 @@ fn guide_json(g: media_hub_library::Guide) -> Value {
 }
 
 #[derive(Deserialize)]
-pub struct ArchiveQuery { id: String, date: String }
+pub struct ArchiveQuery { id: String, date: String, #[serde(default)] force: bool }
+
+async fn cached_archive(app: &Shared, scope: &str, q: &ArchiveQuery) -> Result<Option<(Value,bool)>> {
+    let (scope,id,date)=(scope.to_owned(),q.id.clone(),q.date.clone());
+    let row=app.reads.run(move |db|db.cached_archive_guide(&scope,&id,&date))
+        .await.map_err(|_|Error::internal())?;
+    Ok(row.and_then(|(raw,fresh)|serde_json::from_str(&raw).ok().map(|value|(value,fresh))))
+}
 
 pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ArchiveQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     archive_channel(&app, &grant, &q.id).await?;
     let portal = app.portal(&grant);
-    let mut connection = tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?;
+    let scope = portal.archive_scope();
+    let cached=cached_archive(&app,&scope,&q).await?;
+    if !q.force {
+        if let Some((value,fresh))=cached {
+            media_hub_core::diagnostics::log(format_args!("archive cache {}",if fresh {"hit"} else {"stale"}));
+            if !fresh {
+                let old=value.clone();
+                tokio::spawn(async move {
+                    if let Ok(updated)=refresh_archive(&app,&grant,&scope,q,true).await {
+                        if updated != old { app.events.publish(grant.account,None,"archive-guide"); }
+                    }
+                });
+            }
+            return Ok(Json(value));
+        }
+    }
+    media_hub_core::diagnostics::log(format_args!("archive cache miss or forced refresh"));
+    let value=tokio::spawn(async move {
+        refresh_archive(&app,&grant,&scope,q,false).await
+    }).await.map_err(|_|Error::internal())??;
+    Ok(Json(value))
+}
+
+async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQuery, background: bool) -> Result<Value> {
+    let portal=app.portal(grant);
+    let mut connection=if background {
+        portal.try_background_lock().ok_or_else(Error::busy)?
+    } else {
+        tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?
+    };
+    if portal.archive_scope()!=scope { return Err(Error::missing()); }
+    if !q.force {
+        if let Some((value,true))=cached_archive(app,scope,&q).await? {return Ok(value);}
+    }
     portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-    let rows = archive_guide(&portal, grant.profile, q.id, q.date).await?;
-    Ok(Json(json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>() })))
+    let rows=archive_guide(&portal,grant.profile,q.id.clone(),q.date.clone()).await?;
+    let value=json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>()});
+    let (scope,id,date,payload)=(scope.to_owned(),q.id,q.date,value.to_string());
+    app.store.run(move |db|db.save_archive_guide(&scope,&id,&date,&payload))
+        .await.map_err(|_|Error::internal())?;
+    drop(connection);
+    Ok(value)
 }
 
 pub(crate) async fn archive_channel(app: &Shared, grant: &Grant, id: &str) -> Result<Entry> {
@@ -139,7 +184,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
     let mut status = series_status(&app, grant.profile, &id).await?;
-    if status.episodes.is_empty() {
+    if status.episodes.is_empty() && !status.complete {
         // A cold catalog entry is not an empty show. Fetch on demand using
         // the same server-side worker and persistence as explicit refresh.
         refresh_series(app.clone(), grant.clone(), id.clone(), true).await?;
@@ -160,7 +205,7 @@ async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bo
         if only_if_empty {
             // Another client may have populated the hierarchy while we waited.
             let status = series_status(&app, grant.profile, &id).await?;
-            if !status.episodes.is_empty() { return Ok(status.episodes.len()); }
+            if status.complete || !status.episodes.is_empty() { return Ok(status.episodes.len()); }
         }
         portal.connect(&mut connection, grant.profile).await.map_err(|_| Error::portal())?;
         let (reply, done) = oneshot::channel();
@@ -319,8 +364,7 @@ pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: media_hub_
     let _trace=media_hub_core::diagnostics::Span::new("favorites.reconcile");
     media_hub_core::diagnostics::log(format_args!("favorites reconcile kind={}",kind_name(kind)));
     let portal=app.portal(grant);
-    let mut connection=tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock())
-        .await.map_err(|_|Error::busy())?;
+    let mut connection=portal.try_background_lock().ok_or_else(Error::busy)?;
     let account=portal.key.clone();
     let vod=kind!=media_hub_providers::stalker::Kind::Live;
     let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))
@@ -358,10 +402,12 @@ pub async fn maintain_favorites(app: Shared, grant: Grant) {
             if *shutdown.borrow() { return; }
             match reconcile_once(&app,&grant,kind).await {
                 Ok(done)=>complete &= done,
-                Err(_)=>{ complete=false; eprintln!("portal favorites sync deferred"); }
+                Err(_)=>{ complete=false; media_hub_core::diagnostics::log(format_args!("portal favorites sync deferred")); }
             }
         }
-        delay=std::time::Duration::from_secs(if complete {300} else {30});
+        delay=if complete {std::time::Duration::from_secs(300)} else {
+            (delay * 2).max(std::time::Duration::from_secs(30)).min(std::time::Duration::from_secs(300))
+        };
     }
 }
 

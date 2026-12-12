@@ -508,6 +508,17 @@ impl Portal {
         }))
     }
 
+    pub(crate) fn try_background_lock(&self) -> Option<MutexGuard<'_, Connection>> {
+        self.state.try_lock().ok()
+    }
+
+    pub(crate) async fn background_lock(&self) -> MutexGuard<'_, Connection> {
+        loop {
+            if let Some(guard)=self.try_background_lock() {return guard;}
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }
+
     pub async fn lock(&self) -> MutexGuard<'_, Connection> {
         let _trace = media_hub_core::diagnostics::Span::new("portal.lock_wait");
         self.state.lock().await
