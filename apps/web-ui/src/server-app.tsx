@@ -105,6 +105,7 @@ type Revisions = {
   seriesCatalog: number;
   series: number;
   epg: number;
+  archive: number;
   favorites: number;
   history: number;
   youtube: number;
@@ -115,7 +116,7 @@ type Revisions = {
 
 const initialRevisions: Revisions = {
   catalog: 0, counts: 0, liveCatalog: 0, movieCatalog: 0, seriesCatalog: 0,
-  series: 0, epg: 0, favorites: 0, history: 0, youtube: 0, transfers: 0, parental: 0, portals: 0,
+  series: 0, epg: 0, archive: 0, favorites: 0, history: 0, youtube: 0, transfers: 0, parental: 0, portals: 0,
 };
 
 function bumpAllRevisions(current: Revisions): Revisions {
@@ -127,6 +128,7 @@ function bumpAllRevisions(current: Revisions): Revisions {
     seriesCatalog: current.seriesCatalog + 1,
     series: current.series + 1,
     epg: current.epg + 1,
+    archive: current.archive + 1,
     favorites: current.favorites + 1,
     history: current.history + 1,
     youtube: current.youtube + 1,
@@ -150,7 +152,8 @@ function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
     movieCatalog: current.movieCatalog + (bumpCatalog || bumpFavorites || bumpWatch ? 1 : 0),
     seriesCatalog: current.seriesCatalog + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries ? 1 : 0),
     series: current.series + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries ? 1 : 0),
-    epg: current.epg + (topics.has('archive-guide') ? 1 : 0),
+    epg: current.epg,
+    archive: current.archive + (topics.has('archive-guide') ? 1 : 0),
     favorites: current.favorites + (bumpCatalog || bumpFavorites || bumpWatch || bumpCatchup ? 1 : 0),
     history: current.history + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries || bumpCatchup ? 1 : 0),
     youtube: current.youtube + (topics.has('youtube') ? 1 : 0),
@@ -1215,7 +1218,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
     setDayIndex(days.length - 1);
     guide.current?.scrollTo({ top: 0, behavior: 'instant' });
   }, [channel?.id, changedChannel]);
-  const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.epg + archiveRevision,
+  const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.archive + archiveRevision,
     () => api.archive(channel!.id, selectedDay.date), !!channel, browseSelectionDelay);
 
   const refreshAvailability = async () => {
@@ -1225,7 +1228,6 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
     setScanError('');
     try {
       await api.archive(channel.id, selectedDay.date, true);
-      api.invalidateArchive(channel.id, selectedDay.date);
       setArchiveRevision(value => value + 1);
     } catch (error) {
       setScanError(errorText(error));
@@ -1474,7 +1476,8 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const episodeRows = useRef<HTMLDivElement>(null);
-  const [windowStart, setWindowStart] = useState(0);
+  const [windowStart, setWindowStart] = useViewState('server-episode-window', 0);
+  const lastSeason = useRef<string | undefined>(undefined);
   const pendingRowFocus = useRef<{ index: number; column: number } | undefined>(undefined);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [downloadSelection, setDownloadSelection] = useState<Exclude<TransferSelection, { kind: 'catchup' }> | null>(null);
@@ -1488,8 +1491,11 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const first = virtual ? Math.max(0, Math.min(windowStart, orderedEpisodes.length - 1) - 12) : 0;
   const end = virtual ? Math.min(first + 48, orderedEpisodes.length) : orderedEpisodes.length;
   useLayoutEffect(() => {
-    episodeRows.current?.scrollTo({top: 0, behavior: 'instant'});
-    setWindowStart(0);
+    if (!currentSeason) return;
+    const initial = lastSeason.current === undefined;
+    lastSeason.current = currentSeason;
+    episodeRows.current?.scrollTo({top: initial ? windowStart * rowHeight : 0, behavior: 'instant'});
+    if (!initial) setWindowStart(0);
   }, [currentSeason]);
   useLayoutEffect(() => {
     const pending = pendingRowFocus.current;
@@ -1591,7 +1597,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
             if (!row) return;
             const index = Number(row.dataset.episodeIndex);
             const next = index + (event.key === 'ArrowUp' ? -1 : 1);
-            if (next < 0 || next >= orderedEpisodes.length) { if (event.repeat) event.preventDefault(); return; }
+            if (next < 0 || next >= orderedEpisodes.length) return;
             event.preventDefault();
             const column = Math.max(0, [...row.querySelectorAll('button:not(:disabled)')].indexOf(event.target as HTMLButtonElement));
             const target = episodeRows.current?.querySelector<HTMLElement>(`[data-episode-index="${next}"]`);
@@ -1605,11 +1611,11 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
             }
           }}>
         {virtual && <div aria-hidden="true" style={{height:first * rowHeight}} />}
-        {orderedEpisodes.slice(first, end).map((episode, offset) => <div className="episode" key={episode.watch_id} data-episode-index={first + offset}>
-          <button data-focus-id={'episode-play:' + episode.watch_id} onClick={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, playerEpisodeLabel(episode))}>
+        {orderedEpisodes.slice(first, end).map((episode, offset) => <div className="episode" key={episode.watch_id ?? JSON.stringify([episode.season, episode.id])} data-episode-index={first + offset}>
+          <button data-focus-id={'episode-play:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} onClick={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, playerEpisodeLabel(episode))}>
             {episode.title}{episode.position > 0 && !episode.watched && <span className="episode-progress" title={`Partially watched · Resume at ${clock(episode.position)}`}><Clock size={16} aria-label="Partially watched" role="img" /> <small>Resume at {clock(episode.position)}</small></span>}
           </button>
-          <IconButton data-focus-id={'episode-watched:' + episode.watch_id} className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} aria-disabled={busy} aria-busy={busy}
+          <IconButton data-focus-id={'episode-watched:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} aria-disabled={busy} aria-busy={busy}
             onClick={() => void mark(() => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? <Eye /> : <EyeOff />}</IconButton>
           {transfersEnabled && <TransferButton api={api} selection={{kind:'series',id:item.id,season:episode.season,episode:episode.id}}
             label={`Download ${episode.title}`} notice={notice} after={() => { retry(); }} />}

@@ -265,8 +265,15 @@ export class ServerApi {
   markSeries(id: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
-  archive(id: string, date: string, force = false) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date, ...(force ? {force:true} : {}) })); }
-  invalidateArchive(id: string, date: string) { this.reads.delete(endpoint('catchup', {id,date})); }
+  async archive(id: string, date: string, force = false) {
+    const path = endpoint('catchup', {id,date});
+    if (!force) return this.call<{items: ArchiveProgram[]}>('GET', path);
+    const value = await this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', {id,date,force:true}));
+    this.reads.delete(path);
+    this.reads.set(path, {expires: Date.now() + 60_000, promise: Promise.resolve(value)});
+    if (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value!);
+    return value;
+  }
   catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
   catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }
   refreshCatchup() { return this.call<{running: boolean}>('POST', endpoint('catchup/refresh'), {}); }

@@ -216,11 +216,11 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     }
     if version < 20 {
         let tx = db.unchecked_transaction()?;
-        tx.execute_batch("CREATE TABLE archive_guide_cache(
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS archive_guide_cache(
             scope TEXT NOT NULL, channel TEXT NOT NULL, day TEXT NOT NULL,
             fetched INTEGER NOT NULL, payload TEXT NOT NULL,
             PRIMARY KEY(scope,channel,day));
-            CREATE INDEX archive_guide_day ON archive_guide_cache(day);
+            CREATE INDEX IF NOT EXISTS archive_guide_fetched ON archive_guide_cache(fetched);
             PRAGMA user_version=20;")?;
         tx.commit()?;
     }
@@ -240,7 +240,7 @@ impl Library {
         tx.execute("INSERT INTO archive_guide_cache VALUES(?1,?2,?3,unixepoch(),?4)
             ON CONFLICT(scope,channel,day) DO UPDATE SET fetched=excluded.fetched,payload=excluded.payload",
             params![scope,channel,day,payload])?;
-        tx.execute("DELETE FROM archive_guide_cache WHERE day < date('now','-30 days')", [])?;
+        tx.execute("DELETE FROM archive_guide_cache WHERE fetched < unixepoch()-2592000", [])?;
         tx.commit()
     }
     pub fn archive_availability(&self) -> Result<Vec<(String,String,bool)>> {
@@ -567,7 +567,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),19);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),20);
     }
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {

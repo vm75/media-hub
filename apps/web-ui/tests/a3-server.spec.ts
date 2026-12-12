@@ -258,7 +258,9 @@ test.beforeEach(async ({ page }) => {
           data = { updated: true };
         } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden, watch_next_tracked: !watchNextHidden } : movie();
       }
-      else if (path === 'series') data = { complete: true, episodes: localStorage.getItem('test-multi-episodes') ? [
+      else if (path === 'series') data = { complete: true, episodes: localStorage.getItem('test-large-episodes') ? Array.from({length:10000}, (_,i) => ({
+        season:'season/1', id:'episode/'+i, watch_id:'watch/'+i, title:'Episode '+(i+1), position:0, watched:false, favorite:false,
+      })) : localStorage.getItem('test-multi-episodes') ? [
         { season: 'season/1', id: 'episode/1', title: 'Episode one', position: 0, watched: false },
         { season: 'season/1', id: 'episode/2', title: 'Episode two', position: 0, watched: false },
         { season: 'season/2', id: 'episode/3', title: 'Season two premiere', position: 0, watched: false },
@@ -291,6 +293,13 @@ test.beforeEach(async ({ page }) => {
         data = { running: archiveScanRunning };
       }
       else if (path === 'catchup') {
+        if (url.searchParams.get('force') === 'true' && localStorage.getItem('test-failed-catchup')) {
+          setTimeout(() => reply({status:502,data:{error:{code:'portal_error'}}}), 300); return;
+        }
+        if (url.searchParams.get('force') === 'true' && localStorage.getItem('test-empty-catchup') && url.searchParams.get('id') === 'l1') {
+          const now = Math.floor(Date.now()/1000);
+          setTimeout(() => reply({status,data:{items:[{id:'p1',title:'Refreshed recording',start:now-7200,end:now-3600}]}}),300); return;
+        }
         if (localStorage.getItem('test-empty-catchup') && url.searchParams.get('id') === 'l1') {
           reply({status, data: {items: []}}); return;
         }
@@ -878,6 +887,7 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   await expect(seriesWatched).toBeEnabled();
   const order = page.getByRole('button', { name: 'Newest first', exact: true });
   await order.click();
+  await expect(episode).toBeFocused();
   await expect(page.getByRole('button', { name: 'Oldest first', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Oldest first', exact: true }).click();
   await play.focus();
@@ -886,7 +896,10 @@ test('series navigation separates actions from seasons and episodes', async ({ p
     await expect(page.getByRole('button', { name, exact: true })).toBeFocused();
   }
   await page.keyboard.press('ArrowRight');
-  await expect(seriesWatched).toBeFocused();
+  const watchNext = page.getByRole('button', {name:'Remove from Watch Next',exact:true});
+  await expect(watchNext).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(watchNext).toBeFocused();
   await season.focus();
   await page.keyboard.press('ArrowUp');
   await expect(refresh).toBeFocused();
@@ -1661,7 +1674,7 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await page.keyboard.up('ArrowUp');
   await expect(firstChannel).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  const refresh = page.getByRole('button', {name:'Refresh catch-up availability', exact:true});
+  const refresh = page.getByRole('button', {name:'Refresh selected catch-up guide', exact:true});
   await expect(refresh).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
@@ -1920,7 +1933,7 @@ test('category keyboard focus stays inside the scrollport', async ({ page }) => 
 });
 
 
-test('manual catch-up refresh hides empty channels without scanning dates on the client', async ({page}) => {
+test('manual catch-up refresh only requests the selected channel and date', async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('test-empty-catchup', '1');
     localStorage.setItem('test-second-catchup-channel', '1');
@@ -1929,17 +1942,22 @@ test('manual catch-up refresh hides empty channels without scanning dates on the
   await page.getByRole('link', {name:'Live TV', exact:true}).click();
   await page.getByRole('button', {name:'Catch-up', exact:true}).click();
   await expect(page.getByText('No archived programmes for this date.')).toBeVisible();
-  const requests = () => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) => r.path?.startsWith('/api/v1/catchup?') && new URL(r.path,'https://example.test').searchParams.get('id') === 'l1'));
-  expect(await requests()).toHaveLength(1);
-  const channels = page.locator('.catch-channels');
-  const refresh = page.getByRole('button', {name:'Refresh catch-up availability', exact:true});
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) => r.path?.startsWith('/api/v1/catchup?')).map((r:any) => r.path));
+  const initial = await requests();
+  expect(initial).toHaveLength(1);
+  const refresh = page.getByRole('button', {name:'Refresh selected catch-up guide', exact:true});
   await refresh.click();
   await expect(refresh).toHaveAttribute('aria-busy','true');
-  await channels.getByRole('button',{name:/^Authorized test channel/}).focus();
-  await expect(channels.getByText('Authorized test channel', {exact:true})).toHaveCount(0);
-  await expect(channels.getByRole('button',{name:/^Second archived channel/})).toBeFocused();
-  await expect(page.getByRole('button', {name:'Watch Archived match', exact:true})).toBeVisible();
-  expect(await requests()).toHaveLength(1);
+  await expect(page.getByRole('button',{name:'Watch Refreshed recording',exact:true})).toBeVisible();
+  await expect(refresh).toBeFocused();
+  const result = await requests();
+  expect(result).toHaveLength(2);
+  const first = new URL(initial[0], 'https://example.test');
+  const forced = new URL(result[1], 'https://example.test');
+  expect(forced.searchParams.get('id')).toBe(first.searchParams.get('id'));
+  expect(forced.searchParams.get('date')).toBe(first.searchParams.get('date'));
+  expect(forced.searchParams.get('force')).toBe('true');
+  await expect(page.locator('.catch-channels').getByText('Second archived channel',{exact:true})).toBeVisible();
 });
 test('failed archive refresh preserves advertised availability', async ({page}) => {
   await page.addInitScript(() => {
@@ -1950,7 +1968,7 @@ test('failed archive refresh preserves advertised availability', async ({page}) 
   await page.getByRole('link',{name:'Live TV',exact:true}).click();
   await page.getByRole('button',{name:'Catch-up',exact:true}).click();
   await expect(page.getByText('No archived programmes for this date.')).toBeVisible();
-  const refresh = page.getByRole('button',{name:'Refresh catch-up availability',exact:true});
+  const refresh = page.getByRole('button',{name:'Refresh selected catch-up guide',exact:true});
   await refresh.click();
   await expect(refresh).toHaveAttribute('aria-busy','false');
   await expect(page.locator('.catch-channels').getByText('Authorized test channel',{exact:true})).toBeVisible();
@@ -1990,7 +2008,45 @@ test('Catch-up refuses entry to dates or recordings while the selected channel i
   await page.keyboard.up('ArrowUp');
   await expect(first).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(channels.getByRole('button',{name:'Refresh catch-up availability',exact:true})).toBeFocused();
+  await expect(channels.getByRole('button',{name:'Refresh selected catch-up guide',exact:true})).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(page.getByRole('button',{name:'Back',exact:true})).toBeFocused();
+});
+
+test('episode order persists, resets to the first visible row, and large seasons are windowed', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-large-episodes','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'TV Shows',exact:true}).click();
+  await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
+  const rows=page.locator('.episode-list .episode');
+  const first=rows.first().locator('button').first();
+  await expect(first).toHaveText('Episode 1');
+  expect(await rows.count()).toBeLessThan(60);
+  await expect(page.locator('.detail-hero .artwork-placeholder')).toBeVisible();
+  await first.focus();
+  for(let i=0;i<65;i++) await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button',{name:'Episode 66',exact:true})).toBeFocused();
+  expect(await rows.count()).toBeLessThan(60);
+  await page.getByRole('button',{name:'Newest first',exact:true}).click();
+  await expect(first).toHaveText('Episode 10000');
+  await expect(first).toBeFocused();
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
+  await expect(first).toHaveText('Episode 10000');
+  await expect(page.getByRole('button',{name:'Oldest first',exact:true})).toHaveAttribute('aria-pressed','true');
+});
+
+test('Watch Next remains a focused toggle when removed and added', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('link',{name:'TV Shows',exact:true}).click();
+  await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
+  const toggle=page.locator('[data-focus-id="detail-watch-next"]');
+  await expect(toggle).toHaveAttribute('aria-pressed','true');
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-pressed','false');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-pressed','true');
+  await expect(toggle).toBeFocused();
 });
