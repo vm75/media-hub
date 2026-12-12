@@ -241,7 +241,12 @@ test.beforeEach(async ({ page }) => {
         }
         data = { items, limit: 100 };
       }
-      else if (path === 'details') data = { details: 'Real API description' };
+      else if (path === 'details') {
+        if (localStorage.getItem('test-slow-failing-details')) {
+          setTimeout(() => reply({status:504,data:{error:{code:'portal_timeout',retryable:true}}}),4500); return;
+        }
+        data = { details: 'Real API description' };
+      }
       else if (path === 'watch-next' && request.method === 'PUT') {
         if (request.body.id !== 's1' || !['hide', 'restore', 'latest', 'add'].includes(request.body.action)) {
           status = 400; data = { error: { code: 'invalid' } };
@@ -2049,4 +2054,18 @@ test('Watch Next remains a focused toggle when removed and added', async ({page}
   await page.keyboard.press('Enter');
   await expect(toggle).toHaveAttribute('aria-pressed','true');
   await expect(toggle).toBeFocused();
+});
+
+test('a stalled portal details request leaves navigation and favorites usable', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-slow-failing-details','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  await page.getByRole('button',{name:'Authorized test movie',exact:true}).click();
+  await expect(page.getByText('Still waiting for title details. You can continue browsing.')).toBeVisible();
+  const favorite=page.getByRole('button',{name:'Add Authorized test movie to favorites',exact:true});
+  await favorite.click();
+  await expect(page.getByRole('button',{name:'Remove Authorized test movie from favorites',exact:true})).toBeFocused();
+  await expect(page.getByRole('alert').filter({hasText:'The IPTV portal did not respond in time.'})).toBeVisible();
+  await page.getByRole('button',{name:'Back',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Authorized test movie',exact:true})).toBeVisible();
 });

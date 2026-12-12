@@ -39,6 +39,12 @@ internal class TvServer(private val context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private val cachedReads = Executors.newFixedThreadPool(3)
     private val metadataReads = Executors.newFixedThreadPool(2)
+    private val archiveReads = Executors.newFixedThreadPool(2)
+    private val upstreamWrites = Executors.newFixedThreadPool(2)
+    private val youtubeRequests = Executors.newFixedThreadPool(2)
+    // Keep local mutations ordered but independent of provider operations.
+    private val localActions = Executors.newSingleThreadExecutor()
+    private val eventActions = Executors.newSingleThreadExecutor()
     private val http = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false)
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
@@ -154,12 +160,24 @@ internal class TvServer(private val context: Context) {
         if (closed) return
         val id = command.optString("requestId")
         if (id.isEmpty() || id.length > 100) return
-        // SQLite-backed reads can finish while portal metadata or playback cleanup is pending.
-        val cachedRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
-            command.optString("path").substringBefore('?') in cachedPaths
-        val metadataRead = command.optString("type") == "request" && command.optString("method") == "GET" &&
-            command.optString("path").substringBefore('?') in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series", "/api/v1/favorites")
-        (if (cachedRead) cachedReads else if (metadataRead) metadataReads else executor).execute {
+        // Keep local data and control operations independent of a stalled
+        // provider. Playback and grant changes retain their existing serialized
+        // lane so lease creation/cleanup and sign-out cannot overtake each other.
+        val type = command.optString("type")
+        val method = command.optString("method")
+        val path = command.optString("path").substringBefore('?')
+        val lane = when {
+            type == "events" || type == "disconnect" || type == "list" -> eventActions
+            type != "request" -> executor
+            method == "GET" && path in cachedPaths -> cachedReads
+            method == "GET" && path == "/api/v1/catchup" -> archiveReads
+            method == "GET" && path in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series") -> metadataReads
+            path.startsWith("/api/v1/youtube/") -> youtubeRequests
+            method == "PUT" && path in setOf("/api/v1/watch", "/api/v1/watch-next", "/api/v1/favorites", "/api/v1/categories") -> localActions
+            path in setOf("/api/v1/catalog/refresh", "/api/v1/catalog/sync", "/api/v1/series", "/api/v1/catchup/refresh") -> upstreamWrites
+            else -> executor
+        }
+        lane.execute {
             try {
                 val value: Any = when (command.getString("type")) {
                     "openExternal" -> {
@@ -296,9 +314,16 @@ internal class TvServer(private val context: Context) {
                     else -> throw IllegalArgumentException()
                 }
                 send(reply, JSONObject().put("requestId", id).put("value", value))
-            } catch (_: Exception) {
+            } catch (error: Exception) {
                 // Exception text may contain a URL, credentials or request contents.
-                send(reply, JSONObject().put("requestId", id).put("error", "Server operation failed"))
+                val message = when (error) {
+                    is java.net.SocketTimeoutException -> "Media Hub server did not respond in time. Retry shortly."
+                    is java.net.UnknownHostException, is java.net.ConnectException -> "Cannot reach the Media Hub server. Check the connection."
+                    is javax.net.ssl.SSLException -> "Cannot establish a trusted HTTPS connection to Media Hub."
+                    is java.io.IOException -> "Connection to the Media Hub server failed. Retry shortly."
+                    else -> "Media Hub operation failed."
+                }
+                send(reply, JSONObject().put("requestId", id).put("error", message))
             }
         }
     }
@@ -434,6 +459,11 @@ internal class TvServer(private val context: Context) {
         releaseAll()
         cachedReads.shutdownNow()
         metadataReads.shutdownNow()
+        archiveReads.shutdownNow()
+        upstreamWrites.shutdownNow()
+        youtubeRequests.shutdownNow()
+        localActions.shutdownNow()
+        eventActions.shutdownNow()
         executor.shutdown()
         runCatching { artworkDisk.close() }
     }
@@ -443,6 +473,7 @@ internal class TvServer(private val context: Context) {
         fun artworkMime(response: Response): String? = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
 
         val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
-            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status")
+            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status",
+            "/api/v1/favorites", "/api/v1/catchup/channels", "/api/v1/catchup/refresh", "/api/v1/transfers", "/api/v1/capabilities")
     }
 }

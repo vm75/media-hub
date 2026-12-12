@@ -44,8 +44,8 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
         let id = row.item.id.clone();
         let catalog_artwork = api::entry_artwork(&row.item.raw, &artwork_base);
         let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
-        // Existing worker can serve cached metadata even after connection failure.
-        let _ = portal.connect(&mut connection, grant.profile).await;
+        // The persistent metadata cache was checked above. Report actual connection errors.
+        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::DetailsReply(grant.profile, row, reply)).map_err(|_| Error::portal())?;
         let text = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
@@ -65,18 +65,21 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     let grant = api::auth(&app, &headers).await?;
     visible(&app, &grant, "live", &q.id).await?;
     let portal = app.portal(&grant);
-    if !q.force {
-        let (account, channel) = (portal.key.clone(), q.id.clone());
-        let cached = app.reads.run(move |db| db.guide(&account, &channel))
-            .await.map_err(|_| Error::internal())?;
-        if let Some(g) = cached.filter(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
-            return Ok(Json(guide_json(g)));
-        }
+    let (account, channel) = (portal.key.clone(), q.id.clone());
+    let cached = app.reads.run(move |db| db.guide(&account, &channel))
+        .await.map_err(|_| Error::internal())?;
+    if !q.force && cached.as_ref().is_some_and(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
+        return Ok(Json(guide_json(cached.expect("fresh guide"))));
     }
     let app_for_task = app.clone();
     tokio::spawn(async move {
-        let mut connection = tokio::time::timeout(std::time::Duration::from_secs(8), portal.lock())
-            .await.map_err(|_| Error::busy())?;
+        let mut connection = match portal.try_lock() {
+            Some(guard) => guard,
+            None => {
+                if let Some(mut g) = cached { g.refresh_failed = true; return Ok(Json(guide_json(g))); }
+                return Err(Error::busy());
+            }
+        };
         if !q.force {
             let (account, channel) = (portal.key.clone(), q.id.clone());
             let cached = app_for_task.reads.run(move |db| db.guide(&account, &channel))
@@ -85,7 +88,10 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
                 return Ok(Json(guide_json(g)));
             }
         }
-        let _ = portal.connect(&mut connection, grant.profile).await;
+        if let Err(reason) = portal.connect(&mut connection, grant.profile).await {
+            if let Some(mut g) = cached { g.refresh_failed = true; return Ok(Json(guide_json(g))); }
+            return Err(Error::provider_failure(reason));
+        }
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
         let g = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
