@@ -16,6 +16,7 @@ pub enum Error {
     #[error("portal URL must be an HTTP or HTTPS URL without embedded credentials, a query, or a fragment")]
     PortalUrl,
     #[error("portal transport failed")] Transport,
+    #[error("portal request timed out")] Timeout,
     #[error("portal authorization failed")] Unauthorized,
     #[error("portal returned HTTP {0}")] Http(StatusCode),
     #[error("unexpected portal response: {0}")] Response(&'static str),
@@ -224,7 +225,7 @@ fn authorization_failed(text: &str) -> bool {
 
 async fn read_body(mut response: Response) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })? {
         if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
             return Err(Error::Response("response too large"));
         }
@@ -448,7 +449,7 @@ impl Stalker {
                 .header("Connection", "Close").header("Accept-Encoding", "gzip, deflate");
         }
         if auth { r = r.bearer_auth(self.token.as_ref().ok_or(Error::Response("missing token"))?); }
-        let response = r.send().await.map_err(|_| Error::Transport)?;
+        let response = r.send().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { return Err(Error::Unauthorized); }
         if response.status() != StatusCode::OK { return Err(Error::Http(response.status())); }
         let body = read_body(response).await?;
@@ -532,7 +533,7 @@ impl Stalker {
         self.ensure().await?;
         let mut result = self.call(module,action,params.clone(),true,true).await;
         let read = action.starts_with("get_") && module != "watchdog";
-        if read && matches!(result, Err(Error::Transport | Error::Http(
+        if read && matches!(result, Err(Error::Transport | Error::Timeout | Error::Http(
             StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
         ))) {
             result = self.call(module,action,params.clone(),true,true).await;
@@ -562,7 +563,7 @@ impl Stalker {
                 .header("Cache-Control", "no-cache")
                 .header("Referrer", self.referer.as_str())
                 .header("Upgrade-Insecure-Requests", "1")
-                .send().await.map_err(|_| Error::Transport)?;
+                .send().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })?;
             if r.status().is_redirection() {
                 url = url.join(r.headers().get("Location").and_then(|v|v.to_str().ok()).ok_or(Error::Response("redirect"))?).map_err(|_|Error::Response("invalid portal page redirect URL"))?;
                 continue;

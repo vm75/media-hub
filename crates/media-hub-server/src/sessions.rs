@@ -206,7 +206,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let mut connection = tokio::time::timeout(Duration::from_secs(10), portal.lock())
             .await.map_err(|_| Error::busy())?;
         let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
-        portal.connect(&mut connection,grant.profile).await.map_err(|_| Error::portal())?;
+        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
         let mut title = row.item.title.clone();
         let mut watch_id = row.item.id.clone();
         let mut watch_kind = q.kind.clone();
@@ -228,11 +228,11 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             } else {
                 let (reply,done) = oneshot::channel();
                 portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),None,reply)).map_err(|_|Error::portal())?;
-                let seasons = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+                let seasons = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
                 if !seasons.iter().any(|s|s.id==season) {return Err(Error::missing());}
                 let (reply,done) = oneshot::channel();
                 portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),Some(season.clone()),reply)).map_err(|_|Error::portal())?;
-                let entries = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+                let entries = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
                 let e = entries.into_iter().find(|e|e.id==id).ok_or_else(Error::missing)?;
                 (e.title, e.number)
             };
@@ -244,7 +244,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let resolving=media_hub_core::diagnostics::Span::new("playback.resolve_link");
         let (reply,done) = oneshot::channel();
         portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},reply)).map_err(|_| Error::portal())?;
-        let (link,accept) = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+        let (link,accept) = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
         drop(resolving);
         drop(connection);
         let source = &link.playback().url;

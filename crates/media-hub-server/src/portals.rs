@@ -546,6 +546,7 @@ impl Portal {
                 self.connected.store(true, Ordering::Release);
                 Ok(())
             }
+            Some(Event::ConnectFailed(reason)) => Err(reason),
             _ => Err("Portal connection failed".into()),
         }
     }

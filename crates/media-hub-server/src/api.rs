@@ -116,8 +116,25 @@ impl Error {
     pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false) }
     pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true) }
     pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "This portal account is in use. Stop playback on the other device or tab, or wait for the active recording or download to finish. A disconnected player's session may take about two minutes to expire.".into(), false) }
-    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress".into(), true) }
-    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed".into(), true) }
+    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "The IPTV portal is handling another request. Retry shortly.".into(), true) }
+    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "The upstream service could not complete this request.".into(), true) }
+    // Worker errors are strings. Only translate known provider categories, never
+    // expose arbitrary upstream text, URLs, credentials or response bodies.
+    pub(crate) fn provider_failure(reason: String) -> Self {
+        match reason.as_str() {
+            "portal request timed out" => Self(StatusCode::GATEWAY_TIMEOUT, "portal_timeout", "The IPTV portal did not respond in time.".into(), true),
+            "portal transport failed" => Self(StatusCode::BAD_GATEWAY, "portal_unreachable", "Media Hub could not reach the IPTV portal.".into(), true),
+            "portal authorization failed" => Self(StatusCode::BAD_GATEWAY, "portal_authentication", "The IPTV portal rejected its credentials. Check Portal Management settings.".into(), false),
+            _ if reason.starts_with("unexpected portal response:") => Self(StatusCode::BAD_GATEWAY, "portal_invalid_response", "The IPTV portal returned an invalid response.".into(), true),
+            _ if reason.starts_with("portal returned HTTP ") => {
+                let status=reason["portal returned HTTP ".len()..].split_whitespace().next().and_then(|s|s.parse::<u16>().ok());
+                if let Some(code @ 100..=599)=status {
+                    Self(StatusCode::BAD_GATEWAY, "portal_http_error", format!("The IPTV portal returned HTTP {code}.").into(), true)
+                } else {Self::portal()}
+            }
+            _ => Self::portal(),
+        }
+    }
     pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection".into(), false) }
     pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval".into(), false) }
     pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback".into(), false) }
@@ -524,7 +541,7 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     let portal = app.portal(&grant);
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
-        portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        portal.connect(&mut state, grant.profile).await.map_err(Error::provider_failure)?;
         let count = if let Some(category) = input.category {
             refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true).await?
         } else {
@@ -539,7 +556,7 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
     diagnostics::log(format_args!("catalog refresh categories kind={}", kind_name(kind)));
     let (reply, result) = oneshot::channel();
     portal.commands.send(Command::Categories(portal.key.clone(), kind, reply)).map_err(|_| Error::portal())?;
-    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
     let (key, account, profile, events) = (portal.key.clone(), grant.account.clone(), grant.profile, app.events.clone());
     app.store.run(move |db| {
         let rows = db.register_categories(&key, profile, kind_name(kind), rows)?;
@@ -556,7 +573,7 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
     portal.commands.send(Command::CategoryItems {
         account: portal.key.clone(), kind, id: category.clone(), refresh_live, reply,
     }).map_err(|_| Error::portal())?;
-    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
     diagnostics::log(format_args!("catalog provider result kind={} rows={}", kind_name(kind), rows.len()));
     let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
     app.store.run(move |db| {
@@ -883,5 +900,25 @@ async fn event_socket(mut socket: WebSocket, app: Shared, grant: Grant, mut inco
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod provider_error_tests {
+    use super::*;
+    #[test]
+    fn worker_error_translation_is_safe_and_actionable() {
+        let timeout=Error::provider_failure("portal request timed out".into());
+        assert_eq!(timeout.0,StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(timeout.1,"portal_timeout");
+        let auth=Error::provider_failure("portal authorization failed".into());
+        assert_eq!(auth.1,"portal_authentication");
+        assert!(!auth.3);
+        let http=Error::provider_failure("portal returned HTTP 503 Service Unavailable".into());
+        assert_eq!(http.1,"portal_http_error");
+        assert!(http.2.contains("503"));
+        let secret=Error::provider_failure("unexpected portal response: secret-token".into());
+        assert_eq!(secret.1,"portal_invalid_response");
+        assert!(!secret.2.contains("secret-token"));
     }
 }

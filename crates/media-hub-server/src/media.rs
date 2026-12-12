@@ -48,7 +48,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
         let _ = portal.connect(&mut connection, grant.profile).await;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::DetailsReply(grant.profile, row, reply)).map_err(|_| Error::portal())?;
-        let text = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        let text = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         drop(connection);
         let account = portal.key.clone();
         let cached = app.store.run(move |db| db.cached_metadata(&account, &kind, &id))
@@ -88,7 +88,7 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
         let _ = portal.connect(&mut connection, grant.profile).await;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
-        let g = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        let g = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         Ok(Json(guide_json(g)))
     }).await.map_err(|_| Error::internal())?
 }
@@ -115,13 +115,14 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let scope = portal.archive_scope();
     let cached=cached_archive(&app,&scope,&q).await?;
     if !q.force {
-        if let Some((value,fresh))=cached {
+        if let Some((mut value,fresh))=cached {
             media_hub_core::diagnostics::log(format_args!("archive cache {}",if fresh {"hit"} else {"stale"}));
             if !fresh {
-                let old=value.clone();
+                value["stale"]=json!(true);
                 tokio::spawn(async move {
-                    if let Ok(updated)=refresh_archive(&app,&grant,&scope,q,true).await {
-                        if updated != old { app.events.publish(grant.account,None,"archive-guide"); }
+                    // Publish even when programs are unchanged: freshness changed.
+                    if refresh_archive(&app,&grant,&scope,q,true).await.is_ok() {
+                        app.events.publish(grant.account,None,"archive-guide");
                     }
                 });
             }
@@ -146,7 +147,7 @@ async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQue
     if !q.force {
         if let Some((value,true))=cached_archive(app,scope,&q).await? {return Ok(value);}
     }
-    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+    portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
     let rows=archive_guide(&portal,grant.profile,q.id.clone(),q.date.clone()).await?;
     let value=json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>()});
     let (scope,id,date,payload)=(scope.to_owned(),q.id,q.date,value.to_string());
@@ -168,7 +169,7 @@ pub(crate) async fn archive_guide(
 ) -> Result<Vec<media_hub_providers::stalker::ArchiveProgram>> {
     let (reply, done) = oneshot::channel();
     portal.commands.send(Command::ArchiveGuide { profile, channel, date, reply }).map_err(|_|Error::portal())?;
-    done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())
+    done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)
 }
 
 #[derive(Deserialize)]
@@ -207,10 +208,10 @@ async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bo
             let status = series_status(&app, grant.profile, &id).await?;
             if status.complete || !status.episodes.is_empty() { return Ok(status.episodes.len()); }
         }
-        portal.connect(&mut connection, grant.profile).await.map_err(|_| Error::portal())?;
+        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::SyncSeries(grant.profile, id, reply)).map_err(|_| Error::portal())?;
-        let count = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        let count = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         // A legitimately empty provider result must not trigger an endless
         // GET /series -> invalidation -> GET /series cycle.
         if !only_if_empty || count > 0 {
@@ -351,11 +352,11 @@ async fn fetch_portal_favorites(app: Shared, grant: Grant, kind: media_hub_provi
             if app.store.run(move |db| db.portal_favorites_fresh(&account,vod))
                 .await.map_err(|_|Error::internal())? == Some(true) { return Ok(0); }
         }
-        portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
         let (reply,done)=oneshot::channel();
         portal.commands.send(Command::PortalFavorites{account:portal.key.clone(),kind,toggle,reply})
             .map_err(|_|Error::portal())?;
-        let count=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
+        let count=done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
         Ok(count)
     }).await.map_err(|_|Error::internal())?
 }
@@ -369,11 +370,11 @@ pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: media_hub_
     let vod=kind!=media_hub_providers::stalker::Kind::Live;
     let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))
         .await.map_err(|_|Error::internal())?;
-    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+    portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
     let (reply,done)=oneshot::channel();
     portal.commands.send(Command::ReconcileFavorites{account:portal.key.clone(),
         default_profile:grant.base_profile,kind,reply}).map_err(|_|Error::portal())?;
-    let result=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal());
+    let result=done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure);
     if importing {
         let account=portal.key.clone();
         if app.reads.run(move |db| db.needs_favorite_import(&account,vod)).await == Ok(false) {
