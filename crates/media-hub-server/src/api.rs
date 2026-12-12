@@ -610,7 +610,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                     }).await.unwrap_or(false);
                     diagnostics::log(format_args!("catalog freshness kind={} warm={warm}",kind_name(kind)));
                     if warm { continue; }
-                    let mut state = portal.lock().await;
+                    let mut state = portal.background_lock().await;
                     if portal.connect(&mut state, grant.profile).await.is_err() { return; }
                     if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
                         categories.push((kind, rows));
@@ -627,7 +627,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                             .await.unwrap_or(false) { continue; }
                         // Yield the account lock between categories so playback and
                         // foreground requests can acquire it before more background work.
-                        let _guard = portal.lock().await;
+                        let _guard = portal.background_lock().await;
                         if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5).await.is_ok() {
                             refresh_live = false;
                             if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
