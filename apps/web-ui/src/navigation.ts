@@ -6,7 +6,7 @@ const axes: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
 const textInputTypes = ['search', 'text', 'password', 'url', 'email', 'number', 'tel'];
-const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.catchup-channel-rows,.guide,.settings-nav,.settings-main';
+const scrollable = 'main,.rail,.sidebar nav,.channel-list,.phone-queue,.browse-layout > .categories,.browse-layout > section,.live-layout > .categories,.live-preview,.catch-channels,.catchup-channel-rows,.guide,.settings-nav,.settings-main,.virtual-episode-rows';
 const surface = () => document.querySelector('dialog[open], .player-overlay, .fixture-fullscreen, .tv-fullscreen') ?? document;
 const controls = (root: ParentNode) => [...root.querySelectorAll<HTMLElement>(selector)].filter(element =>
   element.tabIndex >= 0 && !element.closest('[inert],details:not([open]) > :not(summary)') &&

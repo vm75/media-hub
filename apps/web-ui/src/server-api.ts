@@ -112,21 +112,27 @@ const endpoint = (path: string, query?: Record<string, string | number | boolean
 
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
-const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']);
-const endpointName = (path: string) => path.split('?')[0].split('/').pop() ?? '';
+const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch', 'catchup', 'catchup/channels', 'youtube/queue']);
+const endpointName = (path: string) => {
+  const name = path.split('?')[0];
+  for (const scoped of ['catchup/channels', 'youtube/queue']) if (name.endsWith('/' + scoped)) return scoped;
+  return name.split('/').pop() ?? '';
+};
 
 export class ServerApi {
   // In-memory, bounded and scoped to this authenticated grant. Never cache leases.
   private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
 
   invalidate(topic = 'resync') {
-    if (topic === 'youtube' || topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
-    const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
+    if (topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
+    const affected = topic === 'youtube' ? ['youtube/queue']
+      : topic === 'archive-guide' ? ['catchup']
+      : topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history', 'catchup/channels', 'series']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
-      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch']
-      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
-      : topic === 'portals' ? ['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']
+      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch', 'catchup/channels']
+      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series', 'catchup/channels']
+      : topic === 'portals' ? [...cacheable]
       : [...cacheable];
     for (const path of [...this.reads.keys()]) {
       const name = endpointName(path);
@@ -157,7 +163,7 @@ export class ServerApi {
     });
     this.reads.delete(path);
     this.reads.set(path, entry);
-    if (this.reads.size > 128) this.reads.delete(this.reads.keys().next().value!);
+    if (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value!);
     return entry.promise as Promise<T>;
   }
 
@@ -259,7 +265,8 @@ export class ServerApi {
   markSeries(id: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
-  archive(id: string, date: string) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date })); }
+  archive(id: string, date: string, force = false) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date, ...(force ? {force:true} : {}) })); }
+  invalidateArchive(id: string, date: string) { this.reads.delete(endpoint('catchup', {id,date})); }
   catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
   catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }
   refreshCatchup() { return this.call<{running: boolean}>('POST', endpoint('catchup/refresh'), {}); }
