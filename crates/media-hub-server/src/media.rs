@@ -28,6 +28,13 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
+    let scope = portal.archive_scope();
+    let key = (scope.clone(),row.item.kind.clone(),row.item.id.clone());
+    portal.metadata.run(key, load_details(app,grant,row,scope)).await
+}
+
+async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> Result<Json<Value>> {
+    let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
     let mut acquired = None;
     let mut connection = loop {
@@ -46,6 +53,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
         if let Some(guard) = acquired { break guard; }
         media_hub_core::diagnostics::log(format_args!("details cache miss"));
         acquired = Some(portal.lock().await?);
+        if scope != portal.archive_scope() { return Err(Error::missing()); }
     };
     tokio::spawn(async move {
         let kind = row.item.kind.clone();
@@ -79,15 +87,26 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     if !q.force && cached.as_ref().is_some_and(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
         return Ok(Json(guide_json(cached.expect("fresh guide"))));
     }
-    let app_for_task = app.clone();
-    tokio::spawn(async move {
-        let mut connection = match portal.try_lock() {
+    let scope = portal.archive_scope();
+    portal.epg.run((scope.clone(),q.id.clone(),q.force),refresh_epg(app,grant,q,scope,cached)).await
+}
+
+async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: String,
+    cached: Option<media_hub_library::Guide>) -> Result<Json<Value>> {
+    let portal = app_for_task.portal(&grant);
+    let mut connection = if cached.is_none() {
+        portal.lock().await?
+    } else {
+        match portal.try_lock() {
             Some(guard) => guard,
             None => {
                 if let Some(mut g) = cached { g.refresh_failed = true; return Ok(Json(guide_json(g))); }
                 return Err(Error::busy());
             }
-        };
+        }
+    };
+    if scope != portal.archive_scope() { return Err(Error::missing()); }
+    tokio::spawn(async move {
         if !q.force {
             let (account, channel) = (portal.key.clone(), q.id.clone());
             let cached = app_for_task.reads.run(move |db| db.guide(&account, &channel))
@@ -384,44 +403,42 @@ pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap
         portal.favorite_sync.notify_one();
         return Ok(Json(json!({"scheduled":true})));
     }
-    let count = fetch_portal_favorites(app, grant, kind, None, false).await?;
+    let count = favorite_work(&app, &grant, kind, false).await?.0;
     Ok(Json(json!({"count":count})))
 }
 
-async fn fetch_portal_favorites(app: Shared, grant: Grant, kind: media_hub_providers::stalker::Kind,
-                                toggle: Option<String>, only_stale: bool) -> Result<usize> {
-    let portal=app.portal(&grant);
-    tokio::spawn(async move {
-        let mut connection=portal.lock().await?;
-        if only_stale {
-            let account=portal.key.clone();
-            let vod=kind!=media_hub_providers::stalker::Kind::Live;
-            if app.store.run(move |db| db.portal_favorites_fresh(&account,vod))
-                .await.map_err(|_|Error::internal())? == Some(true) { return Ok(0); }
-        }
+async fn favorite_work(app: &Shared, grant: &Grant, kind: media_hub_providers::stalker::Kind, background: bool) -> Result<(usize,bool)> {
+    let portal = app.portal(grant);
+    let scope = portal.archive_scope();
+    let mut work = Box::default();
+    let mut first = true;
+    loop {
+        let mut connection = if !background { portal.lock().await? }
+            else if first { portal.try_background_lock().ok_or_else(Error::busy)? }
+            else { portal.background_lock().await };
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        first = false;
         portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
-        let (reply,done)=oneshot::channel();
-        portal.commands.send(Command::PortalFavorites{account:portal.key.clone(),kind,toggle,reply})
-            .map_err(|_|Error::portal())?;
-        let count=done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
-        Ok(count)
-    }).await.map_err(|_|Error::internal())?
+        let (reply,done) = oneshot::channel();
+        portal.commands.send(Command::ReconcileFavorites {
+            account: portal.key.clone(), default_profile: background.then_some(grant.base_profile), kind, work, reply,
+        }).map_err(|_| Error::portal())?;
+        work = match done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
+            Ok(done) => return Ok(done),
+            Err(next) => next,
+        };
+    }
 }
 
 pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: media_hub_providers::stalker::Kind) -> Result<bool> {
     let _trace=media_hub_core::diagnostics::Span::new("favorites.reconcile");
     media_hub_core::diagnostics::log(format_args!("favorites reconcile kind={}",kind_name(kind)));
     let portal=app.portal(grant);
-    let mut connection=portal.try_background_lock().ok_or_else(Error::busy)?;
     let account=portal.key.clone();
     let vod=kind!=media_hub_providers::stalker::Kind::Live;
     let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))
         .await.map_err(|_|Error::internal())?;
-    portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
-    let (reply,done)=oneshot::channel();
-    portal.commands.send(Command::ReconcileFavorites{account:portal.key.clone(),
-        default_profile:grant.base_profile,kind,reply}).map_err(|_|Error::portal())?;
-    let result=done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure);
+    let result = favorite_work(app,grant,kind,true).await.map(|(_,complete)|complete);
     if importing {
         let account=portal.key.clone();
         if app.reads.run(move |db| db.needs_favorite_import(&account,vod)).await == Ok(false) {

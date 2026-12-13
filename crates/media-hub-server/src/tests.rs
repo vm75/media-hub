@@ -459,6 +459,40 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::OK);
     let path = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
+
+    // Exercise the same connection with single-stream restrictions still enabled.
+    let portal = &app.portals["one"];
+    let background = async {
+        for _ in 0..12 {
+            let _guard = portal.background_lock().await;
+            let (reply, result) = tokio::sync::oneshot::channel();
+            portal.commands.send(media_hub_core::Command::CategoryStep {
+                account: portal.key.clone(), kind: media_hub_providers::stalker::Kind::Movie,
+                id: "4".into(), refresh_live: false, pages: Box::default(), reply,
+            }).unwrap();
+            assert!(matches!(result.await, Ok(Ok(Ok(items))) if !items.is_empty()));
+        }
+    };
+    let browse = async {
+        for _ in 0..50 {
+            for path in ["/api/v1/catalog?kind=movie", "/api/v1/search?q=Movie"] {
+                let (status, page) = request(&router,"GET",path,Some(B),None).await;
+                assert_eq!(status, StatusCode::OK);
+                assert!(!page["items"].as_array().unwrap().is_empty());
+            }
+        }
+    };
+    let switching = async {
+        for _ in 0..6 {
+            let (status, lease) = request(&router,"POST","/api/v1/playback",Some(A),
+                Some(json!({"kind":"movie","id":"7"}))).await;
+            assert_eq!(status, StatusCode::OK);
+            let path = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
+            assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
+            assert_eq!(request(&router,"GET",&path,Some(A),None).await.0,StatusCode::NOT_FOUND);
+        }
+    };
+    tokio::join!(background, browse, switching);
     app.stop().await;
     server.abort();
 }
@@ -557,7 +591,11 @@ async fn saved_media_is_account_scoped_ranged_and_revocable() {
     assert_eq!(request(&router,"GET","/api/v1/transfers",Some(C),None).await.1["items"],json!([]));
     let payload = json!({"kind":"saved","id":id.to_string()});
     assert_eq!(request(&router,"POST","/api/v1/playback",Some(C),Some(payload.clone())).await.0,StatusCode::NOT_FOUND);
-    let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(payload)).await;
+    let stalled = app.portals["one"].try_lock().unwrap();
+    let (status,lease) = tokio::time::timeout(std::time::Duration::from_secs(2),
+        request(&router,"POST","/api/v1/playback",Some(A),Some(payload))).await
+        .expect("saved playback must not acquire the portal");
+    drop(stalled);
     assert_eq!(status,StatusCode::OK);
     let url = lease["url"].as_str().unwrap();
     let session = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
@@ -805,4 +843,47 @@ async fn portals_can_be_added_edited_switched_and_persisted_without_exposing_sec
     assert_eq!(request(&reloaded_router, "POST", "/api/v1/login", None, Some(json!({"client":"a","password":"portal-admin-password"}))).await.0, StatusCode::OK);
     drop(reloaded_router);
     reloaded.stop().await;
+}
+
+#[tokio::test]
+async fn silent_portal_times_out_without_blocking_local_state() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = Fixture::new();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = App::new_for_test(fixture.config(&url), None).unwrap();
+    let account = app.portals["one"].key.clone();
+    app.store.run(move |db| {
+        db.category(&account, "movie", "films", "Films")?;
+        db.merge_category(&account, "movie", "films", &[Item {
+            id: "42".into(), kind: "movie".into(), parent: None, title: "Cached".into(),
+            raw: "{}".into(), added: None,
+        }], true)
+    }).await.unwrap();
+    let router = api::router(app.clone());
+    let client = router.clone();
+    let pending = tokio::spawn(async move {
+        request(&client, "GET", "/api/v1/details?kind=movie&id=42", Some(A), None).await
+    });
+    // Accept the TCP connection and never send HTTP headers.
+    let (_socket, _) = tokio::time::timeout(std::time::Duration::from_secs(3),listener.accept()).await.unwrap().unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        for (path, body) in [
+            ("/api/v1/favorites", json!({"kind":"movie","id":"42","value":true})),
+            ("/api/v1/watch", json!({"kind":"movie","id":"42","watched":true})),
+        ] {
+            assert_eq!(request(&router,"PUT",path,Some(A),Some(body)).await.0,StatusCode::OK);
+        }
+        for path in ["/api/v1/catalog?kind=movie", "/api/v1/search?q=Cached"] {
+            let item = &request(&router,"GET",path,Some(A),None).await.1["items"][0];
+            assert_eq!(item["id"],"42");
+            assert_eq!(item["favorite"],true);
+            assert_eq!(item["watched"],true);
+        }
+    }).await.expect("local reads and writes blocked behind a silent portal");
+    assert!(!pending.is_finished());
+    let (status, error) = tokio::time::timeout(std::time::Duration::from_secs(10),pending).await.unwrap().unwrap();
+    assert_eq!(status,StatusCode::GATEWAY_TIMEOUT);
+    assert_eq!(error["error"]["code"],"portal_timeout");
+    assert!(app.portals["one"].try_lock().is_some());
+    app.stop().await;
 }

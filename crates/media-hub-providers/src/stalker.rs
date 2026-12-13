@@ -22,6 +22,9 @@ pub enum Error {
     #[error("unexpected portal response: {0}")] Response(&'static str),
 }
 type Result<T> = std::result::Result<T, Error>;
+mod favorites;
+pub use favorites::{FavoritePages, FavoriteSync};
+
 type Params = Vec<(&'static str, String)>;
 
 pub const API_USER_AGENT: &str = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
@@ -973,88 +976,24 @@ impl Stalker {
         release
     }
     pub async fn favorite_ids(&mut self, kind: Kind) -> Result<BTreeSet<String>> {
-        if kind == Kind::Live {
-            return favorite_ids(self.live_favorite_ids().await?);
+        let mut pages = FavoritePages::default();
+        loop {
+            if let Some((ids,_)) = pages.advance(self,kind,false).await? { return Ok(ids); }
         }
-        self.visit_vod_favorites(|_| {}).await
-    }
-
-    async fn visit_vod_favorites(&mut self, mut visit: impl FnMut(&Value)) -> Result<BTreeSet<String>> {
-        let mut ids = BTreeSet::new();
-        self.visit_ordered_rows("vod", vec![("category", "*".into()), ("fav", "1".into())], |rows| {
-            for row in rows {
-                let id = video_id(row).filter(|id| numeric_id(id));
-                if !enabled(&row["fav"]) || !id.is_some_and(|id| ids.insert(id)) {
-                    return Err(Error::Response("invalid VOD favorites list"));
-                }
-                visit(row);
-            }
-            Ok(())
-        }).await?;
-        Ok(ids)
     }
 
     pub async fn favorite_catalog(&mut self, kind: Kind) -> Result<(BTreeSet<String>, Vec<(Kind, Value)>)> {
-        let mut entries = Vec::new();
-        let ids = if kind == Kind::Live {
-            let ids = self.favorite_ids(kind).await?;
-            if !ids.is_empty() {
-                let args = vec![("fav", "1".into()), ("force_ch_link_check", "".into())];
-                let mut rows = self.request("itv", "get_all_fav_channels", args).await
-                    .and_then(page).map(|page| page.rows).unwrap_or_default();
-                let covered = rows.iter().filter_map(|row| catalog_id(row, kind)).collect::<BTreeSet<_>>();
-                if !ids.is_subset(&covered) {
-                    rows = self.catalog_rows(kind, "*").await?;
-                }
-                entries.extend(rows.into_iter().filter_map(|row| {
-                    ids.contains(&catalog_id(&row, kind)?).then_some((kind, row))
-                }));
-            }
-            ids
-        } else {
-            self.visit_vod_favorites(|row| {
-                for kind in [Kind::Movie, Kind::Series] {
-                    if catalog_kind(row, kind) {
-                        entries.push((kind, row.clone()));
-                        break;
-                    }
-                }
-            }).await?
-        };
-        Ok((ids, entries))
+        let mut pages = FavoritePages::default();
+        loop {
+            if let Some(result) = pages.advance(self,kind,true).await? { return Ok(result); }
+        }
     }
 
-    /// Reconcile the profile union without re-reading the entire VOD favorite
-    /// list for every individual change. Limit each pass to twenty VOD changes.
     pub async fn reconcile_favorites(&mut self, kind: Kind, desired: &BTreeSet<String>) -> Result<(BTreeSet<String>, bool)> {
-        if desired.iter().any(|id| !numeric_id(id)) { return Err(Error::Configuration); }
-        let actual = self.favorite_ids(kind).await?;
-        if &actual == desired { return Ok((actual, true)); }
-        let mut expected = actual.clone();
-        if kind == Kind::Live {
-            let raw = self.live_favorite_ids().await?;
-            if favorite_ids(raw.clone())? != actual { return Err(Error::Response("favorite list changed")); }
-            let mut order: Vec<_> = raw.as_array().ok_or(Error::Response("favorite IDs"))?.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
-                .filter(|id| desired.contains(id)).collect();
-            order.extend(desired.difference(&actual).cloned());
-            self.request("itv","set_fav",vec![("fav_ch",order.join(","))]).await?;
-            expected = desired.clone();
-        } else {
-            for id in desired.difference(&actual).take(20) {
-                self.request("vod","set_fav",vec![("video_id",id.clone())]).await?;
-                expected.insert(id.clone());
-            }
-            let remaining = 20usize.saturating_sub(desired.difference(&actual).count());
-            for id in actual.difference(desired).take(remaining) {
-                self.request("vod","del_fav",vec![("video_id",id.clone())]).await?;
-                expected.remove(id);
-            }
+        let mut sync = FavoriteSync::default();
+        loop {
+            if let Some(result) = sync.advance(self,kind,desired).await? { return Ok(result); }
         }
-        let verified = self.favorite_ids(kind).await?;
-        if verified != expected { return Err(Error::Response("favorite write unconfirmed")); }
-        let complete = &verified == desired;
-        Ok((verified, complete))
     }
 
     pub async fn toggle_favorite(&mut self, kind: Kind, id: &str) -> Result<BTreeSet<String>> {

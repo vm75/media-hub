@@ -103,6 +103,8 @@ struct PortalRuntime {
 
 pub struct Portal {
     pub key: String,
+    pub(crate) metadata: crate::scheduler::Flights<(String,String,String),axum::Json<Value>>,
+    pub(crate) epg: crate::scheduler::Flights<(String,String,bool),axum::Json<Value>>,
     pub(crate) guides: crate::scheduler::Flights<(String,String,String),Value>,
     pub(crate) series: crate::scheduler::Flights<(String,String),usize>,
     pub(crate) archive_sync: Arc<Semaphore>,
@@ -378,6 +380,8 @@ impl Portal {
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
             key,
+            metadata: Default::default(),
+            epg: Default::default(),
             guides: crate::scheduler::Flights::new(),
             series: crate::scheduler::Flights::new(),
             archive_sync: Arc::new(Semaphore::new(1)),
