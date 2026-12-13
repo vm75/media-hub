@@ -5,6 +5,7 @@ mod browser_media;
 mod config;
 mod channel_logos;
 mod portals;
+mod scheduler;
 mod state;
 mod media;
 mod archive;

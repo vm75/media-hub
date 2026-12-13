@@ -35,6 +35,7 @@ struct ProfileYoutube {
     account: Mutex<Account>,
     cache: Mutex<HashMap<String, (Instant, Value)>>,
     feed: Mutex<Option<(Instant, Value)>>,
+    requests: crate::scheduler::Flights<(String,String), Value>,
 }
 
 fn credential_path(config: &Settings, profile: i64) -> PathBuf {
@@ -318,6 +319,7 @@ async fn poll(app: &Shared, profile: i64) -> Result<()> {
     })?;
     let access = access_from(&value)?;
     save_token(config, profile, refresh)?;
+    let _ = app.store.run(move |db| db.set_preference(profile,FEED_KEY,"")).await;
     state.cache.lock().await.clear();
     *state.feed.lock().await = None;
     account.refresh = Some(refresh.into());
@@ -378,6 +380,7 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
         Ok(()) => (), Err(e) if e.kind() == std::io::ErrorKind::NotFound => (), Err(_) => return Err(Error::internal()),
     }
     *account = Account::default();
+    let _ = app.store.run(move |db| db.set_preference(profile,FEED_KEY,"")).await;
     state.cache.lock().await.clear();
     *state.feed.lock().await = None;
     app.events.publish(grant.account,Some(profile),"youtube");
@@ -398,21 +401,36 @@ async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str
     let profile = grant.profile;
     let config = app.youtube.configured()?;
     let state = app.youtube.profile(profile).await?;
-    // Serialize token refresh and keep disconnect from racing in-flight authorized data.
-    let mut account = state.account.lock().await;
-    let token = app.youtube.access(&mut account,config,profile).await?;
-    let cache_key = format!("{resource}:{params:?}");
-    let mut cache = state.cache.lock().await;
-    let now = Instant::now();
-    cache.retain(|_,(until,_)| *until > now);
-    if let Some((_,value)) = cache.get(&cache_key) { return Ok(value.clone()); }
-    let response = app.youtube.http.get(format!("https://www.googleapis.com/youtube/v3/{resource}"))
-        .bearer_auth(token).query(params).send().await.map_err(|_| Error::portal())?;
-    if response.status() == StatusCode::UNAUTHORIZED { account.access = None; }
-    let value = response_json(response).await?;
-    if cache.len() >= 256 { cache.clear(); }
-    cache.insert(cache_key,(now+Duration::from_secs(900),value.clone()));
-    Ok(value)
+    let key = format!("{resource}:{params:?}");
+    let identity = account_identity(&*state.account.lock().await)?;
+    state.requests.run((identity.clone(),key.clone()), async {
+        let token = {
+            let mut account = state.account.lock().await;
+            if account_identity(&account)? != identity { return Err(Error::forbidden()); }
+            if let Some((until, value)) = state.cache.lock().await.get(&key) {
+                if *until > Instant::now() { return Ok(value.clone()); }
+            }
+            app.youtube.access(&mut account,config,profile).await?
+        };
+        let response = app.youtube.http.get(format!("https://www.googleapis.com/youtube/v3/{resource}"))
+            .bearer_auth(&token).query(params).send().await.map_err(|_| Error::portal())?;
+        if response.status() == StatusCode::UNAUTHORIZED {
+            let mut account = state.account.lock().await;
+            if account.access.as_ref().is_some_and(|access| access.token == token) { account.access = None; }
+        }
+        let value = response_json(response).await?;
+        let account = state.account.lock().await;
+        if account_identity(&account)? != identity { return Err(Error::forbidden()); }
+        let mut cache = state.cache.lock().await;
+        cache.retain(|_,(until,_)| *until > Instant::now());
+        if cache.len() >= 256 {
+            if let Some(oldest) = cache.iter().min_by_key(|(_, (until,_))| *until).map(|(key,_)| key.clone()) {
+                cache.remove(&oldest);
+            }
+        }
+        cache.insert(key,(Instant::now()+Duration::from_secs(900),value.clone()));
+        Ok(value)
+    }).await
 }
 async fn fetch_data(http: &Client, token: &str, resource: &str, params: &[(&str,&str)]) -> Result<Value> {
     response_json(http.get(format!("https://www.googleapis.com/youtube/v3/{resource}"))
@@ -432,22 +450,75 @@ fn video_row(row: &Value) -> Option<Value> {
     if s["title"] == "Private video" || s["title"] == "Deleted video" { return None; }
     Some(json!({"id":id,"title":text(s,"title"),"channel":s["videoOwnerChannelTitle"].as_str().unwrap_or_else(||s["channelTitle"].as_str().unwrap_or("")),"channel_id":s["videoOwnerChannelId"].as_str().or_else(||s["channelId"].as_str()).filter(|id|valid_channel(id)),"published":row["contentDetails"]["videoPublishedAt"].as_str().unwrap_or_else(|| s["publishedAt"].as_str().unwrap_or("")),"artwork":thumbnail(s)}))
 }
+const FEED_KEY: &str = "youtube.feed.v1";
+
+fn account_identity(account: &Account) -> Result<String> {
+    let token = account.refresh.as_ref().ok_or_else(Error::forbidden)?;
+    Ok(URL_SAFE_NO_PAD.encode(ring::digest::digest(&ring::digest::SHA256,token.as_bytes())))
+}
+
+// Keep subscription metadata private and bind it to the exact authorization.
+fn encode_feed(key:&LessSafeKey, profile:i64, identity:&str, until:u64, value:&Value)->Option<String> {
+    let mut bytes = serde_json::to_vec(&(until,value)).ok()?;
+    let mut nonce = [0;12];
+    getrandom::fill(&mut nonce).ok()?;
+    let aad = format!("{FEED_KEY}:{profile}:{identity}");
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce),Aad::from(aad.as_bytes()),&mut bytes).ok()?;
+    Some(URL_SAFE_NO_PAD.encode([nonce.as_slice(),&bytes].concat()))
+}
+
+fn decode_feed(key:&LessSafeKey, profile:i64, identity:&str, encoded:&str, now:u64)->Option<(Instant,Value)> {
+    let mut bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
+    let nonce = bytes.get(..12)?.try_into().ok()?;
+    let aad = format!("{FEED_KEY}:{profile}:{identity}");
+    let raw = key.open_in_place(Nonce::assume_unique_for_key(nonce),Aad::from(aad.as_bytes()),&mut bytes[12..]).ok()?;
+    let (until,value):(u64,Value) = serde_json::from_slice(raw).ok()?;
+    let left = until.checked_sub(now)?;
+    if left == 0 || left > 86400 { return None; }
+    Some((Instant::now()+Duration::from_secs(left),value))
+}
+
 async fn refresh_feed(app: &Shared, profile: i64) -> Result<Value> {
-    use futures_util::{stream, StreamExt};
     let config = app.youtube.configured()?;
     let state = app.youtube.profile(profile).await?;
-    let token = {
-        let mut account = state.account.lock().await;
-        if account.refresh.is_none() { return Err(Error::forbidden()); }
-        app.youtube.access(&mut account,config,profile).await?
-    };
-    let mut cache = state.feed.lock().await;
-    if let Some((until, value)) = cache.as_ref() {
-        if *until > Instant::now() { return Ok(value.clone()); }
-    }
+    let identity = account_identity(&*state.account.lock().await)?;
+    state.requests.run((identity.clone(),FEED_KEY.into()),async {
+        if let Some((until,value)) = state.feed.lock().await.as_ref() {
+            if *until > Instant::now() { return Ok(value.clone()); }
+        }
+        let saved = app.reads.run(move |db| db.preference(profile,FEED_KEY)).await.ok().flatten()
+            .and_then(|raw| decode_feed(&config.key,profile,&identity,&raw,epoch()));
+        let token = {
+            let mut account = state.account.lock().await;
+            if account_identity(&account)? != identity { return Err(Error::forbidden()); }
+            if let Some((until,value)) = saved {
+                *state.feed.lock().await = Some((until,value.clone()));
+                return Ok(value);
+            }
+            app.youtube.access(&mut account,config,profile).await?
+        };
+        let (value,seconds) = fetch_feed(app,token).await?;
+        let saved = encode_feed(&config.key,profile,&identity,epoch()+seconds,&value);
+        let account = state.account.lock().await;
+        if account_identity(&account)? != identity { return Err(Error::forbidden()); }
+        if let Some(saved) = saved {
+            let _ = app.store.run(move |db| db.set_preference(profile,FEED_KEY,&saved)).await;
+        }
+        let mut cache = state.feed.lock().await;
+        let changed = cache.as_ref().is_none_or(|(_,previous)| *previous != value);
+        *cache = Some((Instant::now()+Duration::from_secs(seconds),value.clone()));
+        if changed {
+            for account in app.portals.keys() { app.events.publish(account.clone(),Some(profile),"youtube"); }
+        }
+        Ok(value)
+    }).await
+}
+
+async fn fetch_feed(app:&Shared,token:String)->Result<(Value,u64)> {
+    use futures_util::{stream, StreamExt};
     let mut ids = Vec::new();
     let mut next = None::<String>;
-    loop {
+    for _ in 0..20 {
         let mut params = vec![("part","snippet"),("maxResults","50"),("mine","true")];
         if let Some(page) = &next { params.push(("pageToken",page)); }
         let subs = fetch_data(&app.youtube.http,&token,"subscriptions",&params).await?;
@@ -488,14 +559,8 @@ async fn refresh_feed(app: &Shared, profile: i64) -> Result<Value> {
     let mut seen = HashSet::new();
     rows.retain(|row| seen.insert(row["id"].as_str().unwrap_or("").to_owned()));
     let value = json!({"items":rows,"latest":latest,"next":null,"partial":partial});
-    let changed = cache.as_ref().is_none_or(|(_, previous)| *previous != value);
-    // Increase the refresh interval with channel count to keep playlist calls within daily quota.
-    let seconds = (ids.len() as u64 * 86400 / 8000).max(900);
-    *cache = Some((Instant::now()+Duration::from_secs(seconds),value.clone()));
-    if changed {
-        for account in app.portals.keys() { app.events.publish(account.clone(),Some(profile),"youtube"); }
-    }
-    Ok(value)
+    // Scale the interval with subscription count to protect the daily quota.
+    Ok((value,(ids.len() as u64 * 86400 / 8000).max(900)))
 }
 fn sort_uploads(rows: &mut [Value]) {
     rows.sort_by(|a,b| b["published"].as_str().cmp(&a["published"].as_str())
@@ -842,6 +907,19 @@ pub async fn set_queue(State(app): State<Shared>, headers: HeaderMap, Json(input
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn feed_cache_requires_matching_profile_authorization_and_freshness() {
+        let key = key_from_hex(&"ab".repeat(32)).unwrap();
+        let payload = json!({"items":[{"title":"sample upload"}]});
+        let encoded = encode_feed(&key,1,"first",100,&payload).unwrap();
+        assert_eq!(decode_feed(&key,1,"first",&encoded,99).unwrap().1,payload);
+        assert!(decode_feed(&key,1,"first",&encoded,100).is_none());
+        assert!(decode_feed(&key,1,"other",&encoded,99).is_none());
+        assert!(decode_feed(&key,2,"first",&encoded,99).is_none());
+        let mut bytes = URL_SAFE_NO_PAD.decode(encoded).unwrap();
+        bytes[15] ^= 1;
+        assert!(decode_feed(&key,1,"first",&URL_SAFE_NO_PAD.encode(bytes),99).is_none());
+    }
     #[test]
     fn encrypted_token_roundtrip_and_tamper() {
         let key = key_from_hex(&"ab".repeat(32)).unwrap();

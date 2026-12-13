@@ -225,13 +225,21 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     use axum::{extract::Query, routing::get, Json};
     use std::{collections::HashMap, sync::{Arc, Mutex}};
     let trace = Arc::new(Mutex::new(Vec::new()));
+    let stalled = Arc::new(tokio::sync::Notify::new());
+    let resume = Arc::new(tokio::sync::Notify::new());
+    let gate = (stalled.clone(), resume.clone());
     let seen = trace.clone();
     let fixture_router = Router::new().route("/stalker_portal/server/load.php", get(
         move |Query(query): Query<HashMap<String, String>>| {
             let seen = seen.clone();
+            let gate = gate.clone();
             async move {
                 let action = query["action"].as_str();
                 seen.lock().unwrap().push(action.to_owned());
+                if action == "get_movie_details" {
+                    gate.0.notify_one();
+                    gate.1.notified().await;
+                }
                 let js = match action {
                     "handshake" => json!({"token":"handshake-token","random":"fixture"}),
                     "get_profile" => json!({"token":"profile-token"}),
@@ -254,7 +262,9 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "get_simple_data_table" => {
                         assert_eq!(query.get("type").map(String::as_str),Some("epg"));
                         assert_eq!(query.get("ch_id").map(String::as_str),Some("10"));
-                        json!({"total_items":3,"max_page_items":3,"data":[
+                        assert_eq!(query["date"], "2023-11-14");
+                        assert!(matches!(query["p"].as_str(), "1" | "2"));
+                        json!({"total_items":6,"max_page_items":3,"data":[
                             {"id":"101","ch_id":"10","name":"Archived show","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800},
                             {"id":"102","ch_id":"10","name":"Not archived","mark_archive":0,"start_timestamp":1700001800,"stop_timestamp":1700003600},
                             {"id":"103","ch_id":"99","name":"Wrong channel","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800}
@@ -282,7 +292,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     }
     {
         // Holding the portal lock (e.g. during sync, EPG, or playback) must not report "Connecting…".
-        let _held = app.portals["one"].lock().await;
+        let _held = app.portals["one"].try_lock().unwrap();
         let (status, summaries) = request(&router, "GET", "/api/v1/portals", Some(A), None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(summaries[0]["connected"], true);
@@ -309,7 +319,21 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     }
     assert_eq!(request(&router, "PUT", "/api/v1/categories", Some(C),
         Some(json!({"kind":"movie","id":"4","hidden":true}))).await.0, StatusCode::NOT_FOUND);
-    let (status, details) = request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await;
+    let details_request = || request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None);
+    let ((status, details), duplicate, ()) = tokio::join!(details_request(), details_request(), async {
+        tokio::time::timeout(std::time::Duration::from_secs(5), stalled.notified()).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            for path in ["/api/v1/catalog?kind=movie", "/api/v1/search?q=Movie"] {
+                assert_eq!(request(&router, "GET", path, Some(A), None).await.1["items"][0]["id"], "7");
+            }
+            for watched in [true, false] {
+                assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A),
+                    Some(json!({"kind":"movie","id":"7","watched":watched}))).await.0, StatusCode::OK);
+            }
+        }).await.expect("cached reads and mutations must not wait for metadata");
+        resume.notify_one();
+    });
+    assert_eq!(duplicate, (status, details.clone()));
     assert_eq!(status, StatusCode::OK);
     assert!(details["details"].as_str().unwrap().contains("Fixture description"));
     assert_eq!(details["artwork"], format!("{url}/poster.png"));
@@ -405,7 +429,10 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
     let archive = "/api/v1/catchup?id=10&date=2023-11-14";
     assert_eq!(request(&router,"GET",archive,Some(C),None).await.0,StatusCode::NOT_FOUND);
-    let (status,programs) = request(&router,"GET",archive,Some(A),None).await;
+    let get_guide = || request(&router,"GET",archive,Some(A),None);
+    let ((status,programs),other) = tokio::join!(get_guide(),get_guide());
+    assert_eq!(other,(status,programs.clone()));
+    assert_eq!(trace.lock().unwrap().iter().filter(|s| *s == "get_simple_data_table").count(), 2);
     assert_eq!(status,StatusCode::OK);
     assert_eq!(programs["items"].as_array().unwrap().len(),1);
     assert_eq!(programs["items"][0]["id"],"101");

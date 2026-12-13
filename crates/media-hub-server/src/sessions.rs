@@ -203,8 +203,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             media::visible(&app, &grant, &q.kind, &q.id).await?
         };
         // Metadata and guide requests can already be running when Play is pressed.
-        let mut connection = tokio::time::timeout(Duration::from_secs(10), portal.lock())
-            .await.map_err(|_| Error::busy())?;
+        let mut connection = portal.playback_lock().await?;
         let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
         portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
         let mut title = row.item.title.clone();

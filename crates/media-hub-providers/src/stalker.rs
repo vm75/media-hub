@@ -141,6 +141,67 @@ pub struct Page {
     pub page_size: usize,
     reported_total: Option<usize>,
 }
+#[derive(Default)]
+struct OrderedPages {
+    page: usize,
+    pages: usize,
+    count: usize,
+    total: Option<usize>,
+    previous: Vec<Value>,
+}
+
+impl OrderedPages {
+    fn next(&self) -> usize { self.page + 1 }
+
+    fn accept(&mut self, data: Page, visit: impl FnOnce(&[Value]) -> Result<()>) -> Result<bool> {
+        self.page += 1;
+        if self.page == 1 {
+            self.total = data.reported_total;
+            self.pages = data.total_pages();
+        }
+        self.count += data.rows.len();
+        let complete = self.page >= self.pages;
+        if self.pages > 10_000
+            || (data.rows.is_empty() && (self.page > 1 || self.total.is_some_and(|n| n > 0)))
+            || (self.page > 1 && data.rows == self.previous)
+            || data.reported_total.zip(self.total).is_some_and(|(current, first)| current != first)
+            || (complete && self.total.is_some_and(|n| n != self.count))
+        {
+            return Err(Error::Response("incomplete ordered list"));
+        }
+        visit(&data.rows)?;
+        self.previous = data.rows;
+        Ok(complete)
+    }
+}
+
+#[derive(Default)]
+pub struct CatalogPages {
+    pages: OrderedPages,
+    rows: Vec<Value>,
+}
+
+#[derive(Default)]
+pub struct SeriesPages {
+    pages: OrderedPages,
+    entries: Vec<SeriesEntry>,
+    seen: HashSet<String>,
+}
+
+impl SeriesPages {
+    pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
+        if season == Some("") { return Err(Error::Configuration); }
+        let data = portal.series_page(movie, season, self.pages.next()).await?;
+        let complete = self.pages.accept(data, |rows| {
+            for entry in rows.iter().filter_map(|row| series_entry(row, season.is_some())) {
+                if self.seen.insert(entry.id.clone()) { self.entries.push(entry); }
+            }
+            Ok(())
+        })?;
+        Ok(complete.then(|| std::mem::take(self).entries))
+    }
+}
+
 impl Page {
     pub fn total_pages(&self) -> usize { self.total_items.div_ceil(self.page_size.max(1)).max(1) }
 }
@@ -159,6 +220,22 @@ pub struct ArchiveProgram {
     pub title: String,
     pub start: i64,
     pub end: i64,
+}
+
+#[derive(Default)]
+pub struct ArchivePages {
+    page: usize,
+    complete: bool,
+    seen: HashSet<String>,
+    programs: Vec<ArchiveProgram>,
+}
+
+impl ArchivePages {
+    pub fn finish(mut self) -> std::result::Result<Vec<ArchiveProgram>, Self> {
+        if !self.complete { return Err(self); }
+        self.programs.sort_by_key(|program| program.start);
+        Ok(self.programs)
+    }
 }
 
 pub fn archive_enabled(row: &Value) -> bool {
@@ -687,10 +764,16 @@ impl Stalker {
     }
 
     pub async fn catalog_rows(&mut self, kind: Kind, category: &str) -> Result<Vec<Value>> {
+        let mut progress = CatalogPages::default();
+        loop {
+            if let Some(rows) = self.catalog_step(kind, category, &mut progress).await? { return Ok(rows); }
+        }
+    }
+
+    pub async fn catalog_step(&mut self, kind: Kind, category: &str, progress: &mut CatalogPages) -> Result<Option<Vec<Value>>> {
         if kind == Kind::Live {
             self.initialize().await?;
         }
-        let (module, key) = if kind == Kind::Live { ("itv", "genre") } else { ("vod", "category") };
         let cached = self.channels.as_ref().filter(|channels| {
             kind == Kind::Live && (category == "*" || channels.iter().any(|row| field(row, &["tv_genre_id"]).is_some()))
         });
@@ -701,14 +784,19 @@ impl Stalker {
                 })
             }).cloned().collect()
         } else {
-            self.ordered_rows(module, vec![(key, category.into())]).await?
+            let page = self.catalog_page(kind, category, progress.pages.next()).await?;
+            if !progress.pages.accept(page, |rows| {
+                progress.rows.extend_from_slice(rows);
+                Ok(())
+            })? { return Ok(None); }
+            std::mem::take(&mut progress.rows)
         };
         let mut seen = HashSet::new();
-        Ok(rows.into_iter().filter(|row| {
+        Ok(Some(rows.into_iter().filter(|row| {
             catalog_kind(row, kind)
                 && field(row, &["name", "title"]).is_some()
                 && catalog_id(row, kind).is_some_and(|id| seen.insert(id))
-        }).collect())
+        }).collect()))
     }
 
     async fn ordered_rows(&mut self, module: &str, params: Params) -> Result<Vec<Value>> {
@@ -726,52 +814,23 @@ impl Stalker {
         params: Params,
         mut visit: impl FnMut(&[Value]) -> Result<()>,
     ) -> Result<()> {
-        let mut count = 0;
-        let mut total = None;
-        let mut pages = 1;
-        let mut p = 1;
-        let mut previous = Vec::new();
-        while p <= pages {
+        let mut pages = OrderedPages::default();
+        loop {
             let mut query = params.clone();
-            query.push(("p", p.to_string()));
+            query.push(("p", pages.next().to_string()));
             let data = page(self.request(module, "get_ordered_list", query).await?)?;
-            if p == 1 {
-                total = data.reported_total;
-                pages = data.total_pages();
-            }
-            if pages > 10_000
-                || (data.rows.is_empty() && (p > 1 || total.is_some_and(|n| n > 0)))
-                || (p > 1 && data.rows == previous)
-                || data.reported_total.zip(total).is_some_and(|(current, first)| current != first)
-            {
-                return Err(Error::Response("incomplete ordered list"));
-            }
-            visit(&data.rows)?;
-            count += data.rows.len();
-            previous = data.rows;
-            p += 1;
+            if pages.accept(data, &mut visit)? { return Ok(()); }
         }
-        if total.is_some_and(|n| n != count) {
-            return Err(Error::Response("incomplete ordered list"));
-        }
-        Ok(())
     }
     pub async fn series_page(&mut self, movie: &str, season: Option<&str>, p: usize) -> Result<Page> {
         if movie.is_empty() || p == 0 { return Err(Error::Configuration); }
         page(self.request("vod","get_ordered_list",vec![("movie_id",movie.into()),("season_id",season.unwrap_or("0").into()),("episode_id","0".into()),("p",p.to_string())]).await?)
     }
     pub async fn series_entries(&mut self, movie: &str, season: Option<&str>) -> Result<Vec<SeriesEntry>> {
-        if movie.is_empty() || season == Some("") {
-            return Err(Error::Configuration);
+        let mut pages = SeriesPages::default();
+        loop {
+            if let Some(entries) = pages.advance(self, movie, season).await? { return Ok(entries); }
         }
-        let rows = self.ordered_rows("vod", vec![
-            ("movie_id", movie.into()),
-            ("season_id", season.unwrap_or("0").into()),
-            ("episode_id", "0".into()),
-        ]).await?;
-        let mut seen = HashSet::new();
-        Ok(rows.iter().filter_map(|row| series_entry(row, season.is_some()))
-            .filter(|entry| seen.insert(entry.id.clone())).collect())
     }
     pub async fn file_page(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>) -> Result<Page> {
         let mut args = vec![("movie_id",movie.into()),("p","1".into())];
@@ -805,27 +864,34 @@ impl Stalker {
     }
 
     /// Read only provider-marked, completed archive entries for one channel/day.
-    pub async fn archive_programs(&mut self, channel: &str, date: &str) -> Result<Vec<ArchiveProgram>> {
-        if !numeric_id(channel) || !valid_archive_date(date) { return Err(Error::Response("archive selection")); }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        let mut programs = Vec::new();
-        let mut seen = HashSet::new();
-        let mut p = 1;
-        loop {
-            let data = page(self.request("epg","get_simple_data_table",vec![
-                ("ch_id",channel.into()),("date",date.into()),("p",p.to_string())
-            ]).await?)?;
-            if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
-            for row in &data.rows {
-                if let Some(program) = archive_program(row,channel,now) {
-                    if seen.insert(program.id.clone()) { programs.push(program); }
-                }
-            }
-            if p >= data.total_pages() { break; }
-            p += 1;
+    pub async fn archive_page(&mut self, channel: &str, date: &str, mut guide: ArchivePages) -> Result<ArchivePages> {
+        if !numeric_id(channel) || !valid_archive_date(date) || guide.complete {
+            return Err(Error::Response("archive selection"));
         }
-        programs.sort_by_key(|program| program.start);
-        Ok(programs)
+        guide.page += 1;
+        let data = page(self.request("epg","get_simple_data_table",vec![
+            ("ch_id",channel.into()),("date",date.into()),("p",guide.page.to_string())
+        ]).await?)?;
+        if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        for row in &data.rows {
+            if let Some(program) = archive_program(row,channel,now) {
+                if guide.seen.insert(program.id.clone()) { guide.programs.push(program); }
+            }
+        }
+        guide.complete = guide.page >= data.total_pages();
+        Ok(guide)
+    }
+
+    pub async fn archive_programs(&mut self, channel: &str, date: &str) -> Result<Vec<ArchiveProgram>> {
+        let mut guide = ArchivePages::default();
+        loop {
+            guide = self.archive_page(channel, date, guide).await?;
+            guide = match guide.finish() {
+                Ok(programs) => return Ok(programs),
+                Err(next) => next,
+            };
+        }
     }
 
     pub async fn resolve_archive(&mut self, channel: &str, date: &str, program: &str) -> Result<Playback> {

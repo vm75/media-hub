@@ -29,7 +29,7 @@ pub async fn maintain(app: Shared, grant: Grant) {
     let portal = app.portal(&grant);
     while !*shutdown.borrow() {
         let result = tokio::time::timeout(Duration::from_secs(30),async {
-            let mut connection = portal.lock().await;
+            let mut connection = portal.background_lock().await;
             portal.connect(&mut connection,grant.profile).await
         }).await;
         if matches!(result, Ok(Ok(()))) {
@@ -95,7 +95,7 @@ pub async fn enqueue(State(app): State<Shared>, headers: HeaderMap, Json(q): Jso
         media::visible(&app, &grant, &q.kind, &q.id).await?
     };
     let portal = app.portal(&grant);
-    let mut connection = tokio::time::timeout(Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?;
+    let mut connection = portal.lock().await?;
     portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
     worker.connected(portal.key.clone());
     if let (Some(date), Some(program)) = (q.date, q.program) {

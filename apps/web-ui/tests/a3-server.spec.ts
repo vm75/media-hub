@@ -498,6 +498,17 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect(page.getByText('Server offline')).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.event('resync'));
   await expect(page.getByText('Server connected')).toBeVisible();
+  await page.clock.install();
+  const stalled = (await loads())[2].generation;
+  await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), stalled);
+  await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'buffering' }), stalled);
+  await page.clock.fastForward(30_001);
+  await expect(video.getByRole('alert')).toContainText('Playback stalled');
+  await expect.poll(releases).toBe(previousReleases + 2);
+  await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), stalled);
+  await expect(video.getByRole('alert')).toContainText('Playback stalled');
+  await page.locator('.live-title').getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.poll(async () => (await loads()).length).toBe(4);
 });
 
 test('fullscreen Live TV cycles through Favorites in the last Live TV sort order', async ({ page }) => {
@@ -715,7 +726,7 @@ test('Home shows ready shelves and long-press marks only the selected title watc
   const resume = page.getByRole('region', { name: 'Continue Watching' });
   const next = page.getByRole('region', { name: 'Watch Next' });
   await expect(resume.getByText('Authorized test movie')).toBeVisible();
-  await expect(next.getByRole('status')).toHaveText('Loading…');
+  await expect(next.getByRole('status')).toHaveText('Loading Watch Next…');
   const movie = resume.getByRole('button', { name: /Authorized test movie/ });
   await movie.focus();
   await page.keyboard.press('ArrowUp');

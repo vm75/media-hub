@@ -61,8 +61,31 @@ export function usePlayback(
     const abort = new AbortController();
     setState(initial);
     let opened: MediaDescriptor | undefined;
+    // A player can keep reporting buffering indefinitely without reporting an error.
+    let deadline: number | undefined;
+    function watchProgress(value: PlayerState) {
+      if (!source || !adapter) return;
+      if (value.status !== 'loading' && value.status !== 'buffering') {
+        window.clearTimeout(deadline);
+        deadline = undefined;
+      } else if (deadline === undefined) {
+        deadline = window.setTimeout(() => {
+          abort.abort();
+          if (session.current === generation) {
+            session.current = 0;
+            adapter.send(generation, { type: 'dispose' });
+          }
+          if (opened) void source.close(opened).catch(() => {});
+          opened = undefined;
+          setState({ ...value, playWhenReady: false, status: 'error',
+            error: 'Playback stalled. Check your connection and retry.' });
+        }, 30_000);
+      }
+    }
+    watchProgress(initial);
     const unsubscribe = adapter.subscribe((id, value) => {
       if (id !== generation || abort.signal.aborted) return;
+      watchProgress(value);
       setState(value);
       if (opened && source && value.status === 'error') {
         const failed = opened;
@@ -95,6 +118,7 @@ export function usePlayback(
       if (callbacks.current.fullscreen) adapter.send(generation, { type: 'setFullscreen', value: true });
       update();
     }).catch(error => {
+      window.clearTimeout(deadline);
       if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: source && error instanceof Error
         ? error.message : 'Unable to open the stream. Check the connection and retry.' });
     });
@@ -107,6 +131,7 @@ export function usePlayback(
     window.visualViewport?.addEventListener('scroll', update);
     sync.current = () => { last = ''; update(); };
     return () => {
+      window.clearTimeout(deadline);
       abort.abort();
       cancelAnimationFrame(raf);
       observer?.disconnect();

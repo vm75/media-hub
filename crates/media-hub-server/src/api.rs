@@ -100,6 +100,7 @@ async fn log_slow_request(request: Request, next: Next) -> Response {
     response
 }
 
+#[derive(Clone)]
 pub(crate) struct Error(StatusCode, &'static str, std::borrow::Cow<'static, str>, bool);
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
@@ -543,7 +544,7 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
         portal.connect(&mut state, grant.profile).await.map_err(Error::provider_failure)?;
         let count = if let Some(category) = input.category {
-            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true).await?
+            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true, state, false).await?
         } else {
             refresh_categories(&app, &portal, &grant, kind).await?.len()
         };
@@ -566,14 +567,26 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
 }
 
 async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
-                       refresh_live: bool, notify: bool) -> Result<usize> {
+                       mut refresh_live: bool, notify: bool,
+                       mut guard: crate::scheduler::Guard<crate::portals::Connection>, background: bool) -> Result<usize> {
     let _trace = diagnostics::Span::new("catalog.refresh_items");
     diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
-    let (reply, result) = oneshot::channel();
-    portal.commands.send(Command::CategoryItems {
-        account: portal.key.clone(), kind, id: category.clone(), refresh_live, reply,
-    }).map_err(|_| Error::portal())?;
-    let rows = result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
+    let scope = portal.archive_scope();
+    let mut pages = Box::default();
+    let rows = loop {
+        let (reply, result) = oneshot::channel();
+        portal.commands.send(Command::CategoryStep {
+            account: portal.key.clone(), kind, id: category.clone(), refresh_live, pages, reply,
+        }).map_err(|_| Error::portal())?;
+        pages = match result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
+            Ok(rows) => break rows,
+            Err(next) => next,
+        };
+        refresh_live = false;
+        drop(guard);
+        guard = if background { portal.background_lock().await } else { portal.lock().await? };
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+    };
     diagnostics::log(format_args!("catalog provider result kind={} rows={}", kind_name(kind), rows.len()));
     let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
     app.store.run(move |db| {
@@ -644,8 +657,8 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                             .await.unwrap_or(false) { continue; }
                         // Yield the account lock between categories so playback and
                         // foreground requests can acquire it before more background work.
-                        let _guard = portal.background_lock().await;
-                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5).await.is_ok() {
+                        let guard = portal.background_lock().await;
+                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5, guard, true).await.is_ok() {
                             refresh_live = false;
                             if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
                         }
