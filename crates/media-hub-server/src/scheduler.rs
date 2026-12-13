@@ -145,9 +145,48 @@ impl<T> Scheduler<T> {
     }
 }
 
+// Keep the guard with the in-flight command until its reply. The caller owns
+// the loop and the next admission ticket, so disconnects stop pagination.
+pub async fn run_page<T: Send + 'static>(
+    page: impl std::future::Future<Output = crate::api::Result<T>> + Send + 'static,
+) -> crate::api::Result<T> {
+    tokio::spawn(page)
+        .await
+        .map_err(|_| crate::api::Error::internal())?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn canceled_pagination_finishes_only_the_active_command() {
+        let queue = Scheduler::new(0);
+        let worker = queue.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let (finish, reply) = tokio::sync::oneshot::channel();
+        let request = tokio::spawn(async move {
+            let mut guard = worker.acquire(Priority::Read).await.unwrap();
+            run_page(async move {
+                started.send(()).unwrap();
+                reply.await.unwrap();
+                *guard += 1;
+                Ok(())
+            })
+            .await
+            .ok()
+            .unwrap();
+            *worker.acquire(Priority::Read).await.unwrap() += 1;
+        });
+        ready.await.unwrap();
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+        assert!(queue.try_lock().is_none());
+        finish.send(()).unwrap();
+        let guard = queue.acquire(Priority::Playback).await.unwrap();
+        assert_eq!(*guard, 1);
+        assert!(queue.state.lock().unwrap().waiting.is_empty());
+    }
+
     #[tokio::test]
     async fn priority_fifo_cancellation_and_capacity() {
         let queue = Scheduler::new(0);

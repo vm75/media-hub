@@ -814,7 +814,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     launching.current = true;
     actions.notice('');
     void launchYouTubeVideo(actions.api, bridge, grant, video.id)
-      .then(actions.retry, e => actions.notice(errorText(e)))
+      .then(() => actions.refreshTopic('youtube'), e => actions.notice(errorText(e)))
       .finally(() => { launching.current = false; });
   }
   const cards = queue.value?.map(video => <Card key={'youtube:' + video.id} item={{
@@ -827,7 +827,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     <HomeShelf {...actions} view="resume" title="Continue Watching" />
     <HomeShelf {...actions} view="next" title="Watch Next" extra={cards} extraCount={cards?.length ?? 0} />
     {queue.error && <p role="alert">YouTube Watch Next unavailable: {queue.error} <Button onClick={() => actions.refreshTopic('youtube')}>Retry</Button></p>}
-    {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued queueChanged={actions.retry} />}
+    {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued queueChanged={() => actions.refreshTopic('youtube')} />}
   </div>;
 }
 
@@ -851,7 +851,7 @@ function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): str
   return undefined;
 }
 
-function HomeShelf({ api, grantId, revisions, retry, open, play, favorite, notice, view, title, extra, extraCount = 0 }: Actions & {
+function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, favorite, notice, view, title, extra, extraCount = 0 }: Actions & {
   view: 'live' | 'resume' | 'next'; title: string; extra?: ReactNode; extraCount?: number;
 }) {
   const result = useLoad('home-' + view, revisions.history, () => api.history(view));
@@ -868,7 +868,7 @@ function HomeShelf({ api, grantId, revisions, retry, open, play, favorite, notic
       else if (view === 'next' && row.catalog_id) await api.changeWatchNext(row.catalog_id,'latest');
       else if (row.episode && row.catalog_id) await api.markEpisode(row.catalog_id, row.episode[1], row.episode[2], true);
       close();
-      retry();
+      refreshTopic('watch', row.catalog_id ? { kind: 'series', id: row.catalog_id } : row.item);
     } catch (error) {
       setError(errorText(error));
     } finally {
@@ -878,7 +878,7 @@ function HomeShelf({ api, grantId, revisions, retry, open, play, favorite, notic
   async function changeNext(row: HistoryRow, action: 'hide' | 'latest') {
     if (!row.catalog_id) return;
     setSaving(true); setError('');
-    try { await api.changeWatchNext(row.catalog_id, action); close(); retry(); }
+    try { await api.changeWatchNext(row.catalog_id, action); close(); refreshTopic('watch', { kind: 'series', id: row.catalog_id }); }
     catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
@@ -1410,7 +1410,7 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
         await api.changeTransfer(job.id, 'stop');
         if (job.state === 'queued') await api.removeTransfer(job.id);
         setDeleting(undefined);
-        retry(); setTick(value => value + 1);
+        setTick(value => value + 1);
         notice(job.state === 'queued' ? '' : 'Transfer is stopping. Delete it once it has stopped.');
         return;
       }
@@ -1419,7 +1419,7 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
       }
       if (action === 'delete') { await api.removeTransfer(job.id); setDeleting(undefined); }
       else await api.changeTransfer(job.id, action);
-      retry(); setTick(value => value + 1); notice('');
+      setTick(value => value + 1); notice('');
     } catch (e) { notice(errorText(e)); }
     finally { setBusy(false); }
   }

@@ -169,9 +169,7 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     media_hub_core::diagnostics::log(format_args!("archive cache miss or forced refresh"));
     portal.guides.run(key, async {
         let connection = portal.lock().await?;
-        tokio::spawn(async move {
-            refresh_archive(&app,&grant,&scope,q,false,connection).await
-        }).await.map_err(|_|Error::internal())?
+        refresh_archive(&app,&grant,&scope,q,false,connection).await
     }).await.map(Json)
 }
 
@@ -182,21 +180,27 @@ async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQue
     if !q.force {
         if let Some((value,true))=cached_archive(app,scope,&q).await? {return Ok(value);}
     }
-    portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
     let mut pages = Default::default();
+    let profile = grant.profile;
     let rows = loop {
-        let (reply, done) = oneshot::channel();
-        portal.commands.send(Command::ArchivePage {
-            profile: grant.profile, channel: q.id.clone(), date: q.date.clone(), pages, reply,
-        }).map_err(|_| Error::portal())?;
-        pages = match done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?.finish() {
+        let worker = portal.clone();
+        let (channel, date) = (q.id.clone(), q.date.clone());
+        let (guard, page) = crate::scheduler::run_page(async move {
+            worker.connect(&mut connection,profile).await.map_err(Error::provider_failure)?;
+            let (reply, done) = oneshot::channel();
+            worker.commands.send(Command::ArchivePage { profile, channel, date, pages, reply })
+                .map_err(|_| Error::portal())?;
+            let page = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
+            Ok((connection, page))
+        }).await?;
+        connection = guard;
+        pages = match page.finish() {
             Ok(rows) => break rows,
             Err(next) => next,
         };
         drop(connection);
         connection = if background { portal.background_lock().await } else { portal.lock().await? };
         if portal.archive_scope() != scope { return Err(Error::missing()); }
-        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
     };
     let value=json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>()});
     let (scope,id,date,payload)=(scope.to_owned(),q.id,q.date,value.to_string());
@@ -259,33 +263,37 @@ async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bo
 async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_empty: bool,
     mut connection: crate::scheduler::Guard<crate::portals::Connection>) -> Result<usize> {
     let portal = app.portal(&grant);
-    tokio::spawn(async move {
-        if only_if_empty {
-            // Another client may have populated the hierarchy while we waited.
-            let status = series_status(&app, grant.profile, &id).await?;
-            if status.complete || !status.episodes.is_empty() { return Ok(status.episodes.len()); }
-        }
-        let scope = portal.archive_scope();
-        let mut sync = Box::default();
-        let count = loop {
-            if portal.archive_scope() != scope { return Err(Error::missing()); }
-            portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
+    if only_if_empty {
+        // Another client may have populated the hierarchy while we waited.
+        let status = series_status(&app, grant.profile, &id).await?;
+        if status.complete || !status.episodes.is_empty() { return Ok(status.episodes.len()); }
+    }
+    let scope = portal.archive_scope();
+    let profile = grant.profile;
+    let mut sync = Box::default();
+    loop {
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        let worker = portal.clone();
+        let series = id.clone();
+        let events = app.events.clone();
+        let account = grant.account.clone();
+        let step = crate::scheduler::run_page(async move {
+            worker.connect(&mut connection, profile).await.map_err(Error::provider_failure)?;
             let (reply, done) = oneshot::channel();
-            portal.commands.send(Command::SeriesStep(grant.profile, id.clone(), sync, reply)).map_err(|_| Error::portal())?;
-            sync = match done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
-                Ok(count) => break count,
-                Err(next) => next,
-            };
-            drop(connection);
-            connection = portal.lock().await?;
+            worker.commands.send(Command::SeriesStep(profile, series, sync, reply)).map_err(|_| Error::portal())?;
+            let step = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
+            // Publish a final commit even if the initiating client disconnected.
+            if let Ok(count) = &step {
+                if !only_if_empty || *count > 0 { events.publish(account, None, "series"); }
+            }
+            Ok(step)
+        }).await?;
+        sync = match step {
+            Ok(count) => return Ok(count),
+            Err(next) => next,
         };
-        // A legitimately empty provider result must not trigger an endless
-        // GET /series -> invalidation -> GET /series cycle.
-        if !only_if_empty || count > 0 {
-            app.events.publish(grant.account, None, "series");
-        }
-        Ok(count)
-    }).await.map_err(|_| Error::internal())?
+        connection = portal.lock().await?;
+    }
 }
 
 pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
