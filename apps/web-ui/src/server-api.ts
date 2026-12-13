@@ -1,3 +1,4 @@
+import { traceUi } from './diagnostics';
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
 export type BrowseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
 export type ServerKind = 'live' | 'movie' | 'series';
@@ -97,7 +98,7 @@ export interface Transport {
   getAdultSession?: () => string | undefined;
   setAdultSession?: (value?: string) => void;
   artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
-  request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
+  request(method: Method, path: string, body?: object, idempotencyKey?: string, signal?: AbortSignal): Promise<{ status: number; data: unknown }>;
 }
 
 export class ServerError extends Error {
@@ -132,9 +133,13 @@ const endpointName = (path: string) => {
   return name.split('/').pop() ?? '';
 };
 
+type CachedRead = { expires: number; promise: Promise<unknown>; controller?: AbortController; users?: number };
+
 export class ServerApi {
+  private hits = 0;
+  private misses = 0;
   // In-memory, bounded and scoped to this authenticated grant. Never cache leases.
-  private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
+  private readonly reads = new Map<string, CachedRead>();
 
   invalidate(topic = 'resync') {
     if (topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
@@ -159,15 +164,20 @@ export class ServerApi {
 
   constructor(private readonly transport: Transport) {}
 
-  private call<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
+  private call<T>(method: Method, path: string, body?: object, key?: string, signal?: AbortSignal): Promise<T> {
     const name = endpointName(path);
     if (method !== 'GET' || !cacheable.has(name) || (path.includes('force=true'))) {
-      return this.request<T>(method, path, body, key);
+      return this.request<T>(method, path, body, key, signal);
     }
     const existing = this.reads.get(path);
-    if (existing && existing.expires > Date.now()) return existing.promise as Promise<T>;
-    const entry = { expires: Infinity, promise: Promise.resolve() as Promise<unknown> };
-    entry.promise = this.request<T>(method, path).then(value => {
+    if (existing && existing.expires > Date.now()) {
+      if (traceUi) console.debug('media-hub cache hit', name, ++this.hits, this.misses);
+      return this.observe<T>(path, existing, signal);
+    }
+    if (traceUi) console.debug('media-hub cache miss', name, this.hits, ++this.misses);
+    const entry: CachedRead = { expires: Infinity, promise: Promise.resolve(), controller: signal ? new AbortController() : undefined };
+    entry.promise = this.request<T>(method, path, undefined, undefined, entry.controller?.signal).then(value => {
+      entry.controller = undefined;
       entry.expires = Date.now() + (name === 'details' ? 300_000 : 60_000);
       return value;
     }, error => {
@@ -177,11 +187,26 @@ export class ServerApi {
     this.reads.delete(path);
     this.reads.set(path, entry);
     if (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value!);
-    return entry.promise as Promise<T>;
+    return this.observe<T>(path, entry, signal);
   }
 
-  private async request<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
-    const { status, data } = await this.transport.request(method, path, body, key);
+  private observe<T>(path: string, entry: CachedRead, signal?: AbortSignal): Promise<T> {
+    const promise = entry.promise as Promise<T>;
+    if (!entry.controller) return promise;
+    entry.users = (entry.users ?? 0) + 1;
+    if (!signal) return promise;
+    const release = () => {
+      if (--entry.users! || !entry.controller) return;
+      if (this.reads.get(path) === entry) this.reads.delete(path);
+      entry.controller.abort();
+    };
+    if (signal.aborted) release();
+    else signal.addEventListener('abort', release, { once: true });
+    return promise.finally(() => signal.removeEventListener('abort', release));
+  }
+
+  private async request<T>(method: Method, path: string, body?: object, key?: string, signal?: AbortSignal): Promise<T> {
+    const { status, data } = await this.transport.request(method, path, body, key, signal);
     if (status < 200 || status >= 300) {
       const envelope = data as { error?: { code?: string; message?: string; retryable?: boolean } } | null;
       throw new ServerError(status, envelope?.error?.code ?? 'request_failed', envelope?.error?.retryable ?? false, envelope?.error?.message);
@@ -192,9 +217,9 @@ export class ServerApi {
   youtubeStatus() { return this.call<YouTubeStatus>('GET', endpoint('youtube/status')); }
   youtubeConnect() { return this.call<{ url: string; user_code: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
   youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
-  youtubeSubscriptions(page?: string) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page ? { page } : undefined)); }
-  youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false) {
-    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
+  youtubeSubscriptions(page?: string, force = false) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page || force ? { ...(page ? { page } : {}), ...(force ? { force } : {}) } : undefined)); }
+  youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false, force = false) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(force ? { force } : {}), ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
@@ -249,9 +274,9 @@ export class ServerApi {
   search(q: string, offset = 0, limit = 100) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
   }
-  details(kind: ServerKind, id: string) { return this.call<{ details: string; artwork?: string | null }>('GET', endpoint('details', { kind, id })); }
-  epg(id: string, force = false) { return this.call<Guide>('GET', endpoint('epg', { id, force })); }
-  series(id: string) { return this.call<Series>('GET', endpoint('series', { id })); }
+  details(kind: ServerKind, id: string, signal?: AbortSignal) { return this.call<{ details: string; artwork?: string | null }>('GET', endpoint('details', { kind, id }), undefined, undefined, signal); }
+  epg(id: string, force = false, signal?: AbortSignal) { return this.call<Guide>('GET', endpoint('epg', { id, force }), undefined, undefined, signal); }
+  series(id: string, signal?: AbortSignal) { return this.call<Series>('GET', endpoint('series', { id }), undefined, undefined, signal); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
   adjacentLiveChannel(id: string, category: string, sort: BrowseSort, pinFavorites: boolean, filter: string, previous: boolean) {
     return this.call<ServerItem | null>('GET', endpoint('live/adjacent', {
@@ -278,9 +303,9 @@ export class ServerApi {
   markSeries(id: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
-  async archive(id: string, date: string, force = false) {
+  async archive(id: string, date: string, force = false, signal?: AbortSignal) {
     const path = endpoint('catchup', {id,date});
-    if (!force) return this.call<ArchiveGuide>('GET', path);
+    if (!force) return this.call<ArchiveGuide>('GET', path, undefined, undefined, signal);
     const value = await this.call<ArchiveGuide>('GET', endpoint('catchup', {id,date,force:true}));
     this.reads.delete(path);
     this.reads.set(path, {expires: Date.now() + 60_000, promise: Promise.resolve(value)});

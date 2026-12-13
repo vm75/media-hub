@@ -36,6 +36,9 @@ import javax.crypto.spec.GCMParameterSpec
 internal class TvServer(private val context: Context) {
     private val prefs = context.getSharedPreferences("server-grants-v1", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
+    // A null value represents a queued read. Removal also cancels a read that
+    // has not reached OkHttp yet. Never cancel lease transitions or mutations.
+    private val reads = mutableMapOf<String, okhttp3.Call?>()
     private val executor = Executors.newSingleThreadExecutor()
     private val cachedReads = Executors.newFixedThreadPool(3)
     private val metadataReads = Executors.newFixedThreadPool(2)
@@ -164,6 +167,10 @@ internal class TvServer(private val context: Context) {
         // provider. Playback and grant changes retain their existing serialized
         // lane so lease creation/cleanup and sign-out cannot overtake each other.
         val type = command.optString("type")
+        if (type == "cancelRead") {
+            synchronized(reads) { reads.remove(id) }?.cancel()
+            return
+        }
         val method = command.optString("method")
         val path = command.optString("path").substringBefore('?')
         val lane = when {
@@ -177,7 +184,16 @@ internal class TvServer(private val context: Context) {
             path in setOf("/api/v1/catalog/refresh", "/api/v1/catalog/sync", "/api/v1/series", "/api/v1/catchup/refresh") -> upstreamWrites
             else -> executor
         }
+        val cancellable = lane === metadataReads || lane === archiveReads
+        if (cancellable) synchronized(reads) {
+            if (reads.size >= 32 || reads.containsKey(id)) {
+                send(reply, JSONObject().put("requestId", id).put("error", "Too many pending reads. Retry shortly."))
+                return
+            }
+            reads[id] = null
+        }
         lane.execute {
+            if (cancellable && !synchronized(reads) { reads.containsKey(id) }) return@execute
             try {
                 val value: Any = when (command.getString("type")) {
                     "openExternal" -> {
@@ -269,7 +285,12 @@ internal class TvServer(private val context: Context) {
                             require(idem.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
                             builder.header("Idempotency-Key", idem)
                         }
-                        http.newCall(builder.method(method, body).build()).execute().use { response ->
+                        val call = http.newCall(builder.method(method, body).build())
+                        if (cancellable) synchronized(reads) {
+                            if (!reads.containsKey(id)) return@execute
+                            reads[id] = call
+                        }
+                        call.execute().use { response ->
                             val raw = response.body?.string().orEmpty()
                             val parsed = try { JSONTokener(raw).nextValue() } catch (_: Exception) { JSONObject.NULL }
                             if (response.isSuccessful) {
@@ -324,6 +345,8 @@ internal class TvServer(private val context: Context) {
                     else -> "Media Hub operation failed."
                 }
                 send(reply, JSONObject().put("requestId", id).put("error", message))
+            } finally {
+                if (cancellable) synchronized(reads) { reads.remove(id) }
             }
         }
     }
@@ -457,6 +480,10 @@ internal class TvServer(private val context: Context) {
         closed = true
         disconnect()
         releaseAll()
+        synchronized(reads) {
+            reads.values.forEach { it?.cancel() }
+            reads.clear()
+        }
         cachedReads.shutdownNow()
         metadataReads.shutdownNow()
         archiveReads.shutdownNow()

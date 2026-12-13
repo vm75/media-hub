@@ -1,3 +1,4 @@
+import { traceUi } from './diagnostics';
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type SetStateAction } from 'react';
 import { isTv, showTvKeyboard } from './platform';
 
@@ -875,6 +876,11 @@ export function useDirectionalFocus() {
     let held: { key: string; scope: Element; origin: HTMLElement; pendingExit: boolean; repeated: boolean } | undefined;
     function clearHold() { held = undefined; }
     function handleKeyDown(event: KeyboardEvent) {
+      if (traceUi && event.key.startsWith('Arrow')) {
+        const start = event.timeStamp;
+        requestAnimationFrame(() => console.debug('media-hub key-to-frame ms', performance.now() - start,
+          'focusLost', document.activeElement === document.body));
+      }
       if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) {
         if (held && event.key !== held.key) clearHold();
         runNavigation(event);

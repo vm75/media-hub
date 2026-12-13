@@ -357,7 +357,7 @@ pub async fn maintain(app: Shared) {
                         let profiles: Vec<_> = app.youtube.profiles.lock().await.keys().copied().collect();
                         stream::iter(profiles).for_each_concurrent(2, |profile| {
                             let app = app.clone();
-                            async move { let _ = refresh_feed(&app, profile).await; }
+                            async move { let _ = refresh_feed(&app, profile, false).await; }
                         }).await;
                     }));
                 }
@@ -387,7 +387,7 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
     Ok(Json(json!({"connected":false,"revoked":revoked})))
 }
 #[derive(Deserialize)]
-pub struct Browse { channel: Option<String>, q: Option<String>, page: Option<String>, favorites_only: Option<bool> }
+pub struct Browse { #[serde(default)] force: bool, channel: Option<String>, q: Option<String>, page: Option<String>, favorites_only: Option<bool> }
 fn page_params(query: &Browse) -> Result<Vec<(&str, &str)>> {
     let mut pairs = vec![("part","snippet"),("maxResults","25")];
     if let Some(page) = query.page.as_deref() {
@@ -396,7 +396,7 @@ fn page_params(query: &Browse) -> Result<Vec<(&str, &str)>> {
     }
     Ok(pairs)
 }
-async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str,&str)]) -> Result<Value> {
+async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str,&str)], force: bool) -> Result<Value> {
     let grant = api::auth(app,headers).await?;
     let profile = grant.profile;
     let config = app.youtube.configured()?;
@@ -408,7 +408,7 @@ async fn data(app: &Shared, headers: &HeaderMap, resource: &str, params: &[(&str
             let mut account = state.account.lock().await;
             if account_identity(&account)? != identity { return Err(Error::forbidden()); }
             if let Some((until, value)) = state.cache.lock().await.get(&key) {
-                if *until > Instant::now() { return Ok(value.clone()); }
+                if !force && *until > Instant::now() { return Ok(value.clone()); }
             }
             app.youtube.access(&mut account,config,profile).await?
         };
@@ -478,16 +478,16 @@ fn decode_feed(key:&LessSafeKey, profile:i64, identity:&str, encoded:&str, now:u
     Some((Instant::now()+Duration::from_secs(left),value))
 }
 
-async fn refresh_feed(app: &Shared, profile: i64) -> Result<Value> {
+async fn refresh_feed(app: &Shared, profile: i64, force: bool) -> Result<Value> {
     let config = app.youtube.configured()?;
     let state = app.youtube.profile(profile).await?;
     let identity = account_identity(&*state.account.lock().await)?;
     state.requests.run((identity.clone(),FEED_KEY.into()),async {
         if let Some((until,value)) = state.feed.lock().await.as_ref() {
-            if *until > Instant::now() { return Ok(value.clone()); }
+            if !force && *until > Instant::now() { return Ok(value.clone()); }
         }
-        let saved = app.reads.run(move |db| db.preference(profile,FEED_KEY)).await.ok().flatten()
-            .and_then(|raw| decode_feed(&config.key,profile,&identity,&raw,epoch()));
+        let saved = if force { None } else { app.reads.run(move |db| db.preference(profile,FEED_KEY)).await.ok().flatten()
+            .and_then(|raw| decode_feed(&config.key,profile,&identity,&raw,epoch())) };
         let token = {
             let mut account = state.account.lock().await;
             if account_identity(&account)? != identity { return Err(Error::forbidden()); }
@@ -614,7 +614,7 @@ fn latest_subscription_items(feed: &Value, watched: &HashSet<String>, favorites:
 }
 async fn subscription_feed(app: &Shared, headers: &HeaderMap, query: &Browse) -> Result<Json<Value>> {
     let grant = api::auth(app,headers).await?;
-    let value = refresh_feed(app, grant.profile).await?;
+    let value = refresh_feed(app, grant.profile, query.force).await?;
     let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
     let hidden = profile_ids(app,grant.profile,HIDDEN_KEY).await?;
@@ -674,7 +674,7 @@ fn public_video_count(row:&Value)->Option<u64>{
 pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
     let mut params = page_params(&query)?;
     params.extend([("mine","true"),("order","alphabetical")]);
-    let value = data(&app,&headers,"subscriptions",&params).await?;
+    let value = data(&app,&headers,"subscriptions",&params, query.force).await?;
     let grant = api::auth(&app,&headers).await?;
     let favorites = profile_ids(&app,grant.profile,FAVORITES_KEY).await?;
     let hidden=profile_ids(&app,grant.profile,HIDDEN_KEY).await?;
@@ -687,7 +687,7 @@ pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(
     let mut counts=HashMap::new();
     for chunk in ids.chunks(50){
         let joined=chunk.join(",");
-        if let Ok(stats)=data(&app,&headers,"channels",&[("part","statistics"),("id",&joined)]).await{
+        if let Ok(stats)=data(&app,&headers,"channels",&[("part","statistics"),("id",&joined)], query.force).await{
             for row in stats["items"].as_array().into_iter().flatten(){
                 if let (Some(id),Some(count))=(row["id"].as_str().filter(|id|valid_channel(id)),public_video_count(row)){
                     counts.insert(id.to_owned(),count);
@@ -724,7 +724,7 @@ pub async fn library(State(app):State<Shared>,headers:HeaderMap,Query(query):Que
     let mut rows=HashMap::new();
     let video_ids=selected.iter().filter(|id|valid_video(id)).map(|id|id.as_str()).collect::<Vec<_>>().join(",");
     if !video_ids.is_empty(){
-        let result=data(&app,&headers,"videos",&[("part","snippet"),("id",&video_ids)]).await?;
+        let result=data(&app,&headers,"videos",&[("part","snippet"),("id",&video_ids)], false).await?;
         for row in result["items"].as_array().into_iter().flatten(){
             if let Some(mut video)=video_row(row){
                 let id=video["id"].as_str().unwrap_or("").to_owned();
@@ -737,7 +737,7 @@ pub async fn library(State(app):State<Shared>,headers:HeaderMap,Query(query):Que
     }
     let channel_ids=selected.iter().filter(|id|valid_channel(id)).map(|id|id.as_str()).collect::<Vec<_>>().join(",");
     if !channel_ids.is_empty(){
-        let result=data(&app,&headers,"channels",&[("part","snippet"),("id",&channel_ids)]).await?;
+        let result=data(&app,&headers,"channels",&[("part","snippet"),("id",&channel_ids)], false).await?;
         for row in result["items"].as_array().into_iter().flatten(){
             let Some(id)=row["id"].as_str().filter(|id|valid_channel(id))else{continue;};
             let snippet=&row["snippet"];
@@ -763,14 +763,14 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
         if let Some(channel) = query.channel.as_deref() {
             if !valid_channel(channel) { return Err(Error::invalid()); } params.push(("channelId",channel));
         }
-        value = data(&app,&headers,"search",&params).await?;
+        value = data(&app,&headers,"search",&params, query.force).await?;
     } else {
         let channel = query.channel.as_deref().filter(|s| valid_channel(s)).ok_or_else(Error::invalid)?;
         // Obtain uploads playlist from channels.list rather than assuming a private ID convention.
-        let detail = data(&app,&headers,"channels",&[("part","contentDetails"),("id",channel)]).await?;
+        let detail = data(&app,&headers,"channels",&[("part","contentDetails"),("id",channel)], false).await?;
         let playlist = detail["items"][0]["contentDetails"]["relatedPlaylists"]["uploads"].as_str().ok_or_else(Error::missing)?;
         params.push(("playlistId",playlist));
-        value = data(&app,&headers,"playlistItems",&params).await?;
+        value = data(&app,&headers,"playlistItems",&params, query.force).await?;
     }
     let grant = api::auth(&app,&headers).await?;
     let watched = profile_ids(&app,grant.profile,WATCHED_KEY).await?;
@@ -809,7 +809,7 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
     if app.youtube.config.is_none() || state.account.lock().await.refresh.is_none() {
         return Ok(Json(json!({"items":[]})));
     }
-    let feed = refresh_feed(&app, grant.profile).await?;
+    let feed = refresh_feed(&app, grant.profile, false).await?;
     let profile = grant.profile;
     let (rows, watched, hidden) = app.store.run(move |db| {
         let mut rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
@@ -835,7 +835,7 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
     }
     if !missing.is_empty() {
         let ids = missing.join(",");
-        let value = data(&app,&headers,"videos",&[("part","snippet"),("id",&ids)]).await?;
+        let value = data(&app,&headers,"videos",&[("part","snippet"),("id",&ids)], false).await?;
         for row in value["items"].as_array().into_iter().flatten() {
             let Some(id) = row["id"].as_str().filter(|id| valid_video(id) && !watched.contains(*id)) else { continue; };
             let snippet = &row["snippet"];
@@ -854,7 +854,7 @@ pub async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(i
     app.youtube.configured()?;
     if !valid_channel(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest"){return Err(Error::invalid());}
     if input.action=="latest" {
-        let feed=refresh_feed(&app,grant.profile).await?;
+        let feed=refresh_feed(&app,grant.profile,false).await?;
         let id=feed["latest"].as_array().into_iter().flatten()
             .find(|row|row["channel_id"].as_str()==Some(input.id.as_str()))
             .and_then(|row|row["id"].as_str()).filter(|id|valid_video(id)).ok_or_else(Error::missing)?.to_owned();

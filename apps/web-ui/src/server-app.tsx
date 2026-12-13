@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { traceUi } from './diagnostics';
+import { Profiler, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
@@ -72,22 +73,32 @@ const media = (item: ServerItem, grantId: string, options?: ArtworkOptions): Med
 });
 const errorText = (error: unknown) => error instanceof Error ? error.message : 'Server operation failed';
 
-function useLoad<T>(key: string, revision: number, load: () => Promise<T>, enabled = true, delay = 0) {
+function useLoad<T>(key: string, revision: number, load: (signal: AbortSignal) => Promise<T>, enabled = true, delay = 0) {
   const [result, setResult] = useState<{ key: string; value?: T; error?: string; errorStatus?: number; loading: boolean }>({ key, loading: enabled });
+  const started = useRef(0);
+  useLayoutEffect(() => {
+    if (traceUi && started.current && result.key === key && !result.loading) {
+      const start = started.current;
+      started.current = 0;
+      requestAnimationFrame(() => console.debug('media-hub read-to-frame ms', performance.now() - start));
+    }
+  }, [key, result]);
   const loader = useRef(load);
   loader.current = load;
   useEffect(() => {
     if (!enabled) return;
     let active = true;
     setResult(old => ({ key, value: old.key === key ? old.value : undefined, loading: true }));
-    const run = () => void loader.current().then(value => {
+    if (traceUi) started.current = performance.now();
+    const controller = new AbortController();
+    const run = () => void loader.current(controller.signal).then(value => {
       if (active) setResult({ key, value, loading: false });
     }, error => {
       if (active) setResult(old => ({ key, value: old.key === key ? old.value : undefined, loading: false, error: errorText(error),
         errorStatus: error instanceof ServerError ? error.status : undefined }));
     });
     const cancel = deferBrowseRead(run, delay);
-    return () => { active = false; cancel(); };
+    return () => { active = false; cancel(); controller.abort(); };
   }, [key, revision, enabled, delay]);
   return result.key === key ? result : { key, loading: enabled };
 }
@@ -682,10 +693,21 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     if (!selection && item.kind !== 'movie' && item.kind !== 'live') { open(item); return; }
     go({ page: 'Player', item, selection: selection ?? { kind: item.kind as 'live' | 'movie', id: item.id }, episode, ...extra });
   };
+  const [pendingFavorites, setPendingFavorites] = useState(new Map<string, boolean>());
   async function favorite(item: ServerItem) {
     if (item.kind === 'episode') return;
+    const key = itemKey(item.kind, item.id);
+    if (pendingFavorites.has(key)) return;
+    setPendingFavorites(old => new Map(old).set(key, !item.favorite));
     try { await api.favorite(item.kind, item.id, !item.favorite); setNotice(''); refreshTopic('favorites'); }
     catch (e) { setNotice(errorText(e)); }
+    finally {
+      setPendingFavorites(old => {
+        const next = new Map(old);
+        next.delete(key);
+        return next;
+      });
+    }
   }
   const action = { api, grantId: grant.id, revisions, retry, refreshTopic, open, play, favorite, playback, back, notice: setNotice, openDownloads: () => go({ page: 'Downloads' }) };
   const links = [['Home', House, 'home'], ['Live TV', Tv, 'live'], ['Catch-up', History, 'live'], ['Movies', Film, 'movies'], ['TV Shows', Clapperboard, 'series'], ['YouTube', Play, 'youtube'],
@@ -748,8 +770,14 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       }}>{linkFeature === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{page}</span></a>)}</nav>
       <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
     </aside>
-    <main id="content"><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}<ViewEntry.Provider value={entry}><div key={entry}>{content}</div></ViewEntry.Provider></div></main>
+    <main id="content"><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}<ViewEntry.Provider value={entry}><FavoriteState.Provider value={pendingFavorites}><div key={entry}>{traceUi ? <Profiler id="screen" onRender={(_, phase, duration) => console.debug('media-hub render ms', phase, duration)}>{content}</Profiler> : content}</div></FavoriteState.Provider></ViewEntry.Provider></div></main>
   </div>;
+}
+
+const FavoriteState = createContext(new Map<string, boolean>());
+function useFavoriteState() {
+  const pending = useContext(FavoriteState);
+  return (item: ServerItem) => pending.get(itemKey(item.kind, item.id)) ?? item.favorite;
 }
 
 type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string) => void; open: (item: ServerItem) => void;
@@ -760,10 +788,11 @@ function ItemCard({ item, grantId, catalogId, open, favorite, onHold, caption, p
   item: ServerItem; grantId: string; catalogId?: string | null; open: () => void; favorite?: () => void; onHold?: () => void;
   caption?: string | null; progress?: number; watched?: boolean;
 }) {
+  const isFavorite = useFavoriteState();
   const [menu, setMenu] = useState(false);
   const close = () => setMenu(false);
   useBackLayer(menu, close);
-  return <><Card item={media(item, grantId, { catalogId })} open={open} active={item.favorite} portalFavorite={item.portal_favorite}
+  return <><Card item={media(item, grantId, { catalogId })} open={open} active={isFavorite(item)} portalFavorite={item.portal_favorite}
     caption={caption} progress={progress} watched={watched}
     passiveFavorite={!!favorite} onHold={onHold ?? (favorite ? () => setMenu(true) : undefined)} />
     {menu && <ActionDialog title={item.title} subtitle={item.kind === 'live' ? 'Live TV' : item.kind === 'movie' ? 'Movie' : 'TV show'} close={close} actions={[
@@ -894,6 +923,7 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
   notice: (message: string) => void; openDownloads: () => void; openCatchup: (channel: ServerItem) => void;
   favorite: (item: ServerItem) => void;
 }) {
+  const isFavorite = useFavoriteState();
   const [guideProgram, setGuideProgram] = useState<{ channelId: string; title: string } | null>(null);
   const onGuideProgram = useCallback((channelId: string, title?: string) => {
     setGuideProgram(title ? { channelId, title } : null);
@@ -910,7 +940,7 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
         {channel.catchup && <IconButton className="detail-icon-action" label="Catch-up" onClick={() => openCatchup(channel)}><History /></IconButton>}
         {capabilities.value?.transfers === true && <TransferButton api={api} selection={{ kind: 'live', id: channel.id }}
           label="Start recording" notice={notice} after={openDownloads} />}
-        <Favorite keyboard title={channel.title} active={channel.favorite} action={() => favorite(channel)} />
+        <Favorite keyboard title={channel.title} active={isFavorite(channel)} action={() => favorite(channel)} />
       </>,
     }} />;
 }
@@ -964,6 +994,7 @@ const lastLiveChannels = new Map<string, { id: string; limit: number }>();
 function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialCategory = '', returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
   kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
 }) {
+  const isFavorite = useFavoriteState();
   const [category, setCategory] = useViewState('server-category', initialCategory);
   const [text, setText] = useViewState('server-filter', '');
   const memoryKey = (id: string) => JSON.stringify([prefKey, id]);
@@ -1135,11 +1166,11 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               <b className="channel-mark" aria-hidden="true"><Thumbnail src={artwork(grantId, item)} fallback={logoArtwork(item)} /><span>{mark}</span></b>
               <span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
             </button>
-            <Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />
+            <Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />
           </div>;
         }) : list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
           leading={<RowArtwork src={artwork(grantId, item)} kind={item.kind} />}
-          open={() => open(item)} onHold={() => setHeldItem(item)} trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />)
+          open={() => open(item)} onHold={() => setHeldItem(item)} trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />)
           : <div className="poster-grid">{items.map(item => {
             const movieProgress = kind === 'movie' && !item.watched && item.progress != null && item.progress > 0 && item.progress < 1 ? item.progress : undefined;
             const seriesCaption = kind === 'series'
@@ -1210,6 +1241,7 @@ function catchupDays() {
 }
 
 function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, openDownloads, initialChannel }: Actions & { initialChannel?: ServerItem }) {
+  const isFavorite = useFavoriteState();
   const days = useMemo(catchupDays, []);
   const [dayIndex, setDayIndex] = useViewState('catchup-day', 6);
   const guide = useRef<HTMLElement>(null);
@@ -1238,7 +1270,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
     guide.current?.scrollTo({ top: 0, behavior: 'instant' });
   }, [channel?.id, changedChannel]);
   const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.archive + archiveRevision,
-    () => api.archive(channel!.id, selectedDay.date), !!channel, browseSelectionDelay);
+    signal => api.archive(channel!.id, selectedDay.date, false, signal), !!channel, browseSelectionDelay);
 
   const refreshAvailability = async () => {
     if (runningRef.current || !channel) return;
@@ -1279,7 +1311,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         <Status result={channelsResult} retry={retry} />
         <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
           <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }} onHold={() => setHeldChannel(item)}
-            trailing={<Favorite title={item.title} active={item.favorite} action={() => favorite(item)} />} />
+            trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />
         </div>) : !channelsResult.loading && <Empty>No catch-up channels available</Empty>}</div>
       </aside>
       <section ref={guide} className="panel guide" data-browse-pane="results" aria-busy={archive.loading}>
@@ -1428,9 +1460,9 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
 function GuideView({ api, id, revision, onCurrentChange }: { api: ServerApi; id: string; revision: number; retry: () => void; onCurrentChange: (channelId: string, title?: string) => void }) {
   const [guideRetry, setGuideRetry] = useState(0);
   const forceGuide = useRef(false);
-  const result = useLoad('epg-' + id, revision + guideRetry, () => {
+  const result = useLoad('epg-' + id, revision + guideRetry, signal => {
     const force = forceGuide.current; forceGuide.current = false;
-    return api.epg(id, force);
+    return api.epg(id, force, signal);
   });
   const retryGuide = () => { forceGuide.current = true; setGuideRetry(value => value + 1); };
   const [now, setNow] = useState(() => Date.now() / 1000);
@@ -1491,12 +1523,13 @@ function formatEpisodeLabel(seasons: Map<string, Series['episodes']>, episode: {
 }
 
 function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, favorite, back, item, notice, openDownloads, episodeOrderKey }: Actions & { item: ServerItem; episodeOrderKey: string }) {
+  const isFavorite = useFavoriteState();
   const kind = item.kind === 'movie' ? 'movie' : 'series';
   const capabilities = useLoad('details-capabilities', 0, () => api.capabilities());
   const transfersEnabled = capabilities.value?.transfers === true;
-  const details = useLoad('details-' + item.id, revisions.catalog, () => api.details(kind, item.id));
+  const details = useLoad('details-' + item.id, revisions.catalog, signal => api.details(kind, item.id, signal));
   const watch = useLoad('watch-' + item.id, revisions.series, () => api.watch(kind, item.id));
-  const series = useLoad('series-' + item.id, revisions.series, () => api.series(item.id), kind === 'series');
+  const series = useLoad('series-' + item.id, revisions.series, signal => api.series(item.id, signal), kind === 'series');
   const [season, setSeason] = useViewState('server-season', '');
   const [reverseEpisodes, setReverseEpisodes] = useState(() => localStorage.getItem(episodeOrderKey) === 'newest');
   const [busy, setBusy] = useState(false);
@@ -1507,8 +1540,17 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const pendingRowFocus = useRef<{ index: number; column: number } | undefined>(undefined);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [downloadSelection, setDownloadSelection] = useState<Exclude<TransferSelection, { kind: 'catchup' }> | null>(null);
-  const current = watch.value ?? item;
-  const seasons = useMemo(() => groupSeriesSeasons(series.value?.episodes ?? []), [series.value?.episodes]);
+  const [pendingMark, setPendingMark] = useState<{ watched?: boolean; watch_next_tracked?: boolean; season?: string; episode?: string }>();
+  const current = { ...(watch.value ?? item), watched: pendingMark?.watched ?? (watch.value ?? item).watched,
+    watch_next_tracked: pendingMark?.watch_next_tracked ?? (watch.value ?? item).watch_next_tracked };
+  const displayedEpisodes = useMemo(() => {
+    const rows = series.value?.episodes ?? [];
+    if (pendingMark?.watched === undefined) return rows;
+    const watched = pendingMark.watched;
+    return rows.map(row => (!pendingMark.season || row.season === pendingMark.season) &&
+      (!pendingMark.episode || row.id === pendingMark.episode) ? { ...row, watched } : row);
+  }, [series.value?.episodes, pendingMark]);
+  const seasons = useMemo(() => groupSeriesSeasons(displayedEpisodes), [displayedEpisodes]);
   const currentSeason = seasons.has(season) ? season : seasons.keys().next().value;
   const episodes = useMemo(() => (currentSeason && seasons.get(currentSeason)) || [], [currentSeason, seasons]);
   const orderedEpisodes = useMemo(() => reverseEpisodes ? [...episodes].reverse() : episodes, [episodes, reverseEpisodes]);
@@ -1547,13 +1589,14 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const incomplete = series.value?.episodes.filter(episode => !episode.watched && episode.position > 0) ?? [];
   const resumeEpisode = incomplete[incomplete.length - 1] ?? series.value?.episodes.find(episode => !episode.watched) ?? series.value?.episodes[0];
   const playerEpisodeLabel = (episode: { season: string; id: string; title: string }) => formatEpisodeLabel(seasons, episode);
-  const allWatched = !!series.value?.episodes.length && series.value.episodes.every(episode => episode.watched);
+  const allWatched = !!displayedEpisodes.length && displayedEpisodes.every(episode => episode.watched);
   const seasonWatched = episodes.length > 0 && episodes.every(episode => episode.watched);
-  async function mark(change: () => Promise<unknown>) {
+  async function mark(patch: NonNullable<typeof pendingMark>, change: () => Promise<unknown>) {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true);
+    setPendingMark(patch);
     try { await change(); refreshTopic('watch'); notice(''); } catch (e) { notice(errorText(e)); }
-    finally { busyRef.current = false; setBusy(false); }
+    finally { setPendingMark(undefined); busyRef.current = false; setBusy(false); }
   }
   async function refresh() {
     if (busyRef.current) return;
@@ -1562,7 +1605,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     finally { busyRef.current = false; setBusy(false); }
   }
   const presentation = media({ ...current, artwork: details.value?.artwork ?? current.artwork }, grantId, { detail: !!details.value?.artwork });
-  const highlighted = current.favorite;
+  const highlighted = isFavorite(current);
   const parsed = parseDetails(details.value?.details, item.title);
   const year = parsed?.year || current.year || undefined;
   return <><Heading title={item.title} back={back} /><section className={'detail-hero ' + (kind === 'movie' ? 'movie-hero' : '')}><Artwork item={presentation} /><div>
@@ -1571,7 +1614,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
       {kind === 'movie' ? <IconButton autoFocus data-focus-id="detail-play" className="detail-icon-action" label={current.position > 0 ? 'Resume movie' : 'Play movie'} onClick={() => play(current)}><Play fill="currentColor" /></IconButton>
         : <IconButton data-focus-id="detail-play" className="detail-icon-action" label={resumeEpisode ? `Resume ${resumeEpisode.title}` : 'Resume first episode'} disabled={!series.value?.complete || !resumeEpisode}
           onClick={() => resumeEpisode && play(item, { kind: 'series', id: item.id, season: resumeEpisode.season, episode: resumeEpisode.id }, playerEpisodeLabel(resumeEpisode))}><Play fill="currentColor" /></IconButton>}
-      <IconButton data-focus-id="detail-favorite" className={`favorite detail-icon-action ${highlighted ? 'is-favorite' : ''}`} label={highlighted ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={current.favorite} onClick={() => favorite(current)}>
+      <IconButton data-focus-id="detail-favorite" className={`favorite detail-icon-action ${highlighted ? 'is-favorite' : ''}`} label={highlighted ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={highlighted} onClick={() => favorite(current)}>
         <Heart fill={highlighted ? 'currentColor' : 'none'} />
       </IconButton>
       {transfersEnabled && <>
@@ -1584,12 +1627,12 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
         label={(kind === 'movie' ? current.watched : allWatched) ? `Mark ${kind === 'movie' ? 'movie' : 'series'} unwatched` : `Mark ${kind === 'movie' ? 'movie' : 'series'} watched`}
         aria-pressed={kind === 'movie' ? current.watched : allWatched}
         aria-disabled={busy} aria-busy={busy} disabled={kind === 'series' && (!series.value?.complete || !series.value.episodes.length)}
-        onClick={() => void mark(() => kind === 'movie' ? api.markMovie(item.id, !current.watched) : api.markSeries(item.id, !allWatched))}>
+        onClick={() => void mark({ watched: kind === 'movie' ? !current.watched : !allWatched }, () => kind === 'movie' ? api.markMovie(item.id, !current.watched) : api.markSeries(item.id, !allWatched))}>
         {(kind === 'movie' ? current.watched : allWatched) ? <Eye /> : <EyeOff />}
       </IconButton>
       {kind === 'series' && <IconButton data-focus-id="detail-watch-next" className={`detail-icon-action ${current.watch_next_tracked ? 'selected' : ''}`}
         label={current.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'} aria-pressed={!!current.watch_next_tracked} aria-disabled={busy || !watch.value} aria-busy={busy}
-        onClick={() => { if (watch.value) void mark(() => api.changeWatchNext(item.id, current.watch_next_tracked ? 'hide' : 'add')); }}><WatchNextGlyph /></IconButton>}
+        onClick={() => { if (watch.value) void mark({ watch_next_tracked: !current.watch_next_tracked }, () => api.changeWatchNext(item.id, current.watch_next_tracked ? 'hide' : 'add')); }}><WatchNextGlyph /></IconButton>}
     </div><Status result={details} retry={retry} label="title details" />
     {(parsed?.synopsis || year || parsed?.director || parsed?.cast) && <section className="title-details" aria-label="Title details">
       {parsed?.synopsis && <><h3>Synopsis</h3><p id="series-synopsis" className={`synopsis${kind === 'series' && !synopsisExpanded ? ' synopsis-collapsed' : ''}`} style={{ whiteSpace: synopsisExpanded || kind === 'movie' ? 'pre-wrap' : undefined }}>{parsed.synopsis}</p>
@@ -1609,7 +1652,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
         <div className="season-actions">
           {currentSeason && <IconButton data-focus-id="season-watched" className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched}
             aria-disabled={busy} aria-busy={busy} disabled={!series.value?.complete || !episodes.length}
-            onClick={() => void mark(() => api.markSeason(item.id, currentSeason, !seasonWatched))}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton>}
+            onClick={() => void mark({ watched: !seasonWatched, season: currentSeason }, () => api.markSeason(item.id, currentSeason, !seasonWatched))}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton>}
           {transfersEnabled && currentSeason && <IconButton className="detail-icon-action" label="Download season" disabled={!series.value?.complete}
             onClick={() => setDownloadSelection({kind:'series',id:item.id,season:currentSeason})}><DownloadGlyph /></IconButton>}
           {currentSeason && <Button data-focus-id="episode-order" aria-pressed={reverseEpisodes} onClick={toggleEpisodeOrder}>{reverseEpisodes ? 'Oldest first' : 'Newest first'}</Button>}
@@ -1642,7 +1685,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
             {episode.title}{episode.position > 0 && !episode.watched && <span className="episode-progress" title={`Partially watched · Resume at ${clock(episode.position)}`}><Clock size={16} aria-label="Partially watched" role="img" /> <small>Resume at {clock(episode.position)}</small></span>}
           </button>
           <IconButton data-focus-id={'episode-watched:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} aria-disabled={busy} aria-busy={busy}
-            onClick={() => void mark(() => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? <Eye /> : <EyeOff />}</IconButton>
+            onClick={() => void mark({ watched: !episode.watched, season: episode.season, episode: episode.id }, () => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? <Eye /> : <EyeOff />}</IconButton>
           {transfersEnabled && <TransferButton api={api} selection={{kind:'series',id:item.id,season:episode.season,episode:episode.id}}
             label={`Download ${episode.title}`} notice={notice} after={() => { retry(); }} />}
         </div>)}
@@ -1659,6 +1702,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
 }
 
 function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch History'; bridge: ServerBridge; grant: SavedGrant; openChannel:(channel:YouTubeChannel)=>void }) {
+  const isFavorite = useFavoriteState();
   const { api, grantId, revisions, retry, open, play, favorite, page, bridge, grant, openChannel } = props;
   const [text, setText] = useViewState('server-search-text', '');
   const [query, setQuery] = useState(text.trim());
@@ -1721,7 +1765,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
           open={() => {
             if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
             else open(item);
-          }} trailing={item.kind !== 'episode' && (page === 'Watch History' ? <FavoriteIndicator active={item.favorite || !!item.portal_favorite} /> : <Favorite keyboard title={item.title} active={item.favorite} action={() => favorite(item)} />)} />;
+          }} trailing={item.kind !== 'episode' && (page === 'Watch History' ? <FavoriteIndicator active={item.favorite || !!item.portal_favorite} /> : <Favorite keyboard title={item.title} active={isFavorite(item)} action={() => favorite(item)} />)} />;
       })}</div>
       {!rows.length && !result.loading && !result.error && <Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
     </>}

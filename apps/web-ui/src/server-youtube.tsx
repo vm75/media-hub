@@ -103,12 +103,12 @@ export function YouTubeSettings({ api, revision = 0 }: Props) {
   </>;
 }
 
-export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string) => Promise<YouTubePage<T>>, revision = 0, delay = 0) {
+export function usePage<T extends { id: string }>(key: string, enabled: boolean, load: (page?: string, force?: boolean) => Promise<YouTubePage<T>>, revision = 0, delay = 0) {
   const [state, setState] = useState<{ key: string; items: T[]; next?: string | null; loading: boolean; refreshing: boolean; error?: string; partial?: boolean; total?: number | null; pageSize?: number }>({ key, items: [], loading: enabled, refreshing: enabled });
   const generation = useRef(0);
   const latest = useRef({ key, enabled, load, state });
   latest.current = { key, enabled, load, state };
-  const fetchPage = useCallback(async (more = false) => {
+  const fetchPage = useCallback(async (more = false, force = false) => {
     const { key: activeKey, enabled: isEnabled, load: activeLoad, state: activeState } = latest.current;
     if (!isEnabled || (more && (activeState.key !== activeKey || !activeState.next || activeState.refreshing))) return;
     const id = ++generation.current;
@@ -119,7 +119,7 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
       return { ...old, key: activeKey, items, total: keep ? old.total : undefined, loading: items.length === 0, refreshing: true, error: undefined };
     });
     try {
-      const result = await activeLoad(token);
+      const result = await activeLoad(token, force);
       if (generation.current !== id) return;
       setState(old => {
         const merged = new Map((more && old.key === activeKey ? old.items : []).map(item => [item.id, item]));
@@ -166,11 +166,11 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   const [channelBusy, setChannelBusy] = useState(false);
   const launching = useRef(false);
   useBackLayer(!!selected, () => setSelected(undefined));
-  const subs = usePage('subscriptions', connected, page => api.youtubeSubscriptions(page), revision);
+  const subs = usePage('subscriptions', connected, (page, force) => api.youtubeSubscriptions(page, force), revision);
   // Keep uploads separate from search so the channel's watched toggle
   // always refers to the latest upload, not the current search or display sort.
-  const uploads = usePage(channel?.id ?? '', connected && !!channel, page => api.youtubeVideos(channel?.id, undefined, page), revision, browseSelectionDelay);
-  const searchFeed = usePage(JSON.stringify([channel?.id, query, favoritesOnly]), connected && (!channel || !!query), page => api.youtubeVideos(channel?.id, channel ? query : undefined, page, !channel && favoritesOnly), revision, browseSelectionDelay);
+  const uploads = usePage(channel?.id ?? '', connected && !!channel, (page, force) => api.youtubeVideos(channel?.id, undefined, page, false, force), revision, browseSelectionDelay);
+  const searchFeed = usePage(JSON.stringify([channel?.id, query, favoritesOnly]), connected && (!channel || !!query), (page, force) => api.youtubeVideos(channel?.id, channel ? query : undefined, page, !channel && favoritesOnly, force), revision, browseSelectionDelay);
   const videos = channel && !query ? uploads : searchFeed;
   const latestUpload = [...uploads.items].sort(byDate)[0];
   const filtered = videos.items
@@ -215,7 +215,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         <Filter label="Search videos..." value={search} change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
       </form>
       <div className="browse-actions" role="group" aria-label="Video controls">
-        <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} disabled={refreshing} onClick={refresh}><RefreshCw /></IconButton>
+        <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} disabled={refreshing} onClick={() => { void subs.fetchPage(false, true); void videos.fetchPage(false, true); }}><RefreshCw /></IconButton>
         <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
         <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
         {channel ? <BrowseOrderControls kind="movie" sort={sort} pinFavorites={false} favoritesOnly hidePin changeSort={sort => updatePrefs({ sort })} changePin={() => {}} /> : <Button aria-pressed={unwatchedOnly} primary={unwatchedOnly} onClick={() => setUnwatchedOnly(value => !value)}>Unwatched only</Button>}

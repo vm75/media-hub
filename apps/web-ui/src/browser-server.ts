@@ -100,7 +100,7 @@ export class BrowserServer implements ServerBridge {
         if (!response.ok) throw new Error('Artwork unavailable');
         return response.blob();
       },
-      async request(method, path, body, idempotencyKey) {
+      async request(method, path, body, idempotencyKey, signal) {
         const headers = authorizedHeaders();
         if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
         if (body) headers.set('Content-Type', 'application/json');
@@ -114,7 +114,7 @@ export class BrowserServer implements ServerBridge {
             // Override only these same-origin requests; never forward referrers
             // to external sites or relax the server's origin validation.
             referrerPolicy: 'same-origin',
-            signal: AbortSignal.timeout(120_000),
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
           });
         } catch (error) {
           if (error instanceof DOMException && error.name === 'TimeoutError') throw new Error('Media Hub server did not respond in time. Retry shortly.');

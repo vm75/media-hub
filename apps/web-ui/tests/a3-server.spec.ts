@@ -70,6 +70,10 @@ test.beforeEach(async ({ page }) => {
       if (request.type !== 'request') { reply({}); return; }
       const url = new URL(request.path, 'https://example.test');
       const path = url.pathname.replace('/api/v1/', '');
+      if (request.method === 'PUT' && localStorage.getItem('hold-write') === path) {
+        w.a3Test.rejectWrite = () => reply({ status: 503, data: { error: { code: 'busy' } } });
+        return;
+      }
       const kind = url.searchParams.get('kind');
       let data: any = {};
       let status = 200;
@@ -2079,4 +2083,38 @@ test('a stalled portal details request leaves navigation and favorites usable', 
   await expect(page.getByRole('alert').filter({hasText:'The IPTV portal did not respond in time.'})).toBeVisible();
   await page.getByRole('button',{name:'Back',exact:true}).click();
   await expect(page.getByRole('button',{name:'Authorized test movie',exact:true})).toBeVisible();
+});
+
+
+for (const [path, action, original] of [
+  ['favorites', 'favorite', 'false'], ['watch', 'watched', 'false'], ['watch-next', 'watch-next', 'true'],
+] as const) {
+  test('optimistic ' + action + ' rolls back in place on failure', async ({ page }) => {
+    await page.addInitScript(key => localStorage.setItem('hold-write', key), path);
+    await page.goto('/');
+    await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+    await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+    const button = page.locator('[data-focus-id="detail-' + action + '"]');
+    await expect(button).toHaveAttribute('aria-pressed', original);
+    await button.click();
+    await expect(button).toHaveAttribute('aria-pressed', String(original !== 'true'));
+    await expect(button).toBeFocused();
+    await page.evaluate(() => (window as any).a3Test.rejectWrite());
+    await expect(button).toHaveAttribute('aria-pressed', original);
+    await expect(button).toBeFocused();
+    await expect(page.getByRole('alert')).toBeVisible();
+  });
+}
+
+test('Back cancels the pending metadata read by request ID', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-slow-failing-details', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests);
+  await expect.poll(async () => (await requests()).some((r: any) => r.path?.startsWith('/api/v1/details?'))).toBe(true);
+  const read = (await requests()).findLast((r: any) => r.path?.startsWith('/api/v1/details?'));
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect.poll(requests).toContainEqual({ type: 'cancelRead', requestId: read.requestId });
+  await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeVisible();
 });
