@@ -124,6 +124,10 @@ export class ServerError extends Error {
 const endpoint = (path: string, query?: Record<string, string | number | boolean>) =>
   '/api/v1/' + path + (query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '');
 
+const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: BrowseSort = 'name') =>
+  endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) });
+const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseSort = 'name', pinFavorites = true) =>
+  endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) });
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
 const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch', 'catchup', 'catchup/channels', 'youtube/queue']);
@@ -284,8 +288,13 @@ export class ServerApi {
   refresh(kind: ServerKind, category?: string) {
     return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
   }
+  hasBrowsePage(kind: ServerKind, category: string, sort: BrowseSort, pinFavorites: boolean, offset: number, limit: number) {
+    const path = category === 'favorites' ? favoritesPath(kind, offset, false, sort)
+      : catalogPath(kind, offset, category || undefined, '', limit, sort, pinFavorites);
+    return (this.reads.get(path)?.expires ?? 0) > Date.now();
+  }
   catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseSort = 'name', pinFavorites = true) {
-    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) }));
+    return this.call<{ items: ServerItem[]; limit: number }>('GET', catalogPath(kind, offset, category, q, limit, sort, pinFavorites));
   }
   search(q: string, offset = 0, limit = 100) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
@@ -303,7 +312,7 @@ export class ServerApi {
     }));
   }
   favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseSort = 'name') {
-    return this.call<ServerItem[]>('GET', endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) }));
+    return this.call<ServerItem[]>('GET', favoritesPath(kind, offset, force, sort));
   }
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });

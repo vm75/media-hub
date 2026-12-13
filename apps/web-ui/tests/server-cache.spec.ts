@@ -45,3 +45,19 @@ test('guide retries update the selected entry and discard results after a portal
   expect(await priorPortal).not.toBe(current);
   expect(await api.archive('one', '2026-12-01')).toBe(current);
 });
+
+test('only matching warm browse pages bypass the selection delay', async () => {
+  const api = new ServerApi({ async request() { return { status: 200, data: { items: [] } }; } });
+  const warm = (category: string, offset = 0) => api.hasBrowsePage('movie', category, 'name', true, offset, 100);
+  expect(warm('')).toBe(false);
+  await api.catalog('movie');
+  expect(warm('')).toBe(true);
+  expect(warm('', 100)).toBe(false);
+  expect(warm('favorites')).toBe(false);
+  expect(api.hasBrowsePage('movie', '', 'name', false, 0, 100)).toBe(false);
+  await api.favorites('movie');
+  expect(warm('favorites')).toBe(true);
+  api.invalidate('favorites', { kind: 'movie', id: '7' });
+  expect(warm('favorites')).toBe(false);
+  expect(warm('')).toBe(false);
+});

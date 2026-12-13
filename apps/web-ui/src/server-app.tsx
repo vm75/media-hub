@@ -949,7 +949,7 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
 // next page is fetched, and only request offsets not already loaded.
 const catalogPageSize = 100;
 type CatalogPages = { key: string; revision: number; value?: ServerItem[]; offset: number; done: boolean; loading: boolean; error?: string };
-function useCatalogPages(key: string, revision: number, limit: number, load: (offset: number) => Promise<ServerItem[]>) {
+function useCatalogPages(key: string, revision: number, limit: number, cached: (offset: number) => boolean, load: (offset: number) => Promise<ServerItem[]>) {
   const [state, setState] = useState<CatalogPages>({ key, revision, offset: 0, done: false, loading: true });
   const latest = useRef(state);
   const loader = useRef(load);
@@ -983,7 +983,8 @@ function useCatalogPages(key: string, revision: number, limit: number, load: (of
           offset: append ? offset : 0, done: false, loading: false, error: errorText(error) });
       }
     };
-    const cancel = deferBrowseRead(() => void run(), append && previous.value ? 0 : browseSelectionDelay);
+    const immediate = (append && previous.value) || cached(offset);
+    const cancel = deferBrowseRead(() => void run(), immediate ? 0 : browseSelectionDelay);
     return () => { active = false; cancel(); };
   }, [key, revision, limit]);
   return state.key === key ? state : { key, revision, offset: 0, done: false, loading: true } as CatalogPages;
@@ -1045,9 +1046,10 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const catalogRevision = kind === 'live' ? revisions.liveCatalog : kind === 'movie' ? revisions.movieCatalog : revisions.seriesCatalog;
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
-  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites]), catalogRevision, limit, async offset =>
-    category === 'favorites' ? api.favorites(kind, offset, false, sort)
-      : (await api.catalog(kind, offset, category || undefined, '', 100, sort, pinFavorites)).items);
+  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites]), catalogRevision, limit,
+    offset => api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
+    async offset => category === 'favorites' ? api.favorites(kind, offset, false, sort)
+      : (await api.catalog(kind, offset, category || undefined, '', catalogPageSize, sort, pinFavorites)).items);
   const title = names[kind];
   const items = useMemo(() => {
     const needle = text.trim().toLowerCase();
