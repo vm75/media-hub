@@ -146,6 +146,7 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(status, StatusCode::OK);
     let event = events.try_recv().unwrap();
     assert_eq!(event.topic, "watch");
+    assert_eq!(json!(event)["item"], json!({"kind":"movie","id":"same-id"}));
     assert_eq!(event.account, "one");
     assert_eq!(event.profile, Some(app.authenticate(A).unwrap().profile));
     assert_eq!(request(&router, "GET", path, Some(A), None).await.1["items"][0]["watched"], true);
@@ -547,8 +548,14 @@ async fn websocket_filters_account_and_profile_and_reconnects() {
     drop(a);
     let (mut a,head)=open(addr,A,false).await;
     assert!(head.starts_with("HTTP/1.1 101"));
-    app.events.publish("one".into(),Some(profile),"watch");
-    assert_eq!(event(&mut a).await["topic"],"watch");
+    app.events.publish_item("one".into(),profile,"watch","series","s1".into());
+    let scoped = event(&mut a).await;
+    assert_eq!(scoped["topic"],"watch");
+    assert_eq!(scoped["item"],json!({"kind":"series","id":"s1"}));
+    app.events.publish_item("one".into(),profile,"favorites","live","private-channel".into());
+    let live = event(&mut a).await;
+    assert_eq!(live["topic"],"favorites");
+    assert!(live.get("item").is_none());
     app.stop().await;
     server.abort();
 }

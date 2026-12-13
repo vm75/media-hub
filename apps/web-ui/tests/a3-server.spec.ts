@@ -147,6 +147,11 @@ test.beforeEach(async ({ page }) => {
         }
       }
       else if (/^portals\/[^/]+$/.test(path)) {
+        if (localStorage.getItem('test-fail-settings')) {
+          localStorage.removeItem('test-fail-settings');
+          reply({status:503,data:{error:{code:'server_error'}}});
+          return;
+        }
         const portalId = path.split('/')[1];
         const target = mockPortals.find(p => p.id === portalId);
         if (!target) { status = 403; }
@@ -302,6 +307,10 @@ test.beforeEach(async ({ page }) => {
         data = { running: archiveScanRunning };
       }
       else if (path === 'catchup') {
+        if (url.searchParams.get('force') === 'true' && localStorage.getItem('test-held-catchup')) {
+          w.a3Test.failRefresh = () => reply({status:502,data:{error:{code:'portal_error'}}});
+          return;
+        }
         if (url.searchParams.get('force') === 'true' && localStorage.getItem('test-failed-catchup')) {
           setTimeout(() => reply({status:502,data:{error:{code:'portal_error'}}}), 300); return;
         }
@@ -2117,4 +2126,36 @@ test('Back cancels the pending metadata read by request ID', async ({ page }) =>
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await expect.poll(requests).toContainEqual({ type: 'cancelRead', requestId: read.requestId });
   await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeVisible();
+});
+
+test('changing channel cancels manual catch-up refresh and ignores the previous failure', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-second-catchup-channel', '1');
+    localStorage.setItem('test-held-catchup', '1');
+  });
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Catch-up', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Watch Archived match', exact: true })).toBeVisible();
+  const refresh = page.getByRole('button', { name: 'Refresh selected catch-up guide', exact: true });
+  await refresh.click();
+  await page.locator('.catch-channels').getByRole('button', { name: /^Second archived channel/ }).click();
+  await expect(refresh).toHaveAttribute('aria-busy', 'false');
+  await expect.poll(() => page.evaluate(() => {
+    const requests = (window as any).a3Test.requests;
+    const forced = requests.find((r: any) => r.path?.includes('force=true'));
+    return !!forced && requests.some((r: any) => r.type === 'cancelRead' && r.requestId === forced.requestId);
+  })).toBe(true);
+  await page.evaluate(() => (window as any).a3Test.failRefresh());
+  await expect(page.locator('.guide h2')).toHaveText('Second archived channel');
+  await expect(page.locator('.catch-channels').getByRole('alert')).toHaveCount(0);
+});
+
+test('portal editor retries failed settings without reopening', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-fail-settings', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Edit Test portal', exact: true }).click();
+  const editor = page.getByRole('dialog', { name: 'Edit portal', exact: true });
+  await editor.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(editor.getByLabel('Portal URL', { exact: true })).toHaveValue('https://portal.example/stalker_portal');
 });

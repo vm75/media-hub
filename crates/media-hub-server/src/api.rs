@@ -714,7 +714,7 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
             "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
             _=>unreachable!(),
         }
-        events.publish(grant.account,Some(grant.profile),"watch");
+        events.publish_item(grant.account, grant.profile, "watch", "series", input.id);
         Ok(true)
     }).await.map_err(|_|Error::internal())?;
     if !changed{return Err(Error::missing());}
@@ -764,7 +764,7 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
             if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
             db.mark(grant.profile, "movie", &id, watched)?;
         }
-        events.publish(grant.account, Some(grant.profile), "watch");
+        events.publish_item(grant.account, grant.profile, "watch", if is_series { "series" } else { "movie" }, id);
         Ok::<_, rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
     if !changed { return Err(Error::missing()); }

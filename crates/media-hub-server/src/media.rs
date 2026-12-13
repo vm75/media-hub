@@ -366,7 +366,7 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
     let changed = app.store.run(move |db| {
         if db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&q.id))?.is_none(){return Ok(false);}
         db.favorite(grant.profile,kind,&q.id,q.value)?;
-        events.publish(grant.account,Some(grant.profile),"favorites");
+        events.publish_item(grant.account, grant.profile, "favorites", kind, q.id);
         Ok::<_,rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
     if !changed {return Err(Error::missing());}
@@ -397,7 +397,7 @@ pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap
         let events=app.events.clone();
         app.store.run(move |db| {
             db.favorite(grant.profile,kind_name(kind),&id,!row.favorite)?;
-            events.publish(grant.account,Some(grant.profile),"favorites");
+            events.publish_item(grant.account, grant.profile, "favorites", kind_name(kind), id);
             Ok::<_,rusqlite::Error>(())
         }).await.map_err(|_|Error::internal())?;
         portal.favorite_sync.notify_one();

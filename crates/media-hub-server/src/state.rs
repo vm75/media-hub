@@ -25,6 +25,14 @@ pub struct Event {
     pub account: String,
     pub profile: Option<i64>,
     pub topic: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item: Option<EventItem>,
+}
+
+#[derive(Clone, Serialize)]
+struct EventItem {
+    kind: &'static str,
+    id: String,
 }
 
 #[derive(Clone)]
@@ -41,9 +49,19 @@ impl Events {
 
     // Call from the serialized Store job, only after the SQLite write commits.
     pub fn publish(&self, account: String, profile: Option<i64>, topic: &'static str) {
+        self.emit(account, profile, topic, None);
+    }
+
+    pub fn publish_item(&self, account: String, profile: i64, topic: &'static str, kind: &'static str, id: String) {
+        // Live IDs can identify channels hidden by the parental lock on another client.
+        let item = matches!(kind, "movie" | "series").then_some(EventItem { kind, id });
+        self.emit(account, Some(profile), topic, item);
+    }
+
+    fn emit(&self, account: String, profile: Option<i64>, topic: &'static str, item: Option<EventItem>) {
         let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         media_hub_core::diagnostics::log(format_args!("event publish topic={topic} revision={revision} scoped={}", profile.is_some()));
-        let _ = self.tx.send(Event { revision, account, profile, topic });
+        let _ = self.tx.send(Event { revision, account, profile, topic, item });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.tx.subscribe() }

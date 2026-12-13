@@ -327,8 +327,8 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   const [online, setOnline] = useState<boolean | null>(null);
   const [notice, setNotice] = useState('');
   const retry = useCallback(() => { api.invalidate(); setRevisions(bumpAllRevisions); }, [api]);
-  const refreshTopic = useCallback((topic: string) => {
-    api.invalidate(topic);
+  const refreshTopic = useCallback((topic: string, item?: ServerEvent['item']) => {
+    api.invalidate(topic, item);
     setRevisions(current => applyEventTopics(current, new Set([topic])));
   }, [api]);
   const stack = useRef<NavigationEntry[]>([]);
@@ -484,7 +484,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       }
       if (event.topic === 'portals') { setIdentityRevision(value => value + 1); }
       if (event.topic === 'profiles') { setIdentityRevision(value => value + 1); return; }
-      api.invalidate(event.topic);
+      api.invalidate(event.topic, event.item);
       pendingTopics.add(event.topic);
       if (timer !== undefined) window.clearTimeout(timer);
       timer = window.setTimeout(flushTopics, 250);
@@ -699,7 +699,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     const key = itemKey(item.kind, item.id);
     if (pendingFavorites.has(key)) return;
     setPendingFavorites(old => new Map(old).set(key, !item.favorite));
-    try { await api.favorite(item.kind, item.id, !item.favorite); setNotice(''); refreshTopic('favorites'); }
+    try { await api.favorite(item.kind, item.id, !item.favorite); setNotice(''); refreshTopic('favorites', item); }
     catch (e) { setNotice(errorText(e)); }
     finally {
       setPendingFavorites(old => {
@@ -780,7 +780,7 @@ function useFavoriteState() {
   return (item: ServerItem) => pending.get(itemKey(item.kind, item.id)) ?? item.favorite;
 }
 
-type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string) => void; open: (item: ServerItem) => void;
+type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string, item?: ServerEvent['item']) => void; open: (item: ServerItem) => void;
   play: (item: ServerItem, selection?: Selection, episode?: string, extra?: { goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string }) => void; favorite: (item: ServerItem) => void;
   playback: ServerPlayback; back: () => boolean; notice: (message: string) => void; openDownloads: () => void };
 
@@ -1249,7 +1249,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const [selectedId, setSelectedId] = useViewState('catchup-channel', initialChannel?.id ?? '');
   const [archiveRevision, setArchiveRevision] = useState(0);
   const [scanRunning, setScanRunning] = useState(false);
-  const runningRef = useRef(false);
+  const refreshRequest = useRef<AbortController | undefined>(undefined);
   const [scanError, setScanError] = useState('');
   const slowScan = useSlowOperation(scanRunning);
   const [heldChannel, setHeldChannel] = useState<ServerItem>();
@@ -1272,19 +1272,31 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.archive + archiveRevision,
     signal => api.archive(channel!.id, selectedDay.date, false, signal), !!channel, browseSelectionDelay);
 
+  useLayoutEffect(() => {
+    setScanRunning(false);
+    setScanError('');
+    return () => {
+      refreshRequest.current?.abort();
+      refreshRequest.current = undefined;
+    };
+  }, [channel?.id, selectedDay.date]);
+
   const refreshAvailability = async () => {
-    if (runningRef.current || !channel) return;
-    runningRef.current = true;
+    if (refreshRequest.current || !channel) return;
+    const controller = new AbortController();
+    refreshRequest.current = controller;
     setScanRunning(true);
     setScanError('');
     try {
-      await api.archive(channel.id, selectedDay.date, true);
-      setArchiveRevision(value => value + 1);
+      await api.archive(channel.id, selectedDay.date, true, controller.signal);
+      if (!controller.signal.aborted) setArchiveRevision(value => value + 1);
     } catch (error) {
-      setScanError(`${channel.title} · ${selectedDay.heading}: ${errorText(error)}`);
+      if (!controller.signal.aborted) setScanError(`${channel.title} · ${selectedDay.heading}: ${errorText(error)}`);
     } finally {
-      runningRef.current = false;
-      setScanRunning(false);
+      if (refreshRequest.current === controller) {
+        refreshRequest.current = undefined;
+        setScanRunning(false);
+      }
     }
   };
 
@@ -1595,13 +1607,13 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true);
     setPendingMark(patch);
-    try { await change(); refreshTopic('watch'); notice(''); } catch (e) { notice(errorText(e)); }
+    try { await change(); refreshTopic('watch', item); notice(''); } catch (e) { notice(errorText(e)); }
     finally { setPendingMark(undefined); busyRef.current = false; setBusy(false); }
   }
   async function refresh() {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true);
-    try { await api.refreshSeries(item.id); refreshTopic('series'); notice(''); } catch (e) { notice(errorText(e)); }
+    try { await api.refreshSeries(item.id); refreshTopic('series', item); notice(''); } catch (e) { notice(errorText(e)); }
     finally { busyRef.current = false; setBusy(false); }
   }
   const presentation = media({ ...current, artwork: details.value?.artwork ?? current.artwork }, grantId, { detail: !!details.value?.artwork });
@@ -2011,7 +2023,8 @@ const portalOverrides = [
 function PortalEditor({ api, portalId, canDelete, close, saved }: {
   api: ServerApi; portalId?: string; canDelete?: boolean; close: () => void; saved: () => void;
 }) {
-  const details = useLoad('portal-details:' + (portalId ?? 'new'), 0, () => api.portalDetails(portalId!), !!portalId);
+  const [revision, setRevision] = useState(0);
+  const details = useLoad('portal-details:' + (portalId ?? 'new'), revision, () => api.portalDetails(portalId!), !!portalId);
   const [draft, setDraft] = useState<PortalInput>({ label: '', url: '', mac: '', mag520: false, allow_http_media: false, allow_multiple_streams: true });
   const [hydrated, setHydrated] = useState(!portalId);
   const [busy, setBusy] = useState(false);
@@ -2100,7 +2113,7 @@ function PortalEditor({ api, portalId, canDelete, close, saved }: {
   }
 
   return <Dialog title={confirmDelete ? 'Delete portal?' : portalId ? 'Edit portal' : 'Add portal'} className="portal-editor" close={() => { if (busy) return; if (confirmDelete) setConfirmDelete(false); else close(); }}>
-    <Status result={details} retry={() => {}} />
+    <Status result={details} retry={() => setRevision(n => n + 1)} label="portal settings" />
     {confirmDelete ? <section><p>Delete {draft.label || 'this portal'} and its saved portal settings? This cannot be undone.</p>
       {error && <p role="alert">{error}</p>}
       <footer><Button disabled={busy} onClick={() => setConfirmDelete(false)}>Cancel</Button>
