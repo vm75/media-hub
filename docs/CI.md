@@ -13,6 +13,8 @@ Baseline run 47271497360 spent 130 seconds compiling/testing and 34 seconds inst
 
 ## Android TV
 
+Gradle checks Google's Maven Central mirror for JUnit, Hamcrest and JSON test dependencies before Maven Central to reduce rate limiting on cold runners.
+
 The Android TV workflow runs on changes to the TV host, shared UI or mockup on `main` and pull requests, and can also be dispatched manually. It runs Android JVM tests for GitHub release selection and APK integrity, assembles and lints the debug APK, publishes it and its SHA-256 in the `android-tv-debug` artifact, and runs shared UI and approved mockup Playwright checks. If parity fails, the `mockup-parity-failure` artifact contains the comparison images and metrics. Check the complete workflow conclusion before treating the APK as browser-tested. Chromecast playback, rendering, keyboard and remote acceptance are tracked in the [A3 verification record](A3-VERIFICATION.md).
 
 ## Browser client
