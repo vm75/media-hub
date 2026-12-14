@@ -4,6 +4,14 @@ Base: `36a6684` (A0, A1 and A2 accepted). Implementation: [PR #3](https://github
 
 **Status: A3 completed and accepted for A4.** On December 8, 2026, the owner confirmed both Chromecast test passes below and approved merging A3. Carry the unchecked items into Android TV release qualification. They remain open in this record.
 
+## GitHub update checks for future releases
+
+On a test TV with a release-signed build that includes the [updater](ANDROID-TV.md#upgrade-from-github), verify the following before accepting an in-place upgrade.
+
+- Check from Settings and from the disconnected connection screen. Confirm that directional focus alone starts no download. Test offline Retry and Back during download.
+- Confirm the current version reports up to date. With a newer stable release, deny installation permission, retry, grant permission and cancel in the installer. Confirm the old build still opens.
+- Confirm installation, reopen the app, check the new version and verify saved connections and profile preferences. Confirm another check offers no downgrade.
+
 ## Build and setup
 
 Use the prerequisites and ADB instructions in [Android TV](ANDROID-TV.md).

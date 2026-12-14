@@ -2,13 +2,25 @@
 
 Media Hub packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
 
+## Upgrade from GitHub
+
+Select **Check for app updates** on the connection screen or under **Settings**. Checking works without a Media Hub server connection. The TV contacts [GitHub Releases](https://github.com/vm75/media-hub/releases/latest) only when requested. No portal credentials or server tokens are sent to GitHub.
+
+1. Review the installed and available versions. Choose **Download** for a newer stable version. Back cancels a pending check or download.
+2. If prompted, open Android settings and allow Media Hub to install apps from this source. Return to Media Hub. Device policy may restrict this permission.
+3. Confirm the update in Android’s package installer. Reopen Media Hub and check the installed version. You can disable the installation permission again.
+
+The updater requires the exact [release APK name](RELEASE.md), GitHub asset size and SHA-256 digest, matching package and signer, and a higher Android version code. The download uses the app’s private cache. Only the verified APK is shared with the installer through a temporary read grant. An APK signed with the debug key cannot be upgraded in place with the production key.
+
+Versions without this button, including v0.1.1, need a one-time manual installation of the first release that includes it. Use the same signing key to retain app data.
+
 ## Build and install
 
 From the repository root, use JDK 17, Android SDK Platform 36, the SDK Platform Tools, Node.js 22.12+ and npm, and FFmpeg with `libx264` and `libx265`. Set `ANDROID_HOME` to the Android SDK directory. The checked-in wrapper can download Gradle and resolves the Android dependencies on the first build.
 
 ```sh
 npm --prefix apps/web-ui ci
-apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
 Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.

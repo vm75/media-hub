@@ -41,6 +41,7 @@ private const val PAGE = "$ORIGIN/assets/ui/index.html"
 
 @UnstableApi
 class TvActivity : ComponentActivity() {
+    private val updates = TvUpdates(this)
     private var web: WebView? = null
     private lateinit var player: TvPlayer
     private lateinit var server: TvServer
@@ -158,7 +159,9 @@ class TvActivity : ComponentActivity() {
         } catch (_: JSONException) {
             return
         }
-        if (command.optString("type") == "showKeyboard") {
+        if (command.optString("type") == "checkForUpdates") {
+            updates.check()
+        } else if (command.optString("type") == "showKeyboard") {
             // Let WebView finish processing the DOM key event and its input connection.
             view.post {
                 if (web === view && view.hasFocus()) {
@@ -240,6 +243,7 @@ class TvActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        updates.resume()
         web?.onResume()
         if (::player.isInitialized) player.foreground()
     }
@@ -254,6 +258,7 @@ class TvActivity : ComponentActivity() {
         if (::player.isInitialized) player.close()
         if (::server.isInitialized) server.close()
         destroyWebView()
+        updates.close()
         super.onDestroy()
     }
 }

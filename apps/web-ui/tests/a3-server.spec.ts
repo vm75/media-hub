@@ -2159,3 +2159,14 @@ test('portal editor retries failed settings without reopening', async ({ page })
   await editor.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect(editor.getByLabel('Portal URL', { exact: true })).toHaveValue('https://portal.example/stalker_portal');
 });
+
+test('TV update check requires explicit activation and sends no URL or server credentials', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  const button = page.getByRole('button', { name: 'Check for app updates', exact: true });
+  await button.focus();
+  const checks = () => page.evaluate(() => (window as any).a3Test.commands.filter((cmd: any) => cmd.type === 'checkForUpdates'));
+  expect(await checks()).toEqual([]);
+  await page.keyboard.press('Enter');
+  await expect.poll(checks).toEqual([{ type: 'checkForUpdates' }]);
+});

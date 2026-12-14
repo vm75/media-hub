@@ -6,7 +6,7 @@ import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { ServerApi, ServerError, itemKey, type BrowseSort, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
-import { isTv, usePlayback } from './platform';
+import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
 import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
 import { clock, type Media } from './catalog';
@@ -189,6 +189,10 @@ function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
   };
 }
 
+function UpdateButton() {
+  return isTv ? <Button onClick={checkForUpdates}>Check for app updates</Button> : null;
+}
+
 export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   const [grants, setGrants] = useState<SavedGrant[]>([]);
   const [active, setActive] = useState(() => localStorage.getItem('media-hub-active-grant') ?? '');
@@ -274,6 +278,7 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
           Connect <ArrowRight aria-hidden="true" />
         </Button>
       </form>
+      <UpdateButton />
     </section>
   </main>;
 }
@@ -2235,7 +2240,7 @@ function ServerSettings({ api, bridge, grant, profile, profiles, switchProfile, 
   homeColor: string; onChangeHomeColor: (color: string) => void;
 }) {
   const [tab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
-  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab) setTab(name); }}>{name}</Button>)}</aside>
+  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab) setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
     <section className="panel settings-main">
       {tab === 'Profile Management' ? (
         <ProfileManagement api={api} bridge={bridge} grant={grant} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} revision={revisions.parental} parentalChanged={parentalChanged} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} />

@@ -18,6 +18,10 @@ const bridge = window.mediaHubTv;
 export const isTv = !!bridge;
 if (isTv) document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1440');
 
+export function checkForUpdates() {
+  bridge?.postMessage(JSON.stringify({ type: 'checkForUpdates' }));
+}
+
 export function showTvKeyboard() {
   bridge?.postMessage(JSON.stringify({ type: 'showKeyboard' }));
 }
