@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.widget.Toast
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -206,6 +208,20 @@ class TvActivity : ComponentActivity() {
         finishAndRemoveTask()
     }
 
+    private var exitDeadline = 0L
+    private var exitToast: Toast? = null
+
+    private fun resetExitPrompt() {
+        exitDeadline = 0L
+        exitToast?.cancel()
+        exitToast = null
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) resetExitPrompt()
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun goBack() {
         val view = web
         if (view == null) {
@@ -214,10 +230,21 @@ class TvActivity : ComponentActivity() {
         }
         if (handlingBack) return
         handlingBack = true
-        view.evaluateJavascript("window.mediaHubBack ? window.mediaHubBack() : false") { handled ->
+        view.evaluateJavascript("window.mediaHubBack ? window.mediaHubBack() : null") { handled ->
             if (web === view) {
                 handlingBack = false
-                if (handled != "true") exitApp()
+                val now = SystemClock.elapsedRealtime()
+                val confirmed = now < exitDeadline
+                resetExitPrompt()
+                when {
+                    handled == "true" -> return@evaluateJavascript
+                    handled != "false" || confirmed -> exitApp()
+                    else -> {
+                        exitDeadline = now + 2_000L
+                        exitToast = Toast.makeText(this, R.string.back_again_to_exit, Toast.LENGTH_SHORT)
+                        exitToast?.show()
+                    }
+                }
             }
         }
     }
@@ -249,6 +276,7 @@ class TvActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        resetExitPrompt()
         if (::player.isInitialized) player.background()
         web?.onPause()
         super.onPause()

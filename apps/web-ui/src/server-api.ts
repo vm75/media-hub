@@ -1,6 +1,8 @@
 import { traceUi } from './diagnostics';
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
-export type BrowseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
+export type BaseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
+export type BrowseSort = BaseSort | 'recent';
+export type BrowseOrder = BaseSort | `recent_${BaseSort}`;
 export type ServerKind = 'live' | 'movie' | 'series';
 export type ServerItem = {
   id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
@@ -88,8 +90,8 @@ export type Checkpoint = { position: number; duration: number; played: number; f
 export type ServerEvent = { topic: string; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
-export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
-export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
+export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
+export type YouTubeVideo = { played_at?: number | null; channel_played_at?: number | null; channel_favorite?: boolean; id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -124,9 +126,9 @@ export class ServerError extends Error {
 const endpoint = (path: string, query?: Record<string, string | number | boolean>) =>
   '/api/v1/' + path + (query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '');
 
-const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: BrowseSort = 'name') =>
+const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name') =>
   endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) });
-const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseSort = 'name', pinFavorites = true) =>
+const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true) =>
   endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) });
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
@@ -166,7 +168,7 @@ export class ServerApi {
         if ((name === 'watch' || name === 'series') && query.get('id') !== item.id) continue;
         if (name === 'catchup/channels' && item.kind !== 'live') continue;
       }
-      if ((topic === 'watch' || topic === 'series') && name === 'catalog' && path.includes('kind=live')) continue;
+      if ((topic === 'series' || (topic === 'watch' && !path.includes('sort=recent_'))) && name === 'catalog' && path.includes('kind=live')) continue;
       if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
       if (topic === 'catchup' && name === 'catalog' && !path.includes('kind=live')) continue;
       this.reads.delete(path);
@@ -246,7 +248,7 @@ export class ServerApi {
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
   changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
-  setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
+  setYouTubeWatched(id: string, value: boolean, launch?: YouTubeVideo) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value, ...(launch && { launched: true, channel: launch.channel_id }) }); }
   setYouTubeChannelFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
   parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
   async setParentalPin(pin: string, token: string) {
@@ -289,12 +291,12 @@ export class ServerApi {
   refresh(kind: ServerKind, category?: string) {
     return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
   }
-  hasBrowsePage(kind: ServerKind, category: string, sort: BrowseSort, pinFavorites: boolean, offset: number, limit: number) {
+  hasBrowsePage(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, offset: number, limit: number) {
     const path = category === 'favorites' ? favoritesPath(kind, offset, false, sort)
       : catalogPath(kind, offset, category || undefined, '', limit, sort, pinFavorites);
     return (this.reads.get(path)?.expires ?? 0) > Date.now();
   }
-  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseSort = 'name', pinFavorites = true) {
+  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', catalogPath(kind, offset, category, q, limit, sort, pinFavorites));
   }
   search(q: string, offset = 0, limit = 100) {
@@ -306,13 +308,13 @@ export class ServerApi {
   }
   series(id: string, signal?: AbortSignal) { return this.call<Series>('GET', endpoint('series', { id }), undefined, undefined, signal); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
-  adjacentLiveChannel(id: string, category: string, sort: BrowseSort, pinFavorites: boolean, filter: string, previous: boolean) {
+  adjacentLiveChannel(id: string, category: string, sort: BrowseOrder, pinFavorites: boolean, filter: string, previous: boolean) {
     return this.call<ServerItem | null>('GET', endpoint('live/adjacent', {
       id, sort, pin_favorites: String(pinFavorites), previous: String(previous),
       ...(category && { category }), ...(filter && { filter }),
     }));
   }
-  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseSort = 'name') {
+  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name') {
     return this.call<ServerItem[]>('GET', favoritesPath(kind, offset, force, sort));
   }
   favorite(kind: ServerKind, id: string, value: boolean) {

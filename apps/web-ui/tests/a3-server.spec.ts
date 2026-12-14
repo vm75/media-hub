@@ -194,7 +194,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'youtube/subscriptions') data = { total:3, items: [
         { id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_hidden:ytChannelHidden, video_count:1234 },
         { id: 'UC0000000000000000000000', title: 'Empty channel', video_count:0 },
-        { id: 'UC1111111111111111111111', title: 'Unknown count channel', video_count:null }
+        { id: 'UC1111111111111111111111', title: 'Unknown count channel', video_count:null, played_at:100 }
       ] };
       else if (path === 'youtube/watch-next') {
         if (request.body.action === 'latest') ytWatched = true;
@@ -533,7 +533,7 @@ test('fullscreen Live TV cycles through Favorites in the last Live TV sort order
   await page.addInitScript(() => localStorage.setItem('test-cycle-favorites', '1'));
   await page.goto('/');
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
-  await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('button', { name: 'Channel number (descending)' }).click();
   await expect(page.getByRole('button', { name: 'Sort: Channel number (descending)' })).toBeVisible();
   await page.getByRole('link', { name: 'Favorites', exact: true }).click();
@@ -1022,7 +1022,7 @@ test('Live TV sorting and pinning sit in the header with channel-number options'
   await expect(toolbar.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
   await expect(toolbar.getByRole('button', { name: 'Refresh categories' })).toBeVisible();
   await expect(toolbar.getByRole('button', { name: 'List view' })).toBeVisible();
-  await toolbar.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await toolbar.getByRole('button', { name: 'Sort: Recently played' }).click();
   const dialog = page.getByRole('dialog', { name: 'Sort titles' });
   await expect(dialog.getByRole('button', { name: 'Last update (newest first)' })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Channel number (ascending)' }).click();
@@ -1036,6 +1036,35 @@ test('Live TV sorting and pinning sit in the header with channel-number options'
   await toolbar.getByRole('button', { name: 'Sort: Channel number (ascending)' }).click();
   await dialog.getByRole('button', { name: 'Channel number (descending)' }).click();
   await expect.poll(() => requested('channel_number_desc')).toBe(true);
+  await toolbar.getByRole('button', { name: 'Sort: Channel number (descending)' }).click();
+  await dialog.getByRole('button', { name: 'Recently played' }).click();
+  await expect.poll(() => requested('recent_channel_number_desc')).toBe(true);
+});
+
+test('YouTube sorts played channels first and keeps the fallback for untouched channels', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  const channels = page.locator('[data-focus-id^="subscription:"] strong');
+  await expect(channels).toHaveText(['Unknown count channel', 'Empty channel', 'Test YouTube channel']);
+  await page.getByRole('button', { name: 'Sort: Recently played' }).click();
+  await page.getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
+  await page.getByRole('button', { name: 'Sort: Reverse alphabetical (Z–A)' }).click();
+  await page.getByRole('button', { name: 'Recently played', exact: true }).click();
+  await expect(channels).toHaveText(['Unknown count channel', 'Test YouTube channel', 'Empty channel']);
+});
+
+test('TV Shows remembers Last update under Recently played after reload', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Sort: Recently played' }).click();
+  await page.getByRole('button', { name: 'Last update (newest first)' }).click();
+  await page.getByRole('button', { name: 'Sort: Last update (newest first)' }).click();
+  await page.getByRole('button', { name: 'Recently played', exact: true }).click();
+  await page.reload();
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) =>
+    r.path?.startsWith('/api/v1/catalog?kind=series') && r.path.includes('sort=recent_updated')))).toBe(true);
 });
 
 test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per screen across reload', async ({ page }) => {
@@ -1044,7 +1073,7 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
 
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
   await page.getByRole('button', { name: 'List view', exact: true }).click();
-  await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Channel number (ascending)' }).click();
   await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
 
@@ -1060,16 +1089,16 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
-  await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
   await expect(page.getByRole('button', { name: 'Unwatched only', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
-  await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
   await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
 
@@ -1215,7 +1244,9 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
   const requests = await page.evaluate(() => (window as any).a3Test.requests);
-  expect(requests.filter((r: any) => r.path === '/api/v1/youtube/watched')).toHaveLength(1);
+  const launches = requests.filter((r: any) => r.path === '/api/v1/youtube/watched');
+  expect(launches).toHaveLength(1);
+  expect(launches[0].body).toMatchObject({ launched: true, channel: 'UC1234567890123456789012' });
   expect(requests).toContainEqual(expect.objectContaining({ type: 'openExternal', url: 'https://www.youtube.com/watch?v=abcdefghijk' }));
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await video.click({ button: 'right' });

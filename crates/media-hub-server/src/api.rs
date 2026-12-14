@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use media_hub_core::{diagnostics, kind_name, Command};
-use media_hub_library::{BrowseSort, Entry, PersonalView};
+use media_hub_library::{BrowseOrder, BrowseSort, Entry, PersonalView};
 use media_hub_providers::stalker::Kind;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -435,15 +435,18 @@ struct CatalogQuery {
     offset: u32,
 }
 
-pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseSort> {
-    match value {
+pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseOrder> {
+    let base = value.and_then(|v| v.strip_prefix("recent_"));
+    if base.is_some() && !matches!(kind, Some("live" | "series")) { return Err(Error::invalid()); }
+    let fallback = match base.or(value) {
         None | Some("name") => Ok(BrowseSort::Name),
         Some("name_desc") => Ok(BrowseSort::NameDescending),
         Some("updated") if kind != Some("live") => Ok(BrowseSort::Updated),
         Some("channel_number") if kind == Some("live") => Ok(BrowseSort::ChannelNumber),
         Some("channel_number_desc") if kind == Some("live") => Ok(BrowseSort::ChannelNumberDescending),
         _ => Err(Error::invalid()),
-    }
+    }?;
+    Ok(BrowseOrder { fallback, recent: base.is_some() })
 }
 
 async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CatalogQuery>) -> Result<Json<Value>> {

@@ -3,7 +3,7 @@ import { Profiler, createContext, useContext, useCallback, useEffect, useLayoutE
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type BrowseSort, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type BrowseOrder, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
@@ -821,7 +821,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     if (launching.current) return;
     launching.current = true;
     actions.notice('');
-    void launchYouTubeVideo(actions.api, bridge, grant, video.id)
+    void launchYouTubeVideo(actions.api, bridge, grant, video)
       .then(() => actions.refreshTopic('youtube'), e => actions.notice(errorText(e)))
       .finally(() => { launching.current = false; });
   }
@@ -1020,7 +1020,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const [limit, setLimit] = useViewState('server-limit', kind === 'live' ? lastLiveChannels.get(memoryKey(category))?.limit ?? 100 : 100);
   const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState(false);
-  const [{ sort, pinFavorites, list }, updatePrefs] = useBrowsePreferences(prefKey, kind);
+  const [{ sort: selectedSort, fallback, pinFavorites, list }, updatePrefs] = useBrowsePreferences(prefKey, kind);
+  const sort: BrowseOrder = selectedSort === 'recent' ? `recent_${fallback}` : selectedSort;
   const [focused, setFocused] = useState<ServerItem>();
   const [preview, setPreview] = useState(selected);
   const [heldItem, setHeldItem] = useState<ServerItem>();
@@ -1134,7 +1135,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
     <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} aria-disabled={refreshing} data-focus-id="browse-refresh" onClick={() => void refresh()}><RefreshCw /></IconButton>
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
-    <BrowseOrderControls kind={kind} sort={sort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'}
+    <BrowseOrderControls kind={kind} sort={selectedSort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'}
       changeSort={sort => { updatePrefs({ sort }); setLimit(100); }}
       changePin={pinFavorites => { updatePrefs({ pinFavorites }); setLimit(100); }} /></div></Heading>
     {refreshing && <p role="status" className="muted">{slowRefresh ? 'The portal is taking longer than usual. You can continue browsing.' : 'Refreshing from the portal…'}</p>}

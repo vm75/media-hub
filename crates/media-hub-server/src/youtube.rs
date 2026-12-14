@@ -587,6 +587,12 @@ fn visible_next(feed:&Value,watched:&HashSet<String>,hidden:&HashSet<String>)->V
 }
 const HIDDEN_KEY: &str = "youtube_watch_next_hidden";
 const WATCHED_KEY: &str = "youtube_watched";
+// Launch history is independent of manual watched/unwatched changes.
+// Video and channel IDs have distinct lengths and share one profile map.
+const PLAYED_KEY: &str = "youtube_played_at";
+async fn play_times(app: &Shared, profile: i64) -> Result<HashMap<String,u64>> {
+    app.store.run(move |db| db.preference(profile,PLAYED_KEY).map(read_watch_times)).await.map_err(|_| Error::internal())
+}
 const WATCHED_AT_KEY: &str = "youtube_watched_at";
 const FAVORITES_KEY: &str = "youtube_favorites";
 fn read_ids(raw: Option<String>) -> HashSet<String> {
@@ -618,18 +624,41 @@ async fn subscription_feed(app: &Shared, headers: &HeaderMap, query: &Browse) ->
     let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
     let hidden = profile_ids(app,grant.profile,HIDDEN_KEY).await?;
-    let items = latest_subscription_items(&value,&watched,&favorites,&hidden,query.favorites_only.unwrap_or(false));
+    let plays = play_times(app,grant.profile).await?;
+    let mut items = latest_subscription_items(&value,&watched,&favorites,&hidden,query.favorites_only.unwrap_or(false));
+    for item in &mut items {
+        let channel = item["channel_id"].as_str().unwrap_or_default();
+        let played = plays.get(channel);
+        let favorite = favorites.contains(channel);
+        item["channel_played_at"] = json!(played);
+        item["channel_favorite"] = json!(favorite);
+    }
     Ok(Json(json!({"items":items,"next":null,"partial":value["partial"]})))
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FlagChange { id: String, value: bool }
+pub struct FlagChange {
+    id: String, value: bool,
+    #[serde(default)]
+    launched: bool,
+    channel: Option<String>,
+}
 async fn set_flag(app: Shared, headers: HeaderMap, input: FlagChange, key: &'static str) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     app.youtube.configured()?;
     if !(if key == FAVORITES_KEY { valid_channel(&input.id) } else { valid_video(&input.id) }) { return Err(Error::invalid()); }
+    if input.launched && (key != WATCHED_KEY || !input.value || input.channel.as_deref().is_some_and(|id| !valid_channel(id))) {
+        return Err(Error::invalid());
+    }
     let events = app.events.clone();
     app.store.run(move |db| {
+        if input.launched {
+            let mut plays = read_watch_times(db.preference(grant.profile,PLAYED_KEY)?);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+            plays.insert(input.id.clone(),now);
+            if let Some(channel) = input.channel { plays.insert(channel,now); }
+            db.set_preference(grant.profile,PLAYED_KEY,&serde_json::to_string(&plays).expect("serializable timestamps"))?;
+        }
         let mut ids = read_ids(db.preference(grant.profile,key)?);
         if key == FAVORITES_KEY { ids.retain(|id|valid_channel(id)); }
         if input.value { ids.insert(input.id.clone()); } else { ids.remove(&input.id); }
@@ -695,10 +724,11 @@ pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(
             }
         }
     }
+    let plays = play_times(&app,grant.profile).await?;
     let mut response=page(&value, |row| {
         let s = &row["snippet"]; let id = s["resourceId"]["channelId"].as_str().filter(|s| valid_channel(s))?;
         Some(json!({"id":id,"title":text(s,"title"),"artwork":thumbnail(s),"favorite":favorites.contains(id),
-            "watch_next_hidden":hidden.contains(id),"video_count":counts.get(id)}))
+            "played_at":plays.get(id),"watch_next_hidden":hidden.contains(id),"video_count":counts.get(id)}))
     });
     response.0["total"]=json!(value["pageInfo"]["totalResults"].as_u64());
     Ok(response)
@@ -781,9 +811,11 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
         feed.as_ref().map(|(_,value)| visible_next(value,&watched,&hidden)).unwrap_or_default()
             .into_iter().filter_map(|row| row["id"].as_str().map(str::to_owned)).collect()
     };
+    let plays = play_times(&app,grant.profile).await?;
     Ok(page(&value, |row| {
         let mut video = video_row(row)?;
         let id = video["id"].as_str()?.to_owned();
+        video["played_at"] = json!(plays.get(&id));
         video["watched"] = json!(watched.contains(&id));
         video["automatic_next"] = json!(automatic.contains(&id));
         Some(video)
@@ -858,7 +890,7 @@ pub async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(i
         let id=feed["latest"].as_array().into_iter().flatten()
             .find(|row|row["channel_id"].as_str()==Some(input.id.as_str()))
             .and_then(|row|row["id"].as_str()).filter(|id|valid_video(id)).ok_or_else(Error::missing)?.to_owned();
-        return set_flag(app,headers,FlagChange{id,value:true},WATCHED_KEY).await;
+        return set_flag(app,headers,FlagChange{id,value:true,launched:false,channel:None},WATCHED_KEY).await;
     }
     let events=app.events.clone();
     app.store.run(move |db|{

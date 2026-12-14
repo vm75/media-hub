@@ -394,7 +394,11 @@ impl Library {
     }
 
     pub fn server_favorite_entries_sorted(&self, profile: i64, kind: Option<&str>, portal_only: bool,
-                                   limit: u32, offset: u32, sort: BrowseSort) -> Result<Vec<Entry>> {
+                                   limit: u32, offset: u32, order: impl Into<BrowseOrder>) -> Result<Vec<Entry>> {
+        let order=order.into();
+        let sort=order.fallback;
+        let (played,join,recency)=order.recency(kind,"?3")?;
+        let recent=if order.recent {format!("{recency} DESC,")}else{String::new()};
         let account = self.profile_account(profile)?;
         if sort.is_channel_number() && kind != Some("live") { return Err(rusqlite::Error::InvalidQuery); }
         let order = sort.order("m.",BROWSE_UPDATED,CHANNEL_NUMBER,&format!("({CHANNEL_NUMBER}) IS NULL"));
@@ -410,15 +414,15 @@ impl Library {
         let visible = visible_favorite("?3");
         let adult=self.adult_item_visible_sql();
         let portal_flag=if portal_only {portal_favorite_sql()} else {"0".into()};
-        let sql = format!("WITH candidates AS MATERIALIZED ({candidates})
+        let sql = format!("WITH {played}candidates AS MATERIALIZED ({candidates})
           SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag},
             CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
-          FROM candidates c CROSS JOIN media m ON m.account=?1 AND m.kind=c.kind AND m.id=c.id
+          FROM candidates c CROSS JOIN media m ON m.account=?1 AND m.kind=c.kind AND m.id=c.id {join}
           JOIN profiles p ON p.id=?3 AND p.account=m.account
           LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
           LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
           WHERE {visible} AND {adult}
-          ORDER BY {order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
+          ORDER BY {recent}{order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,profile,limit,offset],|r|Ok(Entry {
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},

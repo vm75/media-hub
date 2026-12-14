@@ -162,7 +162,7 @@ export class ServerPlayback {
         if (active.visibility) document.removeEventListener('visibilitychange', active.visibility);
         if (active.onPageHide) window.removeEventListener('pagehide', active.onPageHide);
         if (active.timer !== undefined) window.clearInterval(active.timer);
-        const final = active.sampled && active.selectionKind !== 'live' ? this.remember(active) : undefined;
+        const final = active.sampled && (active.selectionKind !== 'live' || active.progress.played > 0) ? this.remember(active) : undefined;
         await this.queue(async () => {
           try { if (final) await this.deliver(final); }
           finally { await this.api.stop(active.lease.id); }
