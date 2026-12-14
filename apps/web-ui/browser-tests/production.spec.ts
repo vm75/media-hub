@@ -100,17 +100,34 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('link', { name: 'TV Shows' }).click();
   await page.getByRole('button', { name: 'Series', exact: true }).click();
   await page.getByRole('button', { name: 'Episode 7', exact: true }).click();
-  // A positive stored position makes the episode eligible for Continue Watching.
+  // Exercise real periodic saves and the actual-playing-time threshold.
+  test.setTimeout(90_000);
+  const qualified = page.waitForResponse(response => response.request().method() === 'PUT' &&
+    /\/api\/v1\/playback\/\d+$/.test(response.url()) && response.request().postDataJSON().played >= 30,
+    { timeout: 50_000 });
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(1.2);
+  const saved = await qualified;
+  expect(saved.ok()).toBe(true);
+  expect(saved.request().postDataJSON().position).toBeGreaterThan(25);
+  const history = await request.get('/api/v1/history?view=resume', { headers: { Authorization: 'Bearer ' + 'b'.repeat(64) } });
+  expect(await history.json()).toContainEqual(expect.objectContaining({ item: expect.objectContaining({ kind: 'episode' }) }));
   const episodeReleased = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.goBack();
   expect((await episodeReleased).ok()).toBe(true);
   await page.getByRole('link', { name: 'Home' }).click();
-  for (const shelf of ['Continue Watching', 'Watch Next']) {
-    const episode = page.getByRole('region', { name: shelf }).getByRole('button', { name: /Episode 7/ });
-    await episode.scrollIntoViewIfNeeded();
-    await expect.poll(() => episode.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
-  }
+  const episodeCard = (shelf: string) => page.getByRole('region', { name: shelf }).getByRole('button', { name: /Episode 7/ });
+  const resume = episodeCard('Continue Watching');
+  const next = episodeCard('Watch Next');
+  await expect(resume).toBeVisible();
+  await resume.scrollIntoViewIfNeeded();
+  await expect.poll(() => resume.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(next).toHaveCount(0);
+  await resume.click({ button: 'right' });
+  await page.getByRole('button', { name: 'Remove from Continue Watching' }).click();
+  await expect(resume).toHaveCount(0);
+  await expect(next).toBeVisible();
+  await next.scrollIntoViewIfNeeded();
+  await expect.poll(() => next.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
 });
 
 test('browser Back and Forward restore routes and catalog state without adding entries', async ({page}) => {
