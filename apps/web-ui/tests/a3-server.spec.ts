@@ -282,7 +282,9 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'epg') {
         const now = Math.floor(Date.now() / 1000);
         data = { programs: [{ start: now - 600, end: now + 1200, title: 'Real program' },
-          { start: now + 1200, end: now + 4800, title: 'Next program' }], refresh_failed: false };
+          { start: now + 1200, end: now + 4800, title: 'Next program' }],
+          refresh_failed: !!localStorage.getItem('test-busy-guide') && url.searchParams.get('force') !== 'true',
+          refresh_message: 'The IPTV portal is handling another request. Retry shortly.' };
       }
       else if (path === 'transfers') {
         const queued = requests.some(req => req.path === '/api/v1/transfers' && req.method === 'POST');
@@ -2232,4 +2234,23 @@ test('failed pause checkpoint survives closing and reload, then clears on acknow
     method:'PUT', path:'/api/v1/playback/7', idempotencyKey:entry.key, body:entry.progress,
   }));
   await expect.poll(pending).toEqual([]);
+});
+
+test('Live TV retains cached programmes and clears the busy warning after Retry guide', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-busy-guide', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  await page.waitForFunction(() => (window as any).a3Test.commands.some((c:any) => c.type === 'load'));
+  await page.evaluate(() => {
+    const tv = (window as any).a3Test;
+    tv.emit(tv.commands.find((c:any) => c.type === 'load').generation, {});
+  });
+  await expect(page.getByText('Next program')).toBeVisible();
+  await expect(page.getByText(/portal is handling another request/)).toBeVisible();
+  await page.getByRole('button', {name:'Retry guide'}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests
+    .filter((r:any) => r.path?.startsWith('/api/v1/epg?')).map((r:any) => r.path)))
+    .toEqual(['/api/v1/epg?id=l1&force=false','/api/v1/epg?id=l1&force=true']);
+  await expect(page.getByText(/Showing cached guide/)).toHaveCount(0);
+  await expect(page.getByText('Next program')).toBeVisible();
 });

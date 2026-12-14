@@ -76,7 +76,7 @@ export type PortalInput = {
 };
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
-export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
+export type Guide = { fetched: number; refresh_failed: boolean; refresh_message?: string; programs: { start: number; end: number; title: string; description: string }[] };
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
@@ -195,7 +195,8 @@ export class ServerApi {
     entry.promise = this.request<T>('GET', refreshPath ?? path, undefined, undefined, entry.controller?.signal).then(value => {
       entry.forced = false;
       entry.controller = undefined;
-      entry.expires = Date.now() + (name === 'details' ? 300_000 : 60_000);
+      const failedGuide = name === 'epg' && (value as Guide).refresh_failed;
+      entry.expires = Date.now() + (failedGuide ? 5_000 : name === 'details' ? 300_000 : 60_000);
       return value;
     }, error => {
       if (this.reads.get(path) === entry) {

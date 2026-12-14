@@ -106,7 +106,7 @@ Live TV shows the provider channel number and logo in each row. List view hides 
 
 If the media server rejects a stream request, the preview displays the HTTP status when Media3 reports it and releases the failed playback session. **Retry** requests a fresh stream.
 
-Both clients defer the preview's guide request until playback starts or reaches a paused, ended, or failed state.
+Both clients defer the preview's guide request until playback starts or reaches a paused, ended, or failed state. Live guide refreshes and **Retry guide** wait for the shared portal session. If the wait expires or the provider fails, the last saved programmes remain visible with a reason. Retry bypasses the cache. The client reuses a failed guide response for at most five seconds.
 
 Use **Previous channel** and **Next channel** or press Up and Down in fullscreen Live TV to cycle through the current category or Favorites in the saved Live TV sort order. See [simultaneous stream settings](A4-VERIFICATION.md#browser-playback-and-input) for accounts with provider limits.
 

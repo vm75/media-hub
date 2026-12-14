@@ -88,23 +88,25 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
         return Ok(Json(guide_json(cached.expect("fresh guide"))));
     }
     let scope = portal.archive_scope();
-    portal.epg.run((scope.clone(),q.id.clone(),q.force),refresh_epg(app,grant,q,scope,cached)).await
+    let result = portal.epg.run((scope.clone(),q.id.clone(),q.force),
+        refresh_epg(app,grant,q,scope.clone())).await;
+    match result {
+        Err(error) if error.guide_fallback() && scope == portal.archive_scope() => {
+            let Some(guide) = cached else { return Err(error); };
+            let mut value = guide_json(guide);
+            value["refresh_failed"] = json!(true);
+            value["refresh_message"] = json!(error.message());
+            Ok(Json(value))
+        }
+        other => other,
+    }
 }
 
-async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: String,
-    cached: Option<media_hub_library::Guide>) -> Result<Json<Value>> {
+async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: String) -> Result<Json<Value>> {
     let portal = app_for_task.portal(&grant);
-    let mut connection = if cached.is_none() {
-        portal.lock().await?
-    } else {
-        match portal.try_lock() {
-            Some(guard) => guard,
-            None => {
-                if let Some(mut g) = cached { g.refresh_failed = true; return Ok(Json(guide_json(g))); }
-                return Err(Error::busy());
-            }
-        }
-    };
+    // Tuning often owns the session when the guide opens. Queue behind it,
+    // including explicit retries, and let navigation cancel the pending ticket.
+    let mut connection = portal.lock().await?;
     if scope != portal.archive_scope() { return Err(Error::missing()); }
     tokio::spawn(async move {
         if !q.force {
@@ -115,10 +117,7 @@ async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: Str
                 return Ok(Json(guide_json(g)));
             }
         }
-        if let Err(reason) = portal.connect(&mut connection, grant.profile).await {
-            if let Some(mut g) = cached { g.refresh_failed = true; return Ok(Json(guide_json(g))); }
-            return Err(Error::provider_failure(reason));
-        }
+        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
         let g = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
@@ -127,8 +126,12 @@ async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: Str
 }
 
 fn guide_json(g: media_hub_library::Guide) -> Value {
-    json!({"fetched":g.fetched, "refresh_failed":g.refresh_failed,
-        "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() })
+    let mut value = json!({"fetched":g.fetched, "refresh_failed":g.refresh_error.is_some(),
+        "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() });
+    if let Some(reason) = g.refresh_error {
+        value["refresh_message"] = json!(Error::provider_failure(reason).message());
+    }
+    value
 }
 
 #[derive(Deserialize)]

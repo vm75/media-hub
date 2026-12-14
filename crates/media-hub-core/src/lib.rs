@@ -506,7 +506,7 @@ pub fn worker_with_store(
                         if active_account.as_deref() != Some(&account) {
                             return cached
                                 .map(|mut guide| {
-                                    guide.refresh_failed = true;
+                                    guide.refresh_error = Some("Connect to this channel's portal first".into());
                                     guide
                                 })
                                 .ok_or_else(|| "Connect to this channel's portal first".into());
@@ -516,8 +516,9 @@ pub fn worker_with_store(
                             let raw = portal
                                 .short_epg(&channel)
                                 .await
-                                .map_err(|_| "EPG request failed")?;
-                            let programs = epg::normalize(&raw)?;
+                                .map_err(|e| e.to_string())?;
+                            let programs = epg::normalize(&raw)
+                                .map_err(|_| "unexpected portal response: invalid guide")?;
                             let (a, c) = (account.clone(), channel.clone());
                             store
                                 .run(move |db| db.replace_guide(&a, &c, now, &programs))
@@ -532,7 +533,7 @@ pub fn worker_with_store(
                             Ok(g) => Ok(g),
                             Err(e) => cached
                                 .map(|mut g| {
-                                    g.refresh_failed = true;
+                                    g.refresh_error = Some(e.clone());
                                     g
                                 })
                                 .ok_or(e),
@@ -902,7 +903,7 @@ mod tests {
         })
         .unwrap();
         let guide = result.await.unwrap().unwrap();
-        assert!(guide.refresh_failed);
+        assert!(guide.refresh_error.is_some());
         assert_eq!(guide.programs[0].title, "Cached program");
         drop(tx);
         handle.join().unwrap();

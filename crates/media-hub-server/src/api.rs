@@ -111,6 +111,8 @@ impl IntoResponse for Error {
 }
 
 impl Error {
+    pub(crate) fn guide_fallback(&self) -> bool { self.1.starts_with("portal_") }
+    pub(crate) fn message(&self) -> &str { &self.2 }
     pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false) }
     pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false) }
     pub(crate) fn invalid_token() -> Self { Self(StatusCode::FORBIDDEN, "invalid_client_token", "Invalid client token".into(), false) }

@@ -260,6 +260,14 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel","archive":1}]}),
                     "get_ordered_list" => json!({"total_items":1,"max_page_items":1,"data":[{"id":"7","name":"Movie","screenshot_uri":"/catalog.png"}]}),
                     "get_movie_details" => json!({"name":"Movie","plot":"Fixture description","cmd":"secret","poster":"/poster.png"}),
+                    "get_short_epg" => {
+                        assert_eq!(query["ch_id"], "10");
+                        if seen.lock().unwrap().iter().filter(|s| *s == "get_short_epg").count() == 3 {
+                            json!([{"name":"private invalid response"}])
+                        } else {
+                            json!([{"start_timestamp":1700000000,"stop_timestamp":1700001800,"name":"Updated guide"}])
+                        }
+                    }
                     "get_simple_data_table" => {
                         assert_eq!(query.get("type").map(String::as_str),Some("epg"));
                         assert_eq!(query.get("ch_id").map(String::as_str),Some("10"));
@@ -428,6 +436,28 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=movie&sort={sort}"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
     }
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    let account = app.portals["one"].key.clone();
+    app.store.run(move |db| db.replace_guide(&account,"10",1,&[])).await.unwrap();
+    for force in [false,true] {
+        let held = app.portals["one"].try_lock().unwrap();
+        let path = format!("/api/v1/epg?id=10&force={force}");
+        let read = request(&router,"GET",&path,Some(A),None);
+        tokio::pin!(read);
+        assert!(tokio::time::timeout(std::time::Duration::from_millis(100), &mut read).await.is_err());
+        drop(held);
+        let (status,guide) = read.await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(guide["refresh_failed"],false);
+        assert_eq!(guide["programs"][0]["title"],"Updated guide");
+    }
+    assert_eq!(request(&router,"GET","/api/v1/epg?id=10",Some(A),None).await.1["refresh_failed"],false);
+    assert_eq!(trace.lock().unwrap().iter().filter(|s| *s == "get_short_epg").count(),2);
+    let retry = "/api/v1/epg?id=10&force=true";
+    let failed = request(&router,"GET",retry,Some(A),None).await.1;
+    assert_eq!(failed["refresh_failed"],true);
+    assert_eq!(failed["refresh_message"],"The IPTV portal returned an invalid response.");
+    assert_eq!(failed["programs"][0]["title"],"Updated guide");
+    assert_eq!(request(&router,"GET",retry,Some(A),None).await.1["refresh_failed"],false);
     let archive = "/api/v1/catchup?id=10&date=2023-11-14";
     assert_eq!(request(&router,"GET",archive,Some(C),None).await.0,StatusCode::NOT_FOUND);
     let get_guide = || request(&router,"GET",archive,Some(A),None);

@@ -1508,7 +1508,7 @@ function GuideView({ api, id, revision, onCurrentChange }: { api: ServerApi; id:
   useEffect(() => { onCurrentChange(id, current?.title); }, [id, current?.title, onCurrentChange]);
   const upcoming = programs.filter(program => program.start > now);
   const range = (program: { start: number; end: number }) => `${time(program.start)} – ${time(program.end)}`;
-  return <><Status result={result} retry={retryGuide} label="programme guide" />{result.value?.refresh_failed && <p role="alert" className="connection-error">Showing cached guide; the portal could not refresh it. <Button onClick={retryGuide}>Retry guide</Button></p>}
+  return <><Status result={result} retry={retryGuide} label="programme guide" />{result.value?.refresh_failed && !result.error && !result.loading && <p role="alert" className="connection-error">Showing cached guide. {result.value.refresh_message ?? 'The portal could not refresh it.'} <Button onClick={retryGuide}>Retry guide</Button></p>}
     {current && <><p className="muted">{current.title}</p><div className="epg-progress">
       <span>{range(current)}</span><Meter value={(now - current.start) / (current.end - current.start)} /><span className="accent">Live</span>
     </div></>}

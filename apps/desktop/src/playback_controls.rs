@@ -505,7 +505,7 @@ fn format_guide(guide: Guide) -> String {
         format!("Now  {}", now.map_or("Unavailable", |p| p.title.as_str())),
         format!("Next  {}", next.map_or("Unavailable", |p| p.title.as_str())),
     ];
-    if guide.refresh_failed {
+    if guide.refresh_error.is_some() {
         lines.push("Refresh failed. Showing the cached guide.".into());
     }
     for program in guide.programs {
