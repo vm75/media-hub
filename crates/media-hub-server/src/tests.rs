@@ -894,3 +894,26 @@ async fn silent_portal_times_out_without_blocking_local_state() {
     assert!(app.portals["one"].try_lock().is_some());
     app.stop().await;
 }
+
+#[tokio::test]
+async fn retry_checkpoint_after_lease_closure_requires_matching_start_key() {
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"), None).unwrap();
+    let profile = app.authenticate(A).unwrap().profile;
+    let id = app.store.run(move |db| {
+        let (id, _) = db.begin_playback(profile, "movie", "7", "Movie", Some("a:original"))?;
+        db.save_playback(id, profile, None, (15, 300, 15, false), true)?;
+        Ok::<_, rusqlite::Error>(id)
+    }).await.unwrap();
+    let router = api::router(app.clone());
+    for (client, key, expected) in [(B, "original", 404), (A, "other", 404), (A, "original", 200)] {
+        let req = Request::builder().method("PUT").uri(format!("/api/v1/playback/{id}"))
+            .header("authorization", format!("Bearer {client}"))
+            .header("idempotency-key", key)
+            .header("content-type", "application/json")
+            .body(Body::from(json!({"position":90,"duration":300,"played":80}).to_string())).unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status().as_u16(), expected);
+    }
+    assert_eq!(app.store.run(move |db| db.watch_state(profile, "movie", "7")).await.unwrap(), Some((90,false)));
+    app.stop().await;
+}

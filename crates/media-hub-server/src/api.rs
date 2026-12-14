@@ -724,6 +724,8 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Mark {
+    StartFrom { id:String, season:String, episode:String },
+    Dismiss { id:String, season:Option<String>, episode:Option<String> },
     Movie { id: String, watched: bool },
     Episode { id: String, season: String, episode: String, watched: bool },
     Season { id: String, season: String, watched: bool },
@@ -732,7 +734,14 @@ enum Mark {
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
+    let start=matches!(input,Mark::StartFrom{..});
+    let dismiss=matches!(input,Mark::Dismiss{..});
     let (id, is_series, season, episode, watched) = match input {
+        Mark::StartFrom{id,season,episode} if identifier(&season) && identifier(&episode) =>
+            (id,true,Some(season),Some(episode),false),
+        Mark::Dismiss{id,season:None,episode:None} => (id,false,None,None,false),
+        Mark::Dismiss{id,season:Some(season),episode:Some(episode)} if identifier(&season) && identifier(&episode) =>
+            (id,true,Some(season),Some(episode),false),
         Mark::Movie { id, watched } => (id, false, None, None, watched),
         Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) =>
             (id, true, Some(season), Some(episode), watched),
@@ -747,12 +756,18 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
         if is_series {
             let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
             let series = crate::media::series_id(&series);
+            if start {
+                if !db.start_from(grant.profile,&series,season.as_deref().unwrap(),episode.as_deref().unwrap())? {return Ok(false);}
+                events.publish_item(grant.account,grant.profile,"watch","series",id);
+                return Ok(true);
+            }
             let status = db.series_status(grant.profile, &series)?;
             if let Some(episode) = episode {
                 let Some(row) = status.episodes.into_iter().find(|row|
                     Some(row.episode.season.as_str()) == season.as_deref() && row.episode.id == episode)
                     else { return Ok(false); };
-                db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;
+                if dismiss {db.dismiss_resume(grant.profile,"episode",&row.episode.watch_id)?;}
+                else {db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;}
             } else {
                 // Bulk actions require a complete provider traversal. Future uploads remain unwatched.
                 if !status.complete { return Ok(false); }
@@ -762,7 +777,8 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
             }
         } else {
             if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
-            db.mark(grant.profile, "movie", &id, watched)?;
+            if dismiss {db.dismiss_resume(grant.profile,"movie",&id)?;}
+            else {db.mark(grant.profile, "movie", &id, watched)?;}
         }
         events.publish_item(grant.account, grant.profile, "watch", if is_series { "series" } else { "movie" }, id);
         Ok::<_, rusqlite::Error>(true)

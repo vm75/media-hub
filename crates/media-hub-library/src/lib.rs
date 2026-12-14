@@ -345,7 +345,10 @@ impl Library {
         Ok(())
     }
     pub fn mark(&self, profile: i64, kind: &str, id: &str, watched: bool) -> Result<()> {
-        self.db.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,?2,?3,0,0,?4) ON CONFLICT(profile,kind,id) DO UPDATE SET watched=excluded.watched,position=CASE WHEN excluded.watched=0 THEN 0 ELSE watch.position END",params![profile,kind,id,watched])?;
+        let tx=self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM watch_delivery WHERE profile=?1 AND kind=?2 AND id=?3",params![profile,kind,id])?;
+        tx.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,?2,?3,0,0,?4) ON CONFLICT(profile,kind,id) DO UPDATE SET watched=excluded.watched,position=CASE WHEN excluded.watched=0 THEN 0 ELSE watch.position END",params![profile,kind,id,watched])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn watch_state(&self, profile: i64, kind: &str, id: &str) -> Result<Option<(i64, bool)>> {

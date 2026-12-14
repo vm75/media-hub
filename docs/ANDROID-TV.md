@@ -74,7 +74,17 @@ When a saved connection opens, the server fills missing or stale Live TV, Movies
 
 Live TV, Movies and TV Series show cached title counts beside each visible category, including All and Favorites. Series details show the number of seasons and episodes in the loaded hierarchy and the episode count for each season.
 
-### Movie and series details actions
+### Continue Watching and Watch Next
+
+These controls work in Android TV and the browser with the updated Media Hub server. Update the server before the clients. The v0.1.1 server lacks the new watch actions and closed-session checkpoint recovery.
+
+- A movie or episode enters Continue Watching after 30 seconds of playback. On-demand progress is saved every ten seconds and on pause, backgrounding, completion and exit. An interrupted save retries during playback or when the client reconnects or reopens the same profile. Replaying a completed title starts at zero.
+- Hold OK or right-click a Continue Watching card and select **Remove from Continue Watching** to hide it without losing the saved position, deleting history or marking it watched. Watching again for 30 seconds brings it back.
+- While an episode is in Continue Watching, its series stays tracked but is suppressed in Watch Next. Finishing it exposes the next eligible episode. A fully watched series waits for new episodes.
+- To jump to a specific episode, hold OK or right-click its title in series details. Choose **Start watching from here** and confirm **Start watching**. Every earlier episode across seasons becomes watched. The selected episode and later episodes become unwatched. The series' resume positions are cleared and Watch Next tracking is enabled, even for a previously hidden show. The selected episode plays from the beginning. Reversing display order does not change which episodes are earlier. Refresh episodes first if the hierarchy is incomplete.
+- **Play from beginning** resets only the selected episode. A short press still plays normally.
+
+## Movie and series details actions
 
 Use icon-only controls for the title actions. Size any remaining text buttons to their labels instead of giving them a shared fixed width. Every icon control must have an accessible name and show its action name on focus or hover; use a visible focus state and a generous target for remote control. Favorites use a heart outline when off and a filled heart when on.
 
@@ -82,7 +92,7 @@ Movie details provide Play or Resume, Watched, Download, and Favorite. Resume co
 
 When movie details open, focus Play or Resume. Up from the title action toolbar moves to Back; Down from Back returns to the toolbar. Left from the toolbar moves to Movies in the sidebar. Left from Back does not move focus.
 
-Series details provide Resume, Watched, Download series, Add to Watch Next, and Favorite. Hide Add to Watch Next once the series is already tracked; removal is available from Watch Next. Resume chooses the last incomplete episode in season and episode order, including its saved position when present. If there is no incomplete episode, choose the next unwatched episode. If every episode is watched, restart the first episode. For watched-state controls, a series or season is unwatched if at least one of its episodes is unwatched. Activating the control marks every episode at that level watched when any are unwatched; otherwise it marks every episode unwatched. Keep the same toggle at series, season, and episode levels. Disable series and season watched toggles until the episode list is complete, so an incomplete catalog is not mistaken for a fully watched series or season.
+Series details provide Resume, Watched, Download series, Add to Watch Next, and Favorite. The Watch Next button toggles tracking. Removal is also available from Watch Next. Resume chooses the last incomplete episode in season and episode order, including its saved position when present. If there is no incomplete episode, choose the next unwatched episode. If every episode is watched, restart the first episode. For watched-state controls, a series or season is unwatched if at least one of its episodes is unwatched. Activating the control marks every episode at that level watched when any are unwatched; otherwise it marks every episode unwatched. Keep the same toggle at series, season, and episode levels. Disable series and season watched toggles until the episode list is complete, so an incomplete catalog is not mistaken for a fully watched series or season.
 
 Provide downloads at series, season, and episode levels. Series and season download controls queue the corresponding scope; episode controls queue that episode. Confirm before queuing a whole series or season, and allow an episode download to queue directly. Always show the Refresh episodes icon at the top right of the Seasons panel. While a refresh is running, indicate progress and prevent duplicate requests; on failure, expose Retry.
 

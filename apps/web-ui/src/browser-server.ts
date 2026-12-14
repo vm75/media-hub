@@ -107,7 +107,7 @@ export class BrowserServer implements ServerBridge {
         let response: Response;
         try {
           response = await fetch(path, {
-            method, headers, keepalive: method === 'DELETE', body: body ? JSON.stringify(body) : undefined,
+            method, headers, keepalive: method === 'DELETE' || (method === 'PUT' && path.startsWith('/api/v1/playback/')), body: body ? JSON.stringify(body) : undefined,
             mode: 'same-origin', credentials, redirect: 'error', cache: 'no-store',
             // Firefox follows the document's no-referrer policy by sending
             // Origin: null on same-origin writes. Auth endpoints reject that.

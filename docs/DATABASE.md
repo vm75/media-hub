@@ -78,3 +78,11 @@ Schema v19 adds `archive_availability` (portal identity, channel ID, last verifi
 ### YouTube subscription feed cache
 
 The server stores one expiring upload snapshot per profile in `profile_preferences` under `youtube.feed.v1`. The value contains the expiration time and normalized feed encrypted with AES-256-GCM using the configured YouTube key. Authenticated data binds the ciphertext to the profile, cache version and current refresh-token digest. The token and its digest are never written into the preference. Expired, unreadable or mismatched values are cache misses. Disconnecting or authorizing clears the value. The lifetime starts at 15 minutes and increases with subscription count to limit API use. Watched, hidden and favorite flags are applied separately on read.
+
+## Schema v21 — playback delivery
+
+The additive migration preserves existing watch state, history and shelf entries. The server uses one `watch_delivery` row per profile, media kind and ID. The row identifies the latest playback session and records Continue Watching eligibility separately from the resume position. New titles qualify after 30 seconds of actual playback. A dismissed item keeps its position and history. A qualifying replay can clear an earlier completion. Live TV keeps its separate history rules.
+
+A client can retry a lost checkpoint after lease closure using the same authenticated client, profile, session number and playback start idempotency key. The server checks the current delivery row and rejects regressions in elapsed playing time. Starting another session for this item, dismissing it or explicitly changing its watched state supersedes the old receipt. This mechanism grants no stream access. The shared UI stores pending session numbers, request IDs and counters locally, without playback URLs. If local storage is unavailable, retries are limited to the running client.
+
+The episode reset requires complete cached coverage. One SQLite transaction clears positions, assigns watched state by canonical episode order, invalidates affected delivery receipts, clears the hidden and caught-up markers and explicitly tracks the series. Playback starts after commit. A failed playback start leaves the chosen episode available in Watch Next.

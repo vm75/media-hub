@@ -346,6 +346,9 @@ test.beforeEach(async ({ page }) => {
         else data = favorite ? [movie(), channel] : [channel];
       }
       else if (path === 'playback') data = { id: 7, url: mediaScheme + '://media.example.test/movie.mp4', user_agent: 'Test media agent', resume: 43, lease_seconds: 120, allow_http_media: !!(mockPortals.find(p => p.active)?.allow_http_media) };
+      else if (path === 'playback/7' && request.method === 'PUT' && localStorage.getItem('test-save-failure')) {
+        status = 503; data = { error: { code:'server_error' } };
+      }
       else if (path === 'playback/7') data = { updated: true, closed: true };
       else { status = 404; data = { error: { code: 'not_found' } }; }
       if (path === 'playback' && holdPlayback) heldPlayback = () => reply({ status, data });
@@ -775,7 +778,7 @@ test('all four Home media menus share the same layout and first action focus', a
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const cases=[
     ['Recently Opened Channels','Authorized test channel', /favorites/,1],
-    ['Continue Watching','Authorized test movie', /Mark as watched/,2],
+    ['Continue Watching','Authorized test movie', /Mark as watched/,3],
     ['Watch Next','Next test episode', /Mark latest as watched/,2],
     ['Watch Next','Test YouTube upload', /Mark latest watched/,2],
   ] as const;
@@ -2169,4 +2172,64 @@ test('TV update check requires explicit activation and sends no URL or server cr
   expect(await checks()).toEqual([]);
   await page.keyboard.press('Enter');
   await expect.poll(checks).toEqual([{ type: 'checkForUpdates' }]);
+});
+
+test('episode menu confirms start from here before changing watch state and playing', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  const episode = page.getByRole('button', { name: 'Real episode', exact: true });
+  await episode.click({ button: 'right' });
+  await page.getByRole('button', { name: 'Start watching from here' }).click();
+  await expect(page.getByRole('button', {name:'Cancel'})).toBeFocused();
+  await page.keyboard.press('Enter');
+  const actions = () => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) =>
+    (r.path === '/api/v1/watch' && r.method === 'PUT') || r.path === '/api/v1/playback').map((r:any)=>r.body));
+  expect(await actions()).toEqual([]);
+  await episode.focus();
+  await page.keyboard.down('Enter');
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.up('Enter');
+  await page.getByRole('button', { name: 'Start watching from here' }).click();
+  await page.getByRole('button', { name: 'Start watching', exact: true }).click();
+  const target = { id: 's1', season: 'season/1', episode: 'episode/1' };
+  await expect.poll(actions).toEqual([{ kind: 'startfrom', ...target }, { kind: 'series', ...target }]);
+});
+
+test('Continue Watching removal sends a dismissal instead of marking watched', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('region', {name:'Continue Watching'}).getByRole('button', {name:/Authorized test movie/}).click({button:'right'});
+  await page.getByRole('button', {name:'Remove from Continue Watching'}).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(expect.objectContaining({
+    path:'/api/v1/watch', method:'PUT', body:{kind:'dismiss',id:'m/1'}
+  }));
+});
+
+test('failed pause checkpoint survives closing and reload, then clears on acknowledgement', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('test-save-failure', '1'));
+  await page.getByRole('region', {name:'Continue Watching'}).getByRole('button', {name:/Authorized test movie/}).click();
+  await page.waitForFunction(() => (window as any).a3Test.commands.some((c:any) => c.type === 'load'));
+  await page.evaluate(() => {
+    const tv = (window as any).a3Test;
+    const id = tv.commands.find((c:any) => c.type === 'load').generation;
+    tv.emit(id, {});
+    const now = performance.now();
+    Object.defineProperty(performance, 'now', { configurable:true, value: () => now + 2200 });
+    tv.emit(id, {status:'paused', positionMs:49000});
+    delete (performance as any).now;
+  });
+  const pending = () => page.evaluate(() => Object.keys(localStorage)
+    .filter(k => k.startsWith('media-hub-progress:')).map(k => JSON.parse(localStorage.getItem(k)!)));
+  await expect.poll(pending).toHaveLength(1);
+  await page.getByRole('button', {name:'Back',exact:true}).click();
+  await page.waitForFunction(() => (window as any).a3Test.requests.some((r:any) => r.method === 'DELETE'));
+  const [entry] = await pending();
+  expect(entry).toEqual({ id:7, key:expect.any(String), progress:{position:49,duration:100,played:2,finished:false} });
+  await page.evaluate(() => localStorage.removeItem('test-save-failure'));
+  await page.reload();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(expect.objectContaining({
+    method:'PUT', path:'/api/v1/playback/7', idempotencyKey:entry.key, body:entry.progress,
+  }));
+  await expect.poll(pending).toEqual([]);
 });

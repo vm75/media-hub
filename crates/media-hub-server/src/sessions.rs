@@ -173,6 +173,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let _trace=media_hub_core::diagnostics::Span::new("playback.start");
         media_hub_core::diagnostics::log(format_args!("playback selection kind={}",q.kind));
         let selection=q.clone();
+        let receipt=key.as_ref().map(|k|format!("{}:{k}",grant.client));
         let portal = app.portal(&grant);
         if q.kind == "saved" {
             let transfer_id = q.id.parse::<i64>().ok().filter(|id| *id > 0).ok_or_else(Error::invalid)?;
@@ -182,9 +183,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             let item = saved.entry.item;
             let profile = grant.profile;
             let (id,resume) = app.store.run(move |db| {
-                let resume = db.watch_state(profile,&item.kind,&item.id)?.map_or(0,|(p,_)|p);
-                let id = db.begin_session(profile,&item.kind,&item.id,&item.title)?;
-                Ok::<_,rusqlite::Error>((id,resume))
+                db.begin_playback(profile,&item.kind,&item.id,&item.title,receipt.as_deref())
             }).await.map_err(|_|Error::internal())?;
             let relay = Relay::new()?;
             let response = json!({"id":id,"url":relay.saved_path(&grant.client),"hls":false,
@@ -254,9 +253,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             else { return Err(Error::media_origin()); };
         let profile = grant.profile;
         let (id,resume) = app.store.run(move |db| {
-            let resume = db.watch_state(profile,&watch_kind,&watch_id)?.map_or(0, |(p,_)|p);
-            let id = db.begin_session(profile,&watch_kind,&watch_id,&title)?;
-            Ok::<_,rusqlite::Error>((id,resume))
+            db.begin_playback(profile,&watch_kind,&watch_id,&title,receipt.as_deref())
         }).await.map_err(|_|Error::internal())?;
         let url = relay.as_ref().map(|relay| relay.path(&grant.client)).unwrap_or_else(|| source.to_string());
         let response = if browser {
@@ -293,12 +290,17 @@ async fn persist(app:&App, active:&mut Active, end:bool) -> Result<()> {
     let p=active.progress;
     let grant=active.grant.clone();
     let events=app.events.clone();
+    let live = active.selection.kind == "live";
     let publish = checkpoint_watch_changed(active.selection.kind == "live", p, active.last_published, end);
     if publish {
         active.last_published = Some(p);
     }
     app.store.run(move |db| {
-        db.checkpoint_session(id,p.position,p.duration,p.played,p.finished,end)?;
+        if live {
+            db.checkpoint_session(id,p.position,p.duration,p.played,p.finished,end)?;
+        } else {
+            db.save_playback(id,grant.profile,None,(p.position,p.duration,p.played,p.finished),end)?;
+        }
         if publish {
             events.publish(grant.account,Some(grant.profile),"watch");
         }
@@ -320,8 +322,24 @@ pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path
     let grant=api::auth(&app,&headers).await?;
     if !p.valid(){return Err(Error::invalid());}
     let mut slot=app.sessions[&grant.client].active.lock().await;
+    if !slot.contains_key(&id) {
+        drop(slot);
+        let key=headers.get("idempotency-key").and_then(|v|v.to_str().ok()).filter(|k|api::identifier(k) && k.len()<=128).ok_or_else(Error::missing)?;
+        let receipt=format!("{}:{key}",grant.client);
+        let events=app.events.clone();
+        let updated=app.store.run(move |db| {
+            let updated=db.save_playback(id,grant.profile,Some(&receipt),(p.position,p.duration,p.played,p.finished),true)?;
+            if updated { events.publish(grant.account,Some(grant.profile),"watch"); }
+            Ok::<_,rusqlite::Error>(updated)
+        }).await.map_err(|_|Error::internal())?;
+        if !updated {return Err(Error::missing());}
+        return Ok(Json(json!({"updated":true})));
+    }
     let active=slot.get_mut(&id).filter(|a|a.grant.profile==grant.profile && a.grant.session_key==grant.session_key && a.grant.adult_session==grant.adult_session).ok_or_else(Error::missing)?;
     if !selection_allowed(&app,&active.grant,&active.selection).await { return Err(Error::missing()); }
+    if let Some(key)=headers.get("idempotency-key") {
+        if active.request_key.as_deref()!=key.to_str().ok() {return Err(Error::missing());}
+    }
     if p.played<active.progress.played{return Err(Error::invalid());}
     active.progress=p;
     active.last=Instant::now();

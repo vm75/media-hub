@@ -321,6 +321,13 @@ export class ServerApi {
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest' | 'add') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
+  startFrom(id: string, season: string, episode: string) {
+    return this.call('PUT', endpoint('watch'), { kind: 'startfrom', id, season, episode });
+  }
+  dismissResume(row: HistoryRow) {
+    const target = row.episode ? { id: row.catalog_id, season: row.episode[1], episode: row.episode[2] } : { id: row.item.id };
+    return this.call('PUT', endpoint('watch'), { kind: 'dismiss', ...target });
+  }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
   }
@@ -346,6 +353,6 @@ export class ServerApi {
   changeTransfer(id: number, action: 'stop' | 'retry') { return this.call<{updated: boolean}>('PUT', endpoint('transfers/' + id), { action }); }
   removeTransfer(id: number) { return this.call<{updated: boolean}>('DELETE', endpoint('transfers/' + id)); }
   start(selection: Selection, key: string, browser = false) { return this.call<Lease>('POST', endpoint(browser ? 'browser/playback' : 'playback'), selection, key); }
-  checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
+  checkpoint(id: number, progress: Checkpoint, key?: string) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress, key); }
   stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }
 }

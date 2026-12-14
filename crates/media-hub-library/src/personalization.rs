@@ -158,16 +158,78 @@ impl Library {
         self.db.execute("INSERT INTO watch_sessions(profile,kind,media_id,title) VALUES(?1,?2,?3,?4)",params![profile,kind,id,title])?;
         Ok(self.db.last_insert_rowid())
     }
+    pub fn begin_playback(&mut self, profile:i64, kind:&str, id:&str, title:&str, receipt:Option<&str>) -> Result<(i64,i64)> {
+        let resume=self.watch_state(profile,kind,id)?.filter(|(_,watched)| !watched).map_or(0,|(p,_)|p);
+        let tx=self.db.unchecked_transaction()?;
+        let session=self.begin_session(profile,kind,id,title)?;
+        if kind!="live" {
+            self.db.execute("INSERT INTO watch_delivery(profile,kind,id,session,receipt,eligible)
+                VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(profile,kind,id) DO UPDATE SET
+                session=excluded.session,receipt=excluded.receipt",params![profile,kind,id,session,receipt,resume>0])?;
+        }
+        tx.commit()?;
+        Ok((session,resume))
+    }
+
+    pub fn dismiss_resume(&self,profile:i64,kind:&str,id:&str)->Result<()> {
+        self.db.execute("INSERT INTO watch_delivery(profile,kind,id) VALUES(?1,?2,?3)
+            ON CONFLICT(profile,kind,id) DO UPDATE SET session=NULL,receipt=NULL,eligible=0",params![profile,kind,id])?;
+        Ok(())
+    }
+
+    pub fn start_from(&mut self, profile:i64, series:&str, season:&str, episode:&str)->Result<bool> {
+        let status=self.series_status(profile,series)?;
+        if !status.complete {return Ok(false);}
+        let Some(index)=status.episodes.iter().position(|e|e.episode.season==season && e.episode.id==episode) else{return Ok(false);};
+        let tx=self.db.transaction()?;
+        {
+            let mut clear=tx.prepare("DELETE FROM watch_delivery WHERE profile=?1 AND kind='episode' AND id=?2")?;
+            let mut mark=tx.prepare("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,'episode',?2,0,0,?3)
+                ON CONFLICT(profile,kind,id) DO UPDATE SET watched=excluded.watched,position=0")?;
+            for (i,row) in status.episodes.iter().enumerate() {
+                clear.execute(params![profile,row.episode.watch_id])?;
+                mark.execute(params![profile,row.episode.watch_id,i<index])?;
+            }
+        }
+        tx.execute("DELETE FROM profile_preferences WHERE profile=?1 AND key IN (?2,?3)",
+            params![profile,format!("watch_next_latest:{series}"),format!("watch_next_hidden:{series}")])?;
+        tx.execute("INSERT OR REPLACE INTO profile_preferences VALUES(?1,?2,'1')",params![profile,format!("watch_next_added:{series}")])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
+    // A receipt identifies only the latest session for this title and profile.
+    pub fn save_playback(&mut self,session:i64,profile:i64,receipt:Option<&str>,progress:(i64,i64,i64,bool),end:bool)->Result<bool>{
+        let (position,duration,played,finished)=progress;
+        let valid:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM watch_delivery d JOIN watch_sessions s ON s.id=d.session
+            WHERE d.profile=?1 AND d.session=?2 AND (?3 IS NULL OR d.receipt=?3) AND s.played<=?4 AND (s.finished=0 OR ?5))",
+            params![profile,session,receipt,played,finished],|r|r.get(0))?;
+        if !valid {
+            if end && receipt.is_none() {
+                self.db.execute("UPDATE watch_sessions SET ended=unixepoch() WHERE id=?1 AND profile=?2 AND ended IS NULL",params![session,profile])?;
+            }
+            return Ok(false);
+        }
+        self.write_checkpoint(session,position,duration,played,finished,end,true)?;
+        Ok(true)
+    }
+
     /// played is actual accumulated playing time, not the media seek position.
     pub fn checkpoint_session(&mut self,session:i64,position:i64,duration:i64,played:i64,finished:bool,end:bool)->Result<()> {
+        self.write_checkpoint(session,position,duration,played,finished,end,false)
+    }
+    fn write_checkpoint(&mut self,session:i64,position:i64,duration:i64,played:i64,finished:bool,end:bool,delivery:bool)->Result<()> {
         let tx=self.db.transaction()?;
-        let row:Option<(i64,String,String)>=tx.query_row("SELECT profile,kind,media_id FROM watch_sessions WHERE id=?1 AND ended IS NULL",[session],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let row:Option<(i64,String,String)>=tx.query_row("SELECT profile,kind,media_id FROM watch_sessions WHERE id=?1 AND (ended IS NULL OR ?2)",params![session,delivery],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let Some((profile,kind,id))=row else{return Ok(());};
         let (position,duration,played)=(position.max(0),duration.max(0),played.max(0));
         tx.execute("UPDATE watch_sessions SET position=?2,duration=?3,played=MAX(played,?4),finished=MAX(finished,?5),ended=CASE WHEN ?6 THEN unixepoch() ELSE NULL END WHERE id=?1",params![session,position,duration,played,finished,end])?;
         if kind!="live" && (played>0 || finished) {
-            let watched=finished || (duration>0 && position as f64/duration as f64>=0.9);
-            tx.execute("INSERT INTO watch VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7 THEN unixepoch() ELSE NULL END) ON CONFLICT(profile,kind,id) DO UPDATE SET position=excluded.position,duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE watch.duration END,watched=MAX(watch.watched,excluded.watched),last_played=COALESCE(excluded.last_played,watch.last_played)",params![profile,kind,id,position,duration,watched,played>=30||finished])?;
+            if delivery && (played>=30 || finished) {
+                tx.execute("UPDATE watch_delivery SET eligible=1 WHERE session=?1",[session])?;
+            }
+            let watched=finished || ((!delivery || played>=30) && duration>0 && position as f64/duration as f64>=0.9);
+            tx.execute("INSERT INTO watch VALUES(?1,?2,?3,?4,?5,?6,CASE WHEN ?7 THEN unixepoch() ELSE NULL END) ON CONFLICT(profile,kind,id) DO UPDATE SET position=excluded.position,duration=CASE WHEN excluded.duration>0 THEN excluded.duration ELSE watch.duration END,watched=CASE WHEN ?8 AND ?7 THEN excluded.watched ELSE MAX(watch.watched,excluded.watched) END,last_played=COALESCE(excluded.last_played,watch.last_played)",params![profile,kind,id,position,duration,watched,played>=30||finished,delivery])?;
         }
         tx.commit()
     }
@@ -436,7 +498,8 @@ impl Library {
         let candidates = match view {
             PersonalView::Recent => Some("SELECT kind,id FROM watch WHERE profile=?1 AND last_played IS NOT NULL
                 UNION SELECT kind,media_id FROM recent WHERE last IS NOT NULL"),
-            PersonalView::Resume => Some("SELECT kind,id FROM watch WHERE profile=?1 AND position>0 AND watched=0"),
+            PersonalView::Resume => Some("SELECT kind,id FROM watch WHERE profile=?1 AND position>0 AND watched=0 AND NOT EXISTS(
+                SELECT 1 FROM watch_delivery d WHERE d.profile=watch.profile AND d.kind=watch.kind AND d.id=watch.id AND d.eligible=0)"),
             PersonalView::LiveHistory => Some("SELECT kind,media_id AS id FROM recent WHERE kind='live' AND last IS NOT NULL"),
             _ => None,
         };
@@ -552,6 +615,7 @@ impl Library {
         if !status.complete {return Ok(false);}
         let Some(last)=status.episodes.last() else{return Ok(false);};
         let tx=self.db.transaction()?;
+        tx.execute("DELETE FROM watch_delivery WHERE profile=?1 AND kind='episode' AND id=?2",params![profile,last.episode.watch_id])?;
         tx.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,'episode',?2,0,0,1)
             ON CONFLICT(profile,kind,id) DO UPDATE SET watched=1",params![profile,last.episode.watch_id])?;
         tx.execute("INSERT INTO profile_preferences VALUES(?1,?2,?3) ON CONFLICT(profile,key) DO UPDATE SET value=excluded.value",
@@ -562,6 +626,11 @@ impl Library {
     pub fn watch_next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
         if self.watch_next_hidden(profile,series)? || !self.series_visible(profile,series)? {return Ok(None);}
         let status=self.series_status(profile,series)?;
+        if self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN episode_identity i ON i.account=p.account
+            JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
+            LEFT JOIN watch_delivery d ON d.profile=w.profile AND d.kind=w.kind AND d.id=w.id
+            WHERE p.id=?1 AND i.series=?2 AND w.watched=0 AND w.position>0 AND COALESCE(d.eligible,1)=1)",
+            params![profile,series], |r|r.get::<_,bool>(0))? {return Ok(None);}
         let marker=self.preference(profile,&format!("watch_next_latest:{series}"))?;
         let start=marker.as_ref().and_then(|id|status.episodes.iter().position(|e|&e.episode.watch_id==id && e.watched)).map_or(0,|i|i+1);
         let Some(e)=status.episodes.iter().skip(start).find(|e|!e.watched) else{return Ok(None);};
@@ -633,6 +702,53 @@ mod tests {
         (db,a,b)
     }
     fn node(id:&str,title:&str)->SeriesNode {SeriesNode{id:id.into(),title:title.into(),number:Some(id.into())}}
+    #[test]
+    fn replay_recovery_and_dismissal_are_scoped_to_the_latest_session() {
+        let (mut db,a,b)=fixture();
+        db.mark(a,"movie","m",true).unwrap();
+        let (id,resume)=db.begin_playback(a,"movie","m","Movie",Some("first")).unwrap();
+        assert_eq!(resume,0);
+        db.save_playback(id,a,None,(12,200,12,false),true).unwrap();
+        assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
+        assert!(!db.save_playback(id,b,Some("first"),(30,200,30,false),true).unwrap());
+        assert!(!db.save_playback(id,a,Some("bad"),(30,200,30,false),true).unwrap());
+        assert!(db.save_playback(id,a,Some("first"),(30,200,30,false),true).unwrap());
+        assert_eq!(db.personal_items(a,PersonalView::Resume,20).unwrap()[0].entry.position,30);
+        let (next,resume)=db.begin_playback(a,"movie","m","Movie",Some("second")).unwrap();
+        assert_eq!(resume,30);
+        assert!(!db.save_playback(id,a,Some("first"),(100,200,100,false),true).unwrap());
+        db.dismiss_resume(a,"movie","m").unwrap();
+        assert!(!db.save_playback(next,a,None,(55,200,35,false),true).unwrap());
+        assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
+        assert_eq!(db.watch_state(a,"movie","m").unwrap(),Some((30,false)));
+        assert_eq!(db.personal_items(a,PersonalView::Recent,20).unwrap().len(),1);
+    }
+
+    #[test]
+    fn start_from_resets_later_seasons_and_moves_between_shelves() {
+        let (mut db,a,b)=fixture();
+        db.cache_series_nodes("portal","s",None,&[node("1","Season 1"),node("2","Season 2")]).unwrap();
+        for season in ["1","2"] {
+            db.cache_series_nodes("portal","s",Some(season),&[node("1","One"),node("2","Two")]).unwrap();
+        }
+        let known:Vec<_>=db.series_status(a,"s").unwrap().episodes.into_iter().map(|e|e.episode).collect();
+        db.merge_series("portal","s",&known,true).unwrap();
+        db.catch_up_watch_next(a,"s").unwrap();
+        db.set_watch_next_hidden(a,"s",true).unwrap();
+        assert!(!db.start_from(a,"s","1","missing").unwrap());
+        assert!(db.start_from(a,"s","1","2").unwrap());
+        let status=db.series_status(a,"s").unwrap();
+        assert_eq!(status.episodes.iter().map(|e|e.watched).collect::<Vec<_>>(),[true,false,false,false]);
+        assert!(db.series_status(b,"s").unwrap().episodes.iter().all(|e| !e.watched));
+        let selected=&known[1].watch_id;
+        assert_eq!(&db.watch_next_episode(a,"s").unwrap().unwrap().entry.item.id,selected);
+        let (id,_)=db.begin_playback(a,"episode",selected,"Two",None).unwrap();
+        db.save_playback(id,a,None,(30,100,30,false),false).unwrap();
+        assert!(db.watch_next_episode(a,"s").unwrap().is_none());
+        db.save_playback(id,a,None,(100,100,100,true),true).unwrap();
+        assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().entry.item.id,known[2].watch_id);
+    }
+
     #[test]
     fn history_resume_and_live_are_separate_and_scoped(){
         let (mut db,a,b)=fixture();

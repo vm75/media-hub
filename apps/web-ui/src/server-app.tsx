@@ -8,7 +8,7 @@ import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
+import { useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -322,7 +322,6 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   const api = useMemo(() => new ServerApi(bridge.transport(grant.id, profileId)), [bridge, grant.id, profileId]);
   const browserPlayback = bridge.platform === 'browser';
   const [allowHttpMedia, setAllowHttpMedia] = useState(false);
-  const playback = useMemo(() => new ServerPlayback(api, allowHttpMedia, browserPlayback), [api, allowHttpMedia, browserPlayback]);
   const [route, setRoute] = useState<Route>(() => unlockOnEntry ? {page:'Settings',settingsTab:'Profile Management'} : {page:'Home'});
   const [unlockRequested, setUnlockRequested] = useState(unlockOnEntry);
   const consumeUnlock = useCallback(() => setUnlockRequested(false), []);
@@ -336,6 +335,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     api.invalidate(topic, item);
     setRevisions(current => applyEventTopics(current, new Set([topic])));
   }, [api]);
+  const playback = useMemo(() => new ServerPlayback(api, allowHttpMedia, browserPlayback,
+    JSON.stringify([grant.id, profileId]), () => refreshTopic('watch')),
+    [api, allowHttpMedia, browserPlayback, grant.id, profileId, refreshTopic]);
+  useEffect(() => playback.recover(), [playback]);
   const stack = useRef<NavigationEntry[]>([]);
   const browserTrail = useRef<BrowserTrail | null>(null);
   const resetBrowserHistory = useCallback((next: Route, id: number) => {
@@ -880,6 +883,15 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
       setSaving(false);
     }
   }
+  async function dismiss(row: HistoryRow) {
+    setSaving(true);
+    try {
+      await api.dismissResume(row);
+      close();
+      refreshTopic('watch');
+    } catch (e) { setError(errorText(e)); }
+    finally { setSaving(false); }
+  }
   async function changeNext(row: HistoryRow, action: 'hide' | 'latest') {
     if (!row.catalog_id) return;
     setSaving(true); setError('');
@@ -910,6 +922,7 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
         ...((menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) ? [{
           label: view === 'next' ? 'Mark latest as watched' : 'Mark as watched', primary: true, run: () => void markWatched(menu),
         }] : []),
+        ...(view === 'resume' ? [{ label: 'Remove from Continue Watching', run: () => void dismiss(menu) }] : []),
         ...(view === 'next' && menu.catalog_id ? [{
           label: 'Remove from Watch Next', run: () => void changeNext(menu,'hide'),
         }] : []),
@@ -1541,6 +1554,15 @@ function formatEpisodeLabel(seasons: Map<string, Series['episodes']>, episode: {
   return `S${seasonIndex} E${episodeIndex} · ${episode.title}`;
 }
 
+type Episode = Series['episodes'][number];
+
+function EpisodePlay({ episode, open, menu }: { episode: Episode; open: () => void; menu: () => void }) {
+  const handlers = useHoldAction(open, menu);
+  return <button data-focus-id={'episode-play:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} {...handlers}>
+    {episode.title}{episode.position > 0 && !episode.watched && <span className="episode-progress" title={`Partially watched · Resume at ${clock(episode.position)}`}><Clock size={16} aria-label="Partially watched" role="img" /> <small>Resume at {clock(episode.position)}</small></span>}
+  </button>;
+}
+
 function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, favorite, back, item, notice, openDownloads, episodeOrderKey }: Actions & { item: ServerItem; episodeOrderKey: string }) {
   const isFavorite = useFavoriteState();
   const kind = item.kind === 'movie' ? 'movie' : 'series';
@@ -1608,6 +1630,26 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const incomplete = series.value?.episodes.filter(episode => !episode.watched && episode.position > 0) ?? [];
   const resumeEpisode = incomplete[incomplete.length - 1] ?? series.value?.episodes.find(episode => !episode.watched) ?? series.value?.episodes[0];
   const playerEpisodeLabel = (episode: { season: string; id: string; title: string }) => formatEpisodeLabel(seasons, episode);
+  const [target, setTarget] = useState<Episode>();
+  const [confirmStart, setConfirmStart] = useState(false);
+  const [episodeError, setEpisodeError] = useState('');
+  const closeEpisode = () => { setTarget(undefined); setConfirmStart(false); setEpisodeError(''); };
+  function playEpisode(row: Episode) {
+    play(item, { kind: 'series', id: item.id, season: row.season, episode: row.id }, playerEpisodeLabel(row));
+  }
+  async function episodeAction(row: Episode, action: 'restart' | 'mark' | 'start') {
+    if (busyRef.current) return;
+    busyRef.current = true;
+    setBusy(true);
+    try {
+      if (action === 'start') await api.startFrom(item.id, row.season, row.id);
+      else await api.markEpisode(item.id, row.season, row.id, action === 'mark' && !row.watched);
+      refreshTopic('watch', item);
+      closeEpisode();
+      if (action !== 'mark') playEpisode(row);
+    } catch (e) { setEpisodeError(errorText(e)); }
+    finally { busyRef.current = false; setBusy(false); }
+  }
   const allWatched = !!displayedEpisodes.length && displayedEpisodes.every(episode => episode.watched);
   const seasonWatched = episodes.length > 0 && episodes.every(episode => episode.watched);
   async function mark(patch: NonNullable<typeof pendingMark>, change: () => Promise<unknown>) {
@@ -1700,9 +1742,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
           }}>
         {virtual && <div aria-hidden="true" style={{height:first * rowHeight}} />}
         {orderedEpisodes.slice(first, end).map((episode, offset) => <div className="episode" key={episode.watch_id ?? JSON.stringify([episode.season, episode.id])} data-episode-index={first + offset}>
-          <button data-focus-id={'episode-play:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} onClick={() => play(item, { kind: 'series', id: item.id, season: episode.season, episode: episode.id }, playerEpisodeLabel(episode))}>
-            {episode.title}{episode.position > 0 && !episode.watched && <span className="episode-progress" title={`Partially watched · Resume at ${clock(episode.position)}`}><Clock size={16} aria-label="Partially watched" role="img" /> <small>Resume at {clock(episode.position)}</small></span>}
-          </button>
+          <EpisodePlay episode={episode} open={() => playEpisode(episode)} menu={() => setTarget(episode)} />
           <IconButton data-focus-id={'episode-watched:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} aria-disabled={busy} aria-busy={busy}
             onClick={() => void mark({ watched: !episode.watched, season: episode.season, episode: episode.id }, () => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? <Eye /> : <EyeOff />}</IconButton>
           {transfersEnabled && <TransferButton api={api} selection={{kind:'series',id:item.id,season:episode.season,episode:episode.id}}
@@ -1711,6 +1751,18 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
         {virtual && <div aria-hidden="true" style={{height:(orderedEpisodes.length - end) * rowHeight}} />}
         </div>{!episodes.length && !series.loading && !series.error && <Empty>No episodes returned by the portal.</Empty>}</div>
     </div></>}
+    {target && <ActionDialog key={String(confirmStart)} title={confirmStart ? 'Start watching from here?' : target.title}
+      subtitle={playerEpisodeLabel(target)} busy={busy} error={episodeError} close={closeEpisode}
+      note={confirmStart ? 'All earlier episodes will be marked watched. This episode and every later episode will be marked unwatched and their progress cleared. The show will be added to Watch Next.' : undefined}
+      actions={confirmStart ? [
+        { label: 'Cancel', run: closeEpisode },
+        { label: 'Start watching', run: () => void episodeAction(target, 'start') },
+      ] : [
+        { label: 'Play', run: () => { closeEpisode(); playEpisode(target); } },
+        { label: 'Play from beginning', run: () => void episodeAction(target, 'restart') },
+        { label: target.watched ? 'Mark unwatched' : 'Mark watched', run: () => void episodeAction(target, 'mark') },
+        ...(series.value?.complete ? [{ label: 'Start watching from here', run: () => setConfirmStart(true) }] : []),
+      ]} />}
     {downloadSelection && <Dialog title={downloadSelection.season ? 'Download season?' : 'Download series?'} close={() => setDownloadSelection(null)}>
       <p>{item.title}{downloadSelection.season ? ` · Season ${seasonNumber}` : ''}. This will queue the {downloadSelection.season ? 'selected season' : 'series'} for download.</p>
       <footer><Button onClick={() => setDownloadSelection(null)}>Cancel</Button><Button primary onClick={() => {

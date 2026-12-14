@@ -12,6 +12,12 @@ On a test TV with a release-signed build that includes the [updater](ANDROID-TV.
 - Confirm the current version reports up to date. With a newer stable release, deny installation permission, retry, grant permission and cancel in the installer. Confirm the old build still opens.
 - Confirm installation, reopen the app, check the new version and verify saved connections and profile preferences. Confirm another check offers no downgrade.
 
+## Watch-state checks for future releases
+
+- Play a movie and an episode for at least 30 seconds each. Pause, background the app and return Home. Compare positions with a browser on the same profile. Repeat during a network interruption and verify recovery on reconnect.
+- Replay a previously completed movie. Remove it from Continue Watching and verify its history and position remain available.
+- With newest first selected, long-press an episode in a later season. Cancel the reset first, then confirm. Check watched flags across seasons, playback from zero and [shelf transitions](ANDROID-TV.md#continue-watching-and-watch-next). Verify another profile is unchanged.
+
 ## Build and setup
 
 Use the prerequisites and ADB instructions in [Android TV](ANDROID-TV.md).
