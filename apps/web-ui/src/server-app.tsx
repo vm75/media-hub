@@ -2439,7 +2439,9 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
 
   const retryButton = <Button onClick={() => send?.({ type: 'retry' })}>Retry</Button>;
   const status = failed ? <div className="tv-status" role="alert">{state?.error ?? 'Playback unavailable'} {(!live || full) && retryButton}</div>
-    : busyStatus ? <div className="tv-status" role="status">{slowPlayback ? (state.status === 'loading' ? 'Still waiting to open the stream. You can go back or change channels.' : 'The stream is taking longer than usual to buffer. You can go back or change channels.') : state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div> : null;
+    : busyStatus ? <div className="tv-status" role="status">{state.localConversion
+      ? (slowPlayback ? 'Converting on this device is taking longer than usual. You can change channels.' : 'Converting on this device…')
+      : slowPlayback ? (state.status === 'loading' ? 'Still waiting to open the stream. You can go back or change channels.' : 'The stream is taking longer than usual to buffer. You can go back or change channels.') : state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div> : null;
 
   const positionMs = state?.positionMs ?? 0;
   const durationMs = state?.durationMs ?? 0;

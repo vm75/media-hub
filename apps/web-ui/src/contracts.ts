@@ -58,6 +58,7 @@ export interface Track {
 }
 
 export interface PlayerState {
+  localConversion?: boolean;
   status: 'loading' | 'ready' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error' | 'released';
   positionMs: number;
   durationMs: number;
