@@ -78,3 +78,18 @@ AMC HD advanced in Chromium against the configured portal. On the Chromecast the
 - [ ] Verify representative live, movie and episode streams on the supported browsers against an authorized portal. Confirm artwork, seek, tracks where available, resume, and lease cleanup. Record specific incompatible sources and browsers.
 - [ ] Compare browser and Android TV screens with the mockup at the intended widths. Check mouse, keyboard, narrow navigation and the physical remote.
 - [ ] Confirm A3 release checks carried forward in the [A3 record](A3-VERIFICATION.md) for Android TV.
+
+## Live channel compatibility investigation, December 14, 2026
+
+The owner reported a manifest codec error in Chrome and Firefox for channel 198, plus a stall on Chromecast. Channel 265 failed to decode in Chrome and played in Firefox. Sequential probes used one authorized playback lease at a time. Playlists and segments for both channels returned HTTP 200.
+
+| Channel | Advertised and observed format | Local Chromium sample |
+| --- | --- | --- |
+| 198 | The only variant advertised `avc1.640028,ac-3`. Segments contained interlaced H.264 High at 1920×1080 and six-channel AC-3. The playlist included discontinuities. | hls.js rejected the manifest. Converting only audio to AAC exposed a video decode failure. |
+| 265 | Interlaced H.264 High at 720×576 with MP2 audio. The master advertised 1024×576 and only `avc1.64001e`. | The video decoder failed with both original and AAC audio. |
+
+The local test replayed three in-memory segments per channel through hls.js in Chromium. Both samples advanced past two seconds with decoded audio after deinterlacing and encoding to progressive H.264 with stereo AAC. Both failed on video packets when the original video was retained. The test used finite playlists and did not isolate which video bitstream feature caused the failures.
+
+Media Hub keeps direct playback with the existing browser relay. The conversion was diagnostic only. For channel 265, Firefox is the confirmed workaround on the reported setup. For channel 198, try another provider variant with progressive H.264 and AAC if available.
+
+Channel 198 also returned an unchanged four-segment playlist across three reads spanning 14 seconds, with a program timestamp several minutes behind. A stalled source can exhaust the player buffer. Confirm sustained playlist advancement and inspect device playback logs before attributing the Chromecast failure to a specific decoder.
