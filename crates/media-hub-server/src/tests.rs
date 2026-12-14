@@ -265,7 +265,13 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                         if seen.lock().unwrap().iter().filter(|s| *s == "get_short_epg").count() == 3 {
                             json!([{"name":"private invalid response"}])
                         } else {
-                            json!([{"start_timestamp":1700000000,"stop_timestamp":1700001800,"name":"Updated guide"}])
+                            // One invalid slot must not discard the other nine, even on forced refresh.
+                            Value::Array((0..10).map(|index| {
+                                let start = 1_700_000_000 + index * 1800;
+                                let end = if index == 4 { start } else { start + 1800 };
+                                json!({"start_timestamp":start.to_string(),"stop_timestamp":end.to_string(),
+                                    "name":"Updated guide","duration":"1800"})
+                            }).collect())
                         }
                     }
                     "get_simple_data_table" => {
@@ -449,6 +455,8 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         assert_eq!(status,StatusCode::OK);
         assert_eq!(guide["refresh_failed"],false);
         assert_eq!(guide["programs"][0]["title"],"Updated guide");
+        assert_eq!(guide["programs"].as_array().unwrap().len(),9);
+        assert_eq!(guide["programs"][4]["start"],1_700_009_000);
     }
     assert_eq!(request(&router,"GET","/api/v1/epg?id=10",Some(A),None).await.1["refresh_failed"],false);
     assert_eq!(trace.lock().unwrap().iter().filter(|s| *s == "get_short_epg").count(),2);
@@ -457,6 +465,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(failed["refresh_failed"],true);
     assert_eq!(failed["refresh_message"],"The IPTV portal returned an invalid response.");
     assert_eq!(failed["programs"][0]["title"],"Updated guide");
+    assert_eq!(failed["programs"].as_array().unwrap().len(),9);
     assert_eq!(request(&router,"GET",retry,Some(A),None).await.1["refresh_failed"],false);
     let archive = "/api/v1/catchup?id=10&date=2023-11-14";
     assert_eq!(request(&router,"GET",archive,Some(C),None).await.0,StatusCode::NOT_FOUND);
