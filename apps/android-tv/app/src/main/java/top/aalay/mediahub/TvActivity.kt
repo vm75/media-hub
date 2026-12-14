@@ -80,7 +80,7 @@ class TvActivity : ComponentActivity() {
             })
             .build()
 
-        val view = RemoteWebView(this).apply {
+        val view = RemoteWebView(this, ::resetExitPrompt).apply {
             setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -217,11 +217,6 @@ class TvActivity : ComponentActivity() {
         exitToast = null
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) resetExitPrompt()
-        return super.dispatchKeyEvent(event)
-    }
-
     private fun goBack() {
         val view = web
         if (view == null) {
@@ -241,8 +236,7 @@ class TvActivity : ComponentActivity() {
                     handled != "false" || confirmed -> exitApp()
                     else -> {
                         exitDeadline = now + 2_000L
-                        exitToast = Toast.makeText(this, R.string.back_again_to_exit, Toast.LENGTH_SHORT)
-                        exitToast?.show()
+                        exitToast = Toast.makeText(this, R.string.back_again_to_exit, Toast.LENGTH_SHORT).also { it.show() }
                     }
                 }
             }
@@ -291,8 +285,9 @@ class TvActivity : ComponentActivity() {
     }
 }
 
-private class RemoteWebView(context: android.content.Context) : WebView(context) {
+private class RemoteWebView(context: android.content.Context, private val resetExitPrompt: () -> Unit) : WebView(context) {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) resetExitPrompt()
         // The focused WebView is the only owner of directional input and activation.
         val center = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
