@@ -5,6 +5,7 @@ pub(crate) mod operator;
 pub(crate) mod transport;
 pub(crate) mod lookup;
 pub(crate) mod authorization;
+pub(crate) mod mcp;
 use axum::{http::{header,HeaderMap,uri::Authority},routing::{get,post},Router};
 use crate::{api::Error,state::Shared};
 use std::sync::Mutex;
@@ -53,13 +54,14 @@ pub(crate) struct Runtime {
     pub admission:tokio::sync::Mutex<()>,
     pub requests:tokio::sync::Semaphore,
     pub selection_key:[u8;32],
+    pub rate:Mutex<std::collections::HashMap<String,(std::time::Instant,u32)>>,
 }
 impl Runtime {
     pub fn new(settings:Settings)->Result<Self,String>{
         let mut key=[0u8;32];
         if settings.enabled {getrandom::fill(&mut key).map_err(|_|"Cannot initialize remote selection key")?;}
         Ok(Self{settings,registry:Mutex::new(transport::Registry::default()),
-            admission:tokio::sync::Mutex::new(()),requests:tokio::sync::Semaphore::new(64),selection_key:key})
+            admission:tokio::sync::Mutex::new(()),requests:tokio::sync::Semaphore::new(64),selection_key:key,rate:Mutex::new(Default::default())})
     }
 }
 

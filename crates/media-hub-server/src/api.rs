@@ -67,6 +67,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/playback/{id}", get(crate::sessions::describe).put(crate::sessions::checkpoint).delete(crate::sessions::stop))
         ;
     let router=if app.remote.settings.enabled {router.merge(crate::remote::routes())} else {router};
+    let router=if app.remote.settings.mcp {router.merge(crate::remote::mcp::routes())} else {router};
     router.route_layer(middleware::from_fn(log_slow_request)).with_state(app)
 }
 

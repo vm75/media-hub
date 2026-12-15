@@ -66,6 +66,14 @@ impl Library {
             params![id,generation],|r|r.get(0))
     }
 
+    pub fn remote_agent_device_ids(&self,id:&str,generation:i64)->Result<Vec<String>> {
+        let mut stmt=self.db.prepare("SELECT DISTINCT g.device FROM remote_agent_grants g
+            JOIN remote_agents a ON a.id=g.agent JOIN remote_devices d ON d.id=g.device
+            WHERE g.agent=?1 AND a.generation=?2 AND a.revoked IS NULL AND d.revoked IS NULL LIMIT 128")?;
+        let rows=stmt.query_map(params![id,generation],|r|r.get(0))?;
+        rows.collect()
+    }
+
     pub fn remote_agent_labels(&self)->Result<Vec<(String,String)>> {
         let mut stmt=self.db.prepare("SELECT id,label FROM remote_agents WHERE revoked IS NULL ORDER BY id LIMIT 128")?;
         let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
