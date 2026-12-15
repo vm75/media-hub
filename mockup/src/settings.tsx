@@ -445,12 +445,13 @@ function RemoteControlPreview() {
   const [name, setName] = useState('Living Room');
   const [boot, setBoot] = useState(false);
   const [permission, setPermission] = useState(false);
-  return <div className="list-page"><ManagementHeading title="Remote control" subtitle="Allow authorized agents to play media on this TV. Disabled by default." />
-    <div className="panel portal"><div><h3>{enabled ? 'Enabled' : 'Disabled'}</h3><p className={enabled ? 'good' : 'muted'}>{enabled ? '● Connected' : 'Not connected'}</p><p className="muted">A foreground notification remains active while enabled.</p></div><Button primary={!enabled} disabled={!name.trim()} onClick={() => setEnabled(!enabled)}>{enabled ? 'Disable' : 'Enable remote control'}</Button></div>
-    <div className="panel portal"><label>TV name<input value={name} maxLength={128} onChange={e => setName(e.target.value)} /></label><Button disabled={!enabled || !name.trim()}>Save name</Button></div>
-    <div className="panel portal"><div><h3>Background launch</h3><p className="muted">{permission ? 'Permission available' : 'Permission required to launch from another app'}</p></div><Button onClick={() => setPermission(!permission)}>Open permission settings</Button></div>
-    <div className="panel portal"><div><h3>Start after reboot</h3><p className="muted">Optional; Android and TV firmware may restrict automatic startup.</p></div><Button aria-pressed={boot} onClick={() => setBoot(!boot)}>{boot ? 'On' : 'Off'}</Button></div>
-    {enabled && <div className="panel portal"><div><h3>Device credential</h3><p className="muted">Rotate this TV's private credential without displaying it.</p></div><Button>Rotate credential</Button></div>}
-    <p className="muted">An administrator must grant each agent access to this device and profile. Parental controls remain locked for remote requests.</p>
+  return <div className="list-page remote-settings"><ManagementHeading title="Remote control" subtitle="Allow authorized assistants to play media on this TV." />
+    <div className="account-box remote-summary"><div><h3>{enabled ? 'Remote control enabled' : 'Remote control disabled'}</h3><p className={enabled ? 'good' : 'muted'} role="status">{enabled ? '● Connected' : 'Not connected'}</p><small className="muted">A foreground notification remains active while enabled.</small></div>
+      <Button data-focus-id="remote-toggle" primary={!enabled} aria-disabled={!enabled && !name.trim()} onClick={() => setEnabled(!enabled)}>{enabled ? 'Disable' : 'Enable remote control'}</Button></div>
+    <div className="setting-row remote-setting-row"><label>TV name<input value={name} maxLength={128} onChange={e => setName(e.target.value)} /></label><Button data-focus-id="remote-name" aria-disabled={!enabled || !name.trim()}>Save name</Button></div>
+    <div className="setting-row remote-setting-row"><div><h3>Background launch</h3><p className="muted">{permission ? 'Permission available' : 'Permission required to launch from another app'}</p></div><Button data-focus-id="remote-permission" onClick={() => setPermission(!permission)}>Open permission settings</Button></div>
+    <div className="setting-row remote-setting-row"><div><h3>Start after reboot</h3><p className="muted">Optional; depends on Android and TV firmware.</p></div><Button data-focus-id="remote-boot" aria-pressed={boot} onClick={() => setBoot(!boot)}>{boot ? 'On' : 'Off'}</Button></div>
+    <div className="setting-row remote-setting-row"><div><h3>Device credential</h3><p className="muted">Rotate this TV's private credential without displaying it.</p></div><Button data-focus-id="remote-rotate" aria-disabled={!enabled}>Rotate credential</Button></div>
+    <p className="footnote">An administrator must grant each agent access to this device and profile. Parental controls remain locked for remote requests.</p>
   </div>;
 }
