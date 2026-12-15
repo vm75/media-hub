@@ -31,6 +31,7 @@ jobs:
         engine: [docker, podman]
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
       - name: Install rootless Podman Compose provider
         if: matrix.engine == 'podman'
         run: |
