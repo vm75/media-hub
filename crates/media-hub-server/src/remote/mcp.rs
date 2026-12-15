@@ -1,11 +1,11 @@
 //! Narrow Streamable HTTP MCP adapter. Stateless JSON responses, protocol
 //! 2025-11-25, operator-issued scoped bearer credentials (not OAuth).
 use axum::{body::to_bytes,extract::{Request,State},http::{header,HeaderMap,StatusCode},response::{IntoResponse,Response},routing::post,Json,Router};
-use crate::{api,state::Shared};
+use crate::state::Shared;
 use serde::Deserialize;
 use serde_json::{json,Value};
 use std::time::{Duration,Instant};
-use super::{authorization::{self,Agent,Result},broker::{Action,Phase,Receipt,Target},lookup,transport::{self,Live}};
+use super::{authorization::{self,Agent,Result},broker::{Action,Phase,Receipt},lookup,transport::{self,Live}};
 
 const VERSION:&str="2025-11-25";
 const BODY_LIMIT:usize=64*1024;
