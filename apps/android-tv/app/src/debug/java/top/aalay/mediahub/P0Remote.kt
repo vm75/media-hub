@@ -27,6 +27,7 @@ import android.util.Log
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
@@ -111,12 +112,12 @@ class P0RemoteSetup : Activity() {
             } catch (_: Exception) { status.text = "Foreground service could not start." }
         }
         button("Stop fixture listener") {
-            stopService(Intent(this, P0RemoteService::class.java))
+            startService(Intent(this, P0RemoteService::class.java).setAction("stop"))
             token.text.clear()
             status.text = "Listener stopped."
         }
         button("Exit setup (listener remains running)") { finish() }
-        setContentView(root)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 }
 
@@ -198,6 +199,8 @@ class P0RemoteService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "stop") {
+            reset()
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -208,7 +211,7 @@ class P0RemoteService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val manager = getSystemService(NotificationManager::class.java)
+        val manager = requireNotNull(getSystemService(NotificationManager::class.java))
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "P0 remote fixture", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 0, Intent(this, P0RemoteService::class.java).setAction("stop"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -227,8 +230,15 @@ class P0RemoteService : Service() {
             return START_NOT_STICKY
         }
         reset()
-        client = fixtureClient(pin)
-        request = Request.Builder().url(url).header("Authorization", "Bearer " + token).build()
+        try {
+            client = fixtureClient(pin)
+            request = Request.Builder().url(url).header("Authorization", "Bearer " + token).build()
+        } catch (_: Exception) {
+            Log.w(TAG, "Fixture TLS configuration rejected")
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         enabled = true
         reconnectSeconds = 1
         connect()
