@@ -286,7 +286,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "get_simple_data_table" => {
                         assert_eq!(query.get("type").map(String::as_str),Some("epg"));
                         assert_eq!(query.get("ch_id").map(String::as_str),Some("10"));
-                        assert_eq!(query["date"], "2023-11-14");
+                        assert!(matches!(query["date"].as_str(), "2023-11-14" | "2023-11-15"));
                         assert!(matches!(query["p"].as_str(), "1" | "2"));
                         json!({"total_items":6,"max_page_items":3,"data":[
                             {"id":"101","ch_id":"10","name":"Archived show","mark_archive":1,"start_timestamp":1700000000,"stop_timestamp":1700001800},
@@ -503,13 +503,15 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     let transfers = "/api/v1/transfers";
     assert_eq!(request(&router,"POST",transfers,Some(A),Some(invalid.clone())).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"POST",transfers,Some(C),Some(valid.clone())).await.0,StatusCode::NOT_FOUND);
-    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(invalid)).await.0,StatusCode::BAD_GATEWAY);
+    assert_eq!(request(&router,"POST","/api/v1/playback",Some(A),Some(invalid)).await.0,StatusCode::NOT_FOUND);
     let (status,lease) = request(&router,"POST","/api/v1/playback",Some(A),Some(valid.clone())).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(lease["url"],"https://media.invalid/archive?token=fixture");
     let (status, queued) = request(&router,"POST",transfers,Some(A),Some(valid.clone())).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(request(&router,"POST",transfers,Some(A),Some(valid)).await.1,queued);
+    assert_eq!(trace.lock().unwrap().iter().filter(|action| *action == "get_simple_data_table").count(), 2,
+        "playback and download selections must reuse the fresh guide");
     let (_,jobs) = request(&router,"GET",transfers,Some(A),None).await;
     assert_eq!(jobs["items"],json!([{
         "id":queued["id"],"title":"Archived show","kind":"catchup","state":"queued","bytes":0,"error":null,
@@ -520,6 +522,18 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::OK);
     let path = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
     assert_eq!(request(&router,"DELETE",&path,Some(A),None).await.0,StatusCode::OK);
+
+    let cold = json!({"kind":"catchup","id":"10","date":"2023-11-15","program":"101"});
+    let (status, lease) = request(&router, "POST", "/api/v1/playback", Some(A), Some(cold)).await;
+    assert_eq!(status, StatusCode::OK);
+    let path = format!("/api/v1/playback/{}", lease["id"].as_i64().unwrap());
+    assert_eq!(request(&router, "DELETE", &path, Some(A), None).await.0, StatusCode::OK);
+    assert_eq!(trace.lock().unwrap().iter().filter(|action| *action == "get_simple_data_table").count(), 4,
+        "cold playback populates one two-page guide");
+    let (_, guide) = request(&router, "GET", "/api/v1/catchup?id=10&date=2023-11-15", Some(A), None).await;
+    assert_eq!(guide["items"][0]["id"], "101");
+    assert_eq!(trace.lock().unwrap().iter().filter(|action| *action == "get_simple_data_table").count(), 4,
+        "the guide view reuses the snapshot populated by playback");
 
     // Exercise the same connection with single-stream restrictions still enabled.
     let portal = &app.portals["one"];

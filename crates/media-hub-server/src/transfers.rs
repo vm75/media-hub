@@ -98,17 +98,17 @@ pub async fn enqueue(State(app): State<Shared>, headers: HeaderMap, Json(q): Jso
         return enqueue_series(&app, grant, q, entry).await;
     }
     let portal = app.portal(&grant);
-    let mut connection = portal.lock().await?;
-    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-    worker.connected(portal.key.clone());
     if let (Some(date), Some(program)) = (q.date, q.program) {
-        let archive = media::archive_guide(&portal, grant.profile, q.id, date.clone()).await?;
-        let programme = archive.into_iter().find(|row| row.id == program).ok_or_else(Error::missing)?;
+        let scope = portal.archive_scope();
+        let programme = media::archive_program(&app, &grant, &scope, &q.id, &date, &program).await?;
         let id = worker.enqueue_catchup(portal.key.clone(), entry.item, date, programme)
-            .await.map_err(|_|Error::internal())?;
+            .await.map_err(|_| Error::internal())?;
         app.events.publish(grant.account, None, "transfers");
         return Ok(Json(json!({"id":id})));
     }
+    let mut connection = portal.lock().await?;
+    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
+    worker.connected(portal.key.clone());
     let id = worker.enqueue(portal.key.clone(), Selection { entry, episode: None }).await.map_err(|_| Error::conflict())?;
     app.events.publish(grant.account, None, "transfers");
     Ok(Json(json!({"id":id})))

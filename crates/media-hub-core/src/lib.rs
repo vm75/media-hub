@@ -12,7 +12,7 @@ pub use series::SeriesSync;
 pub mod transfers;
 use media_hub_library::{Entry, Item};
 use media_hub_providers::stalker::{
-    catalog_id, field, video_id, CatalogPages, Config, Kind, Playback, SeriesEntry, SeriesPages, Stalker,
+    catalog_id, field, video_id, ArchiveProgram, CatalogPages, Config, Kind, Playback, SeriesEntry, SeriesPages, Stalker,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -83,16 +83,13 @@ pub enum Command {
     Play(
         i64,
         Selection,
+        Option<ArchiveProgram>,
         Reply<(PlaybackSession, oneshot::Sender<()>)>,
     ),
     ArchivePage {
         profile: i64, channel: String, date: String,
         pages: media_hub_providers::stalker::ArchivePages,
         reply: Reply<media_hub_providers::stalker::ArchivePages>,
-    },
-    ArchiveGuide {
-        profile: i64, channel: String, date: String,
-        reply: Reply<Vec<media_hub_providers::stalker::ArchiveProgram>>,
     },
     ArchiveProbe {
         profile: i64, channel: String, date: String, page: usize,
@@ -205,7 +202,7 @@ pub fn worker_with_store(
                 Command::PortalFavorites { .. } => "worker.portal_favorites",
                 Command::Finish(..) => "worker.finish",
                 Command::Epg { .. } => "worker.epg",
-                Command::ArchivePage { .. } | Command::ArchiveGuide { .. } => "worker.archive_guide",
+                Command::ArchivePage { .. } => "worker.archive_guide",
                 Command::ArchiveProbe { .. } => "worker.archive_probe",
                 Command::Disconnect => "worker.disconnect",
                 Command::Shutdown(..) => "worker.shutdown",
@@ -546,7 +543,7 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
-                Command::Play(profile, selection, reply) => {
+                Command::Play(profile, selection, archive, reply) => {
                     if reply.is_closed() {
                         continue;
                     }
@@ -562,7 +559,7 @@ pub fn worker_with_store(
                         let _ = reply.send(Err("Connect to this title's portal first".into()));
                         continue;
                     };
-                    match resolve_playback(owner, &selection).await {
+                    match resolve_playback(owner, &selection, archive.as_ref()).await {
                         Ok(link) => {
                             // Keep cleanup with the resolving portal if the caller stops
                             // after receiving the reply but before taking ownership.
@@ -603,17 +600,6 @@ pub fn worker_with_store(
                     let result = match portal.as_mut().filter(|_| account.is_some() && account == active_account) {
                         Some(owner) => tokio::time::timeout(UNIT_TIMEOUT,owner.archive_page(&channel,&date,pages)).await
                             .unwrap_or(Err(media_hub_providers::stalker::Error::Timeout)).map_err(|e| e.to_string()),
-                        None => Err("Connect to this channel's portal first".into()),
-                    };
-                    let _ = reply.send(result);
-                    continue;
-                }
-                Command::ArchiveGuide { profile, channel, date, reply } => {
-                    let account = if let Some(store) = &store {
-                        store.run(move |db| db.profile_account(profile)).await.ok()
-                    } else { active_account.clone() };
-                    let result = match portal.as_mut().filter(|_| account.is_some() && account == active_account) {
-                        Some(owner) => owner.archive_programs(&channel,&date).await.map_err(|e| e.to_string()),
                         None => Err("Connect to this channel's portal first".into()),
                     };
                     let _ = reply.send(result);
@@ -743,6 +729,7 @@ fn catalog_item(row: Value, kind: Kind) -> Option<Item> {
 async fn resolve_playback(
     portal: &mut Stalker,
     selection: &Selection,
+    archive: Option<&ArchiveProgram>,
 ) -> Result<Playback, String> {
     if let Some(episode) = &selection.episode {
         return portal
@@ -763,7 +750,11 @@ async fn resolve_playback(
         "catchup" => {
             let date = raw["date"].as_str().ok_or("Missing archive date")?;
             let program = raw["program"].as_str().ok_or("Missing archive program")?;
-            portal.resolve_archive(&item.id,date,program).await
+            match archive {
+                Some(listed) if listed.id == program => portal.resolve_listed_archive(listed).await,
+                Some(_) => return Err("Archive programme does not match the selection".into()),
+                None => portal.resolve_archive(&item.id,date,program).await,
+            }
         }
         "live" => {
             portal

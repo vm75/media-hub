@@ -223,7 +223,7 @@ impl Player {
                     .map_err(|_| "Could not open the saved media file.")
             } else {
                 let (reply, response) = oneshot::channel();
-                if portal.send(Command::Play(profile, selection.clone(), reply)).is_ok() {
+                if portal.send(Command::Play(profile, selection.clone(), None, reply)).is_ok() {
                     match response.await {
                         Ok(Ok((link, accept))) => accept
                             .send(())

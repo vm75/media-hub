@@ -220,12 +220,32 @@ pub(crate) async fn archive_channel(app: &Shared, grant: &Grant, id: &str) -> Re
     Ok(row)
 }
 
-pub(crate) async fn archive_guide(
-    portal: &crate::portals::Portal, profile: i64, channel: String, date: String,
-) -> Result<Vec<media_hub_providers::stalker::ArchiveProgram>> {
-    let (reply, done) = oneshot::channel();
-    portal.commands.send(Command::ArchiveGuide { profile, channel, date, reply }).map_err(|_|Error::portal())?;
-    done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)
+/// Look up an action target in a fresh snapshot for the selected channel
+/// and date. Playback and download never accept a provider command from a client.
+pub(crate) async fn archive_program(
+    app: &Shared, grant: &Grant, scope: &str, channel: &str, date: &str, program: &str,
+) -> Result<media_hub_providers::stalker::ArchiveProgram> {
+    let portal = app.portal(grant);
+    let query = ArchiveQuery { id: channel.to_owned(), date: date.to_owned(), force: false };
+    let value = match cached_archive(app, scope, &query).await? {
+        Some((value, true)) => value,
+        _ => {
+            let key = (scope.to_owned(), query.id.clone(), query.date.clone());
+            portal.guides.run(key, async {
+                let connection = portal.lock().await?;
+                refresh_archive(app, grant, scope, query, false, connection).await
+            }).await?
+        }
+    };
+    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    let item = value["items"].as_array().and_then(|items| items.iter().find(|item| item["id"] == program))
+        .ok_or_else(Error::missing)?;
+    Ok(media_hub_providers::stalker::ArchiveProgram {
+        id: program.to_owned(),
+        title: item["title"].as_str().ok_or_else(Error::internal)?.to_owned(),
+        start: item["start"].as_i64().ok_or_else(Error::internal)?,
+        end: item["end"].as_i64().ok_or_else(Error::internal)?,
+    })
 }
 
 #[derive(Deserialize)]

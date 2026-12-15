@@ -899,8 +899,16 @@ impl Stalker {
 
     pub async fn resolve_archive(&mut self, channel: &str, date: &str, program: &str) -> Result<Playback> {
         // Revalidate the provider's archive flag and channel membership; never accept a client URL.
-        if !self.archive_programs(channel,date).await?.iter().any(|row| row.id == program) {
-            return Err(Error::Response("archive program unavailable"));
+        let program = self.archive_programs(channel,date).await?.into_iter()
+            .find(|row| row.id == program).ok_or(Error::Response("archive program unavailable"))?;
+        self.resolve_listed_archive(&program).await
+    }
+
+    /// Resolve a programme selected from a provider-validated archive guide.
+    pub async fn resolve_listed_archive(&mut self, program: &ArchiveProgram) -> Result<Playback> {
+        let program = &program.id;
+        if !numeric_id(program) || program.len() > 32 {
+            return Err(Error::Response("archive selection"));
         }
         let mut link = playback(self.request("tv_archive","create_link",vec![
             ("cmd",format!("auto /media/{program}.mpg")),("series",String::new()),

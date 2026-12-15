@@ -195,8 +195,19 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
                 request_key:key,selection,descriptor:response.clone(),browser,relay:Some(relay) });
             return Ok(response);
         }
-        let row = if q.kind == "catchup" {
+        let archive_scope = (q.kind == "catchup").then(|| portal.archive_scope());
+        let mut archive = None;
+        let row = if let Some(scope) = &archive_scope {
             let mut row = media::archive_channel(&app, &grant, &q.id).await?;
+            let date = q.date.as_deref().ok_or_else(Error::invalid)?;
+            let program = q.program.as_deref().ok_or_else(Error::invalid)?;
+            let listed = tokio::select! {
+                biased;
+                _ = &mut abandoned => return Err(Error::missing()),
+                result = media::archive_program(&app, &grant, scope, &q.id, date, program) => result?,
+            };
+            row.item.title = listed.title.clone();
+            archive = Some(listed);
             row.item.kind = "catchup".into();
             row.item.raw = json!({"date":q.date,"program":q.program}).to_string();
             row
@@ -224,11 +235,14 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         } else { None };
         // Metadata and guide requests can already be running when Play is pressed.
         let mut connection = portal.playback_lock().await?;
+        if archive_scope.is_some_and(|scope| portal.archive_scope() != scope) {
+            return Err(Error::missing());
+        }
         let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
         portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
         let resolving=media_hub_core::diagnostics::Span::new("playback.resolve_link");
         let (reply,done) = oneshot::channel();
-        portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},reply)).map_err(|_| Error::portal())?;
+        portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},archive,reply)).map_err(|_| Error::portal())?;
         let (link,accept) = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
         drop(resolving);
         drop(connection);
