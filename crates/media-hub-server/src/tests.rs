@@ -255,6 +255,15 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                         json!({"total_items":1,"max_page_items":1,"data":[{"id":"91","season_id":"91","name":"Season 1","is_season":true}]}),
                     "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "91") =>
                         json!({"total_items":1,"max_page_items":1,"data":[{"id":"92","episode_id":"92","name":"Episode 1","is_episode":true,"series_number":1}]}),
+                    "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "90") => {
+                        match (query["season_id"].as_str(), query["p"].as_str()) {
+                            ("0", "1") => json!({"total_items":2,"max_page_items":1,"data":[{"id":"901","season_id":"901","name":"Season one","is_season":true}]}),
+                            ("0", "2") => json!({"total_items":2,"max_page_items":1,"data":[{"id":"902","season_id":"902","name":"Season two","is_season":true}]}),
+                            ("902", "1") => json!({"total_items":2,"max_page_items":1,"data":[{"id":"921","episode_id":"921","name":"Episode one","is_episode":true,"series_number":1}]}),
+                            ("902", "2") => json!({"total_items":2,"max_page_items":1,"data":[{"id":"922","episode_id":"922","name":"Episode two","is_episode":true,"series_number":2}]}),
+                            _ => panic!("episode playback must not fetch unselected seasons"),
+                        }
+                    }
                     "get_ordered_list" if query.contains_key("movie_id") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"8","is_file":true,"cmd":"/media/file_8.mpg"}]}),
                     "get_ordered_list" if query.get("category").is_some_and(|id| id == "5") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"9","name":"Series","is_series":true}]}),
                     "get_ordered_list" if query.get("genre").is_some_and(|id| id == "6") => json!({"total_items":1,"max_page_items":1,"data":[{"id":"10","name":"Channel","archive":1}]}),
@@ -427,6 +436,18 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(trace.lock().unwrap().len(), count + 2, "cached series must not contact the provider");
     assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
     assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
+    let cold = trace.lock().unwrap().len();
+    let grant = app.authenticate(A).unwrap();
+    let resolve = || crate::media::playback_episode(&app, &grant, "90".into(), "902".into(), "922".into());
+    let (first, second) = tokio::join!(resolve(), resolve());
+    for result in [first, second] {
+        let (episode, title) = result.ok().expect("episode metadata must resolve");
+        assert_eq!(episode.number.as_deref(), Some("2"));
+        assert_eq!(title, "Episode two");
+    }
+    assert_eq!(trace.lock().unwrap().len(), cold + 4, "both starts share the four selected metadata pages");
+    assert!(resolve().await.is_ok());
+    assert_eq!(trace.lock().unwrap().len(), cold + 4, "warm playback metadata stays local");
     let before = trace.lock().unwrap().len();
     let (status, movies) = request(&router, "GET", "/api/v1/favorites?kind=movie&sort=name_desc", Some(A), None).await;
     assert_eq!(status, StatusCode::OK);

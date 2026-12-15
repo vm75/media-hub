@@ -231,6 +231,73 @@ pub(crate) async fn archive_guide(
 #[derive(Deserialize)]
 pub struct SeriesQuery { id: String }
 
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) enum SeriesRead {
+    Hierarchy,
+    Seasons,
+    Episodes(String),
+}
+
+async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Option<&str>) -> Result<Option<Vec<media_hub_library::SeriesNode>>> {
+    let (account, movie, season) = (account.to_owned(), movie.to_owned(), season.map(str::to_owned));
+    app.reads.run(move |db| db.cached_series_nodes(&account, &movie, season.as_deref()))
+        .await.map_err(|_| Error::internal())
+}
+
+async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>) -> Result<Vec<media_hub_library::SeriesNode>> {
+    let portal = app.portal(grant);
+    let scope = portal.archive_scope();
+    if let Some(list) = cached_series_list(app, &portal.key, movie, season).await? {
+        return Ok(list);
+    }
+    let read = season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned()));
+    portal.series.run((scope.clone(), movie.to_owned(), read), async {
+        let mut pages = Box::default();
+        loop {
+            let mut connection = portal.lock().await?;
+            if portal.archive_scope() != scope { return Err(Error::missing()); }
+            if let Some(list) = cached_series_list(app, &portal.key, movie, season).await? {
+                return Ok(list.len());
+            }
+            let worker = portal.clone();
+            let profile = grant.profile;
+            let movie = movie.to_owned();
+            let season = season.map(str::to_owned);
+            let step = crate::scheduler::run_page(async move {
+                worker.connect(&mut connection, profile).await.map_err(Error::provider_failure)?;
+                let (reply, done) = oneshot::channel();
+                worker.commands.send(Command::SeriesListPage { profile, movie, season, pages, reply })
+                    .map_err(|_| Error::portal())?;
+                done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)
+            }).await?;
+            match step {
+                Ok(count) => return Ok(count),
+                Err(next) => pages = next,
+            }
+        }
+    }).await?;
+    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    cached_series_list(app, &portal.key, movie, season).await?.ok_or_else(Error::missing)
+}
+
+pub(crate) async fn playback_episode(app: &Shared, grant: &Grant, movie: String, season: String, id: String) -> Result<(media_hub_core::Episode, String)> {
+    let portal = app.portal(grant);
+    let scope = portal.archive_scope();
+    let (account, m, s, e) = (portal.key.clone(), movie.clone(), season.clone(), id.clone());
+    let cached = app.reads.run(move |db| db.cached_series_episode(&account, &m, &s, &e))
+        .await.map_err(|_| Error::internal())?;
+    let node = if let Some(node) = cached {
+        node
+    } else {
+        let seasons = ensure_series_list(app, grant, &movie, None).await?;
+        if !seasons.iter().any(|entry| entry.id == season) { return Err(Error::missing()); }
+        ensure_series_list(app, grant, &movie, Some(&season)).await?
+            .into_iter().find(|entry| entry.id == id).ok_or_else(Error::missing)?
+    };
+    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    Ok((media_hub_core::Episode { movie, season, id, number: node.number }, node.title))
+}
+
 async fn series_status(app: &Shared, profile: i64, id: &str) -> Result<media_hub_library::SeriesStatus> {
     let id = id.to_owned();
     app.reads.run(move |db| db.series_status(profile, &id)).await.map_err(|_| Error::internal())
@@ -256,7 +323,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
 pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
     let portal = app.portal(&grant);
     let scope = portal.archive_scope();
-    portal.series.run((scope.clone(), id.clone()), async {
+    portal.series.run((scope.clone(), id.clone(), SeriesRead::Hierarchy), async {
         let connection = portal.lock().await?;
         if portal.archive_scope() != scope { return Err(Error::missing()); }
         sync_hierarchy(app, grant, id, only_if_empty, connection).await

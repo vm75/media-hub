@@ -1,7 +1,7 @@
 //! Client-owned playback leases; provider commands and watch persistence stay in shared core.
 use crate::{api::{self, Error, Result}, media, portals::Portal, state::{App, Grant, Shared}};
 use axum::{extract::{Path, State}, http::{HeaderMap, header}, response::IntoResponse, Json};
-use media_hub_core::{playback::StreamPermit, Command, Episode, PlaybackSession, Selection};
+use media_hub_core::{playback::StreamPermit, Command, PlaybackSession, Selection};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{collections::HashMap, sync::Arc, time::{Duration, Instant}};
@@ -153,7 +153,9 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         return Err(Error::invalid());
     }
     let key = headers.get("idempotency-key").map(|v| v.to_str().ok().filter(|v|api::identifier(v) && v.len()<=128).map(str::to_owned).ok_or_else(Error::invalid)).transpose()?;
-    // A task owns the lease even if the initiating HTTP client disconnects.
+    // Metadata may stop between pages when a client leaves. Once link
+    // resolution starts, the task still owns lease creation and cleanup.
+    let (caller, mut abandoned) = oneshot::channel::<()>();
     let result = tokio::spawn(async move {
         let saved_portal = app.portal(&grant);
         let _saved_guard = if q.kind == "saved" { Some(saved_portal.saved_media.lock().await) } else { None };
@@ -201,10 +203,6 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         } else {
             media::visible(&app, &grant, &q.kind, &q.id).await?
         };
-        // Metadata and guide requests can already be running when Play is pressed.
-        let mut connection = portal.playback_lock().await?;
-        let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
-        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
         let mut title = row.item.title.clone();
         let mut watch_id = row.item.id.clone();
         let mut watch_kind = q.kind.clone();
@@ -214,31 +212,20 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         }
         let episode = if let (Some(season),Some(id)) = (q.season,q.episode) {
             if !api::identifier(&season) || !api::identifier(&id) {return Err(Error::invalid());}
-            let movie = media::series_id(&row);
-            // A selected episode is usually already in the indexed hierarchy.
-            // Keep the provider lookup as a fallback for missing cached nodes.
-            let (account, cached_movie, cached_season, cached_id) =
-                (portal.key.clone(), movie.clone(), season.clone(), id.clone());
-            let cached = app.reads.run(move |db| db.cached_series_episode(&account, &cached_movie, &cached_season, &cached_id))
-                .await.map_err(|_| Error::internal())?;
-            let (episode_title, number) = if let Some(node) = cached {
-                (node.title, node.number)
-            } else {
-                let (reply,done) = oneshot::channel();
-                portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),None,reply)).map_err(|_|Error::portal())?;
-                let seasons = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
-                if !seasons.iter().any(|s|s.id==season) {return Err(Error::missing());}
-                let (reply,done) = oneshot::channel();
-                portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),Some(season.clone()),reply)).map_err(|_|Error::portal())?;
-                let entries = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
-                let e = entries.into_iter().find(|e|e.id==id).ok_or_else(Error::missing)?;
-                (e.title, e.number)
+            let (episode, episode_title) = tokio::select! {
+                biased;
+                _ = &mut abandoned => return Err(Error::missing()),
+                result = media::playback_episode(&app, &grant, media::series_id(&row), season, id) => result?,
             };
-            watch_id = json!([movie,season,id]).to_string();
+            watch_id = json!([episode.movie,episode.season,episode.id]).to_string();
             watch_kind = "episode".into();
             title = episode_title;
-            Some(Episode {movie,season,id,number})
-        } else {None};
+            Some(episode)
+        } else { None };
+        // Metadata and guide requests can already be running when Play is pressed.
+        let mut connection = portal.playback_lock().await?;
+        let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
+        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
         let resolving=media_hub_core::diagnostics::Span::new("playback.resolve_link");
         let (reply,done) = oneshot::channel();
         portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},reply)).map_err(|_| Error::portal())?;
@@ -267,6 +254,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         sessions.active.lock().await.insert(id, Active{id,portal,link:Some(link),saved:None,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },last_published:None,_account_slot:Some(account_slot),request_key:key,selection,descriptor:response.clone(),browser,relay});
         Ok::<_,Error>(response)
     }).await.map_err(|_|Error::internal())??;
+    drop(caller);
     Ok(([(header::CACHE_CONTROL,"no-store")],Json(result)))
 }
 

@@ -12,7 +12,7 @@ pub use series::SeriesSync;
 pub mod transfers;
 use media_hub_library::{Entry, Item};
 use media_hub_providers::stalker::{
-    catalog_id, field, video_id, CatalogPages, Config, Kind, Playback, SeriesEntry, Stalker,
+    catalog_id, field, video_id, CatalogPages, Config, Kind, Playback, SeriesEntry, SeriesPages, Stalker,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -73,6 +73,13 @@ pub enum Command {
         reply: Reply<Vec<Item>>,
     },
     SeriesEntries(i64, String, Option<String>, Reply<Vec<SeriesEntry>>),
+    SeriesListPage {
+        profile: i64,
+        movie: String,
+        season: Option<String>,
+        pages: Box<SeriesPages>,
+        reply: Reply<Result<usize, Box<SeriesPages>>>,
+    },
     Play(
         i64,
         Selection,
@@ -188,7 +195,7 @@ pub fn worker_with_store(
                 Command::Connect { .. } => "worker.connect",
                 Command::Categories(..) => "worker.categories",
                 Command::CategoryStep { .. } | Command::CategoryItems { .. } => "worker.catalog",
-                Command::SeriesEntries(..) => "worker.series_entries",
+                Command::SeriesEntries(..) | Command::SeriesListPage { .. } => "worker.series_entries",
                 Command::Play(..) => "worker.play",
                 Command::Capture { .. } => "worker.capture",
                 Command::Details(..) | Command::DetailsReply(..) => "worker.details",
@@ -293,6 +300,20 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
+                Command::SeriesListPage { profile, movie, season, mut pages, reply } => {
+                    respond_unit(reply, async {
+                        let store = store.as_ref().ok_or("Library unavailable")?;
+                        let account = store.run(move |db| db.profile_account(profile)).await?;
+                        let portal = portal.as_mut().filter(|_| active_account.as_deref() == Some(&account))
+                            .ok_or("Connect to this series' portal first")?;
+                        let Some(entries) = pages.advance(portal, &movie, season.as_deref()).await
+                            .map_err(|error| error.to_string())? else { return Ok(Err(pages)); };
+                        let count = entries.len();
+                        series::cache_list(store, account, movie, season, &entries).await?;
+                        Ok(Ok(count))
+                    }).await;
+                    continue;
+                }
                 Command::SeriesEntries(profile, movie, season, reply) => {
                     respond(reply, async {
                         let store = store.as_ref().ok_or("Library unavailable")?;
@@ -303,24 +324,7 @@ pub fn worker_with_store(
                         {
                             match portal.series_entries(&movie, season.as_deref()).await {
                                 Ok(entries) => {
-                                    let nodes: Vec<_> = entries
-                                        .iter()
-                                        .map(|e| media_hub_library::SeriesNode {
-                                            id: e.id.clone(),
-                                            title: e.title.clone(),
-                                            number: e.number.clone(),
-                                        })
-                                        .collect();
-                                    store
-                                        .run(move |db| {
-                                            db.cache_series_nodes(
-                                                &account,
-                                                &movie,
-                                                season.as_deref(),
-                                                &nodes,
-                                            )
-                                        })
-                                        .await?;
+                                    series::cache_list(store, account, movie, season, &entries).await?;
                                     return Ok(entries);
                                 }
                                 Err(error) => error.to_string(),

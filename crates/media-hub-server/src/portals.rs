@@ -106,7 +106,7 @@ pub struct Portal {
     pub(crate) metadata: crate::scheduler::Flights<(String,String,String),axum::Json<Value>>,
     pub(crate) epg: crate::scheduler::Flights<(String,String,bool),axum::Json<Value>>,
     pub(crate) guides: crate::scheduler::Flights<(String,String,String),Value>,
-    pub(crate) series: crate::scheduler::Flights<(String,String),usize>,
+    pub(crate) series: crate::scheduler::Flights<(String,String,crate::media::SeriesRead),usize>,
     pub(crate) archive_sync: Arc<Semaphore>,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,

@@ -1,6 +1,6 @@
 use crate::{Stalker, Store};
 use media_hub_library::{EpisodeRecord, SeriesNode};
-use media_hub_providers::stalker::SeriesPages;
+use media_hub_providers::stalker::{SeriesEntry, SeriesPages};
 use std::collections::VecDeque;
 
 #[derive(Default)]
@@ -28,18 +28,7 @@ impl SeriesSync {
         else {
             return Ok(None);
         };
-        let nodes: Vec<_> = entries
-            .iter()
-            .map(|e| SeriesNode {
-                id: e.id.clone(),
-                title: e.title.clone(),
-                number: e.number.clone(),
-            })
-            .collect();
-        let (a, m) = (account.clone(), movie.clone());
-        store
-            .run(move |db| db.cache_series_nodes(&a, &m, season.as_deref(), &nodes))
-            .await?;
+        cache_list(store, account.clone(), movie.clone(), season, &entries).await?;
         if let Some((si, season)) = self.seasons.pop_front() {
             for (ei, e) in entries.into_iter().enumerate() {
                 self.records.push(EpisodeRecord {
@@ -64,4 +53,17 @@ impl SeriesSync {
             .await?;
         Ok(Some(count))
     }
+}
+
+pub(crate) async fn cache_list(
+    store: &Store,
+    account: String,
+    movie: String,
+    season: Option<String>,
+    entries: &[SeriesEntry],
+) -> Result<(), String> {
+    let nodes: Vec<_> = entries.iter().map(|entry| SeriesNode {
+        id: entry.id.clone(), title: entry.title.clone(), number: entry.number.clone(),
+    }).collect();
+    store.run(move |db| db.cache_series_nodes(&account, &movie, season.as_deref(), &nodes)).await
 }
