@@ -14,12 +14,12 @@ for (const [reference, section] of views) {
     await expect(page.getByRole('heading', { name: section || 'Settings', exact: true }).last()).toBeVisible();
     // The frozen references predate the version subtitle. Keep the original
     // brand layout for these comparisons. The TV and browser tests check the subtitle.
-    await expect(page).toHaveScreenshot(reference + '.png', {
-      maxDiffPixelRatio: .005,
-      style: `
+    await page.addStyleTag({
+      content: `
         .sidebar-brand .brand-title { display: contents; line-height: inherit; }
         .sidebar-brand .brand-version { display: none; }
       `,
     });
+    await expect(page).toHaveScreenshot(reference + '.png', { maxDiffPixelRatio: .005 });
   });
 }
