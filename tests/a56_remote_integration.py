@@ -86,6 +86,7 @@ class McpSdkClient:
             self.task.result(timeout=30)
         self.loop.call_soon_threadsafe(self.loop.stop)
         self.thread.join(timeout=5)
+        self.loop.close()
 
 
 class RemoteIntegration(unittest.TestCase):
@@ -167,6 +168,20 @@ class RemoteIntegration(unittest.TestCase):
                     endpoint = "http://" + listen + "/mcp"
                     sdk_clients = {agent["token"]: McpSdkClient(endpoint, agent["token"]),
                                    other["token"]: McpSdkClient(endpoint, other["token"])}
+                    self.assertEqual(sdk_clients[agent["token"]].protocol_version, "2025-11-25")
+                    old_agent_token = agent["token"]
+                    sdk_clients[old_agent_token].close()
+                    del sdk_clients[old_agent_token]
+                    rotated_agent = admin("rotate_agent", agent=agent["agent_id"])
+                    agent["token"] = rotated_agent["token"]
+                    self.assertNotEqual(agent["token"], old_agent_token)
+                    with self.assertRaises(HTTPError) as rejected:
+                        request("/mcp", {"jsonrpc":"2.0", "id":1, "method":"tools/list", "params":{}},
+                                token=old_agent_token,
+                                headers={"Accept":"application/json, text/event-stream",
+                                         "MCP-Protocol-Version":"2025-11-25"})
+                    self.assertEqual(rejected.exception.code, 401)
+                    sdk_clients[agent["token"]] = McpSdkClient(endpoint, agent["token"])
                     self.assertEqual(sdk_clients[agent["token"]].protocol_version, "2025-11-25")
                     def rpc(method, params=None, token=agent["token"], headers=None):
                         return request("/mcp", {"jsonrpc":"2.0", "id":1, "method":method, "params":params or {}},
