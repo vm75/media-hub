@@ -199,13 +199,15 @@ class RemoteIntegration(unittest.TestCase):
                                        additional_headers={"Authorization":"Bearer "+device["token"]}, open_timeout=5)
                     with self.assertRaises(Exception): ws({"token":agent["token"]}).close()
                     with ws(tv) as first, ws(second) as isolated:
-                        def register(connection, device):
+                        def register(connection, device, background_launch=True):
+                            capabilities = ["play","pause","resume","stop","mute","unmute","seek"]
+                            if background_launch: capabilities.append("background_launch")
                             connection.send(json.dumps({"v":1,"type":"register","profile_id":device["profile_id"],
-                                "app_version":"test","capabilities":["play","pause","resume","stop","mute","unmute","seek"]}))
+                                "app_version":"test","capabilities":capabilities}))
                             message = json.loads(connection.recv(timeout=5))
                             self.assertEqual(message["type"], "registered")
                             return message["scope_id"]
-                        scope = register(first, tv); second_scope = register(isolated, second)
+                        scope = register(first, tv); second_scope = register(isolated, second, background_launch=False)
                         target = {"client_id":tv["client_id"],"scope_id":scope}
                         wrong_scope = tool("search_media", {"client_id":tv["client_id"],"scope_id":"stale-scope","query":"Movie"}, error=True)
                         self.assertEqual(wrong_scope["error"],"profile_changed")
@@ -215,7 +217,33 @@ class RemoteIntegration(unittest.TestCase):
                         tool("search_media", {"client_id":second["client_id"],"scope_id":second_scope,"query":"Movie"},
                              token=other["token"], error=True)
                         admin("grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"], play=True, control=True)
-                        self.assertEqual([x["client_id"] for x in tool("list_clients", token=other["token"])["clients"]], [second["client_id"]])
+                        other_clients = tool("list_clients", token=other["token"])["clients"]
+                        self.assertEqual([x["client_id"] for x in other_clients], [second["client_id"]])
+                        self.assertNotIn("background_launch", other_clients[0]["capabilities"])
+                        second_target = {"client_id":second["client_id"],"scope_id":second_scope}
+                        isolated.send(json.dumps({"v":1,"type":"playback_state","scope_id":second_scope,"sequence":1,
+                            "playback_generation":0,"state":"idle","muted":False,"position_ms":0,
+                            "duration_ms":0,"media":None,"ready":True}))
+                        denied_movie = tool("search_media", dict(second_target,query="Movie"), token=other["token"])["items"][0]
+                        denied_receipt = tool("play_media", dict(second_target,media_id=denied_movie["media_id"],
+                            media_type="movie",idempotency_key="background-launch-denied"), token=other["token"])
+                        denied_command = json.loads(isolated.recv(timeout=5))
+                        self.assertEqual((denied_command["action"],denied_command["request_id"]),
+                            ("play",denied_receipt["request_id"]))
+                        isolated.send(json.dumps({"v":1,"type":"command_ack","request_id":denied_command["request_id"],"accepted":True}))
+                        self.assertEqual(json.loads(isolated.recv(timeout=5))["type"],"execute")
+                        isolated.send(json.dumps({"v":1,"type":"command_result","request_id":denied_command["request_id"],
+                            "status":"failed","playback_generation":None,"reason":"launch_blocked"}))
+                        deadline = time.monotonic()+5
+                        while True:
+                            denied_status = tool("get_command_status", {"request_id":denied_command["request_id"]},
+                                token=other["token"])
+                            if denied_status["state"]=="failed": break
+                            self.assertIn(denied_status["state"],["accepted","dispatched","executing"])
+                            self.assertLess(time.monotonic(),deadline); time.sleep(.1)
+                        self.assertEqual(denied_status["reason"],"launch_blocked")
+                        self.assertEqual(tool("get_playback_status", {"client_id":second["client_id"]},
+                            token=other["token"])["state"],"idle")
                         seq = 0
                         def snapshot(state="idle", media=None, generation=0, position=0, muted=False):
                             nonlocal seq
