@@ -24,6 +24,7 @@ class RemoteIntegration(unittest.TestCase):
     def test_remote(self):
         portal = ThreadingHTTPServer(("127.0.0.1", 0), Portal)
         portal.mode, portal.trace, portal.leaked = "generic", [], False
+        portal.remote_pagination = True
         thread = threading.Thread(target=portal.serve_forever, daemon=True)
         thread.start()
         try:
@@ -98,6 +99,7 @@ class RemoteIntegration(unittest.TestCase):
                         request("/api/v1/catalog/refresh", {"kind":kind})
                         request("/api/v1/catalog/refresh", {"kind":kind,"category":category})
                     request("/api/v1/series", {"id":"2"})
+                    provider_trace = list(portal.trace)
                     def ws(device):
                         return connect("ws://" + listen + "/api/v1/remote/ws",
                                        additional_headers={"Authorization":"Bearer "+device["token"]}, open_timeout=5)
@@ -122,8 +124,17 @@ class RemoteIntegration(unittest.TestCase):
                         tool("search_media", dict(target, query="Movie"), token=other["token"], error=True)
                         movie = tool("search_media", dict(target,query="Movie"))["items"][0]
                         show = tool("search_media", dict(target,query="Series",media_type="series"))["items"][0]
-                        episodes = tool("search_media", dict(target,series_id=show["series_id"]))["items"]
-                        self.assertTrue(episodes)
+                        episodes, cursor = [], None
+                        while True:
+                            args = dict(target, series_id=show["series_id"], limit=1)
+                            if cursor is not None: args["cursor"] = cursor
+                            page = tool("search_media", args)
+                            self.assertEqual(len(page["items"]), 1)
+                            episodes.extend(page["items"])
+                            cursor = page["next_cursor"]
+                            if cursor is None: break
+                        self.assertEqual([episode["episode"] for episode in episodes], ["201", "202", "203"])
+                        self.assertEqual(portal.trace, provider_trace, "remote catalog search must use cached data")
                         def command(name, args, expected_action, media, state, generation, position=0, muted=False):
                             receipt = tool(name, args)
                             self.assertEqual(tool(name,args)["request_id"], receipt["request_id"])
@@ -144,7 +155,10 @@ class RemoteIntegration(unittest.TestCase):
                                 self.assertLess(time.monotonic(),deadline); time.sleep(.1)
                             tool("get_command_status", {"request_id":msg["request_id"]},token=other["token"],error=True)
                         media = {"kind":"movie","id":"7"}
-                        command("play_media",dict(target,media_id=movie["media_id"],media_type="movie",idempotency_key="movie"),"play",media,"playing",1,1000)
+                        play_args = dict(target,media_id=movie["media_id"],media_type="movie",idempotency_key="movie")
+                        command("play_media",play_args,"play",media,"playing",1,1000)
+                        conflict = tool("play_media", dict(play_args, start="beginning"), error=True)
+                        self.assertEqual(conflict["error"], "idempotency_conflict")
                         self.assertEqual(tool("get_playback_status",{"client_id":tv["client_id"]})["state"],"playing")
                         for action,state,gen,pos,mute in [("pause","paused",1,1000,False),("resume","playing",1,1000,False),
                             ("mute","playing",1,1000,True),("unmute","playing",1,1000,False),("seek","playing",1,2000,False),("stop","idle",2,0,False)]:
@@ -153,6 +167,9 @@ class RemoteIntegration(unittest.TestCase):
                             command("control_playback",args,action,media if action!="stop" else None,state,gen,pos,mute)
                         ep = {"kind":"series","id":"2","season":"102","episode":"201"}
                         command("play_next_episode",dict(target,series_id=show["series_id"],idempotency_key="next"),"play",ep,"playing",3,1000)
+                        stale = tool("control_playback", dict(target, action="pause", playback_generation=1,
+                                                               idempotency_key="stale-generation"), error=True)
+                        self.assertEqual(stale["error"], "stale_selection")
                         # Revocation after dispatch must not produce execute approval.
                         receipt = tool("control_playback", dict(target, action="pause", playback_generation=3,
                                                               idempotency_key="revoke-before-ack"))
@@ -173,6 +190,30 @@ class RemoteIntegration(unittest.TestCase):
                             register(fresh, renewed)
                     with ws(tv) as reconnected:
                         self.assertNotEqual(register(reconnected,tv),scope)
+                    outcome_tv = enroll(3)
+                    admin("grant", agent=other["agent_id"], device=outcome_tv["client_id"], profile=outcome_tv["profile_id"], play=True, control=True)
+                    with ws(outcome_tv) as outcome_socket:
+                        outcome_socket.send(json.dumps({"v":1,"type":"register","profile_id":outcome_tv["profile_id"],
+                            "app_version":"test","capabilities":["pause"]}))
+                        outcome_scope = json.loads(outcome_socket.recv(timeout=5))["scope_id"]
+                        outcome_socket.send(json.dumps({"v":1,"type":"playback_state","scope_id":outcome_scope,"sequence":1,
+                            "playback_generation":1,"state":"playing","muted":False,"position_ms":1000,
+                            "duration_ms":120000,"media":{"kind":"movie","id":"7"},"ready":True}))
+                        outcome_target = {"client_id":outcome_tv["client_id"],"scope_id":outcome_scope}
+                        unobserved = tool("control_playback", dict(outcome_target, action="pause", playback_generation=1,
+                                                                     idempotency_key="unobserved-outcome"), token=other["token"])
+                        pending = json.loads(outcome_socket.recv(timeout=5))
+                        self.assertEqual(pending["request_id"], unobserved["request_id"])
+                        outcome_socket.send(json.dumps({"v":1,"type":"command_ack","request_id":pending["request_id"],"accepted":True}))
+                        execute = json.loads(outcome_socket.recv(timeout=5)); self.assertEqual(execute["type"],"execute")
+                        outcome_socket.send(json.dumps({"v":1,"type":"command_result","request_id":pending["request_id"],
+                            "status":"succeeded","playback_generation":1,"reason":"client-claimed-success"}))
+                        deadline = time.monotonic()+5
+                        while True:
+                            unobserved_status = tool("get_command_status", {"request_id":pending["request_id"]}, token=other["token"])
+                            if unobserved_status["state"] == "unknown": break
+                            self.assertIn(unobserved_status["state"], ["accepted","dispatched","executing"])
+                            self.assertLess(time.monotonic(),deadline); time.sleep(.1)
                     admin("revoke_device",device=tv["client_id"])
                     with self.assertRaises(Exception): ws(tv).close()
                 finally:

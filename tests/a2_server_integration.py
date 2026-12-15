@@ -68,6 +68,11 @@ class Portal(BaseHTTPRequestHandler):
                 rows = [{"id":"333","is_file":1,"cmd":"/media/file_333.mpg"}]
             elif q.get("season_id","0") == "102":
                 rows = [{"id":"201","episode_id":"201","series_number":7,"name":"Episode 7"}]
+                if getattr(self.server,"remote_pagination",False):
+                    rows.extend([
+                        {"id":"202","episode_id":"202","series_number":8,"name":"Episode 8"},
+                        {"id":"203","episode_id":"203","series_number":9,"name":"Episode 9"},
+                    ])
             elif q.get("movie_id","0") == "2":
                 rows = [{"id":"102","season_id":"102","season_number":2,"name":"Season 2"}]
             elif q.get("movie_id","0") == "7":
