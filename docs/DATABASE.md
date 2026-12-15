@@ -89,4 +89,8 @@ The additive migration preserves existing watch state, history and shelf entries
 
 A client can retry a lost checkpoint after lease closure using the same authenticated client, profile, session number and playback start idempotency key. The server checks the current delivery row and rejects regressions in elapsed playing time. Starting another session for this item, dismissing it or explicitly changing its watched state supersedes the old receipt. This mechanism grants no stream access. The shared UI stores pending session numbers, request IDs and counters locally, without playback URLs. If local storage is unavailable, retries are limited to the running client.
 
-The episode reset requires complete cached coverage. One SQLite transaction clears positions, assigns watched state by canonical episode order, invalidates affected delivery receipts, clears the hidden and caught-up markers and explicitly tracks the series. Playback starts after commit. A failed playback start leaves the chosen episode available in Watch Next.
+The episode reset requires complete cached coverage. One SQLite transaction clears positions, assigns watched state by canonical episode order, invalidates affected delivery receipts, clears the hidden marker and explicitly tracks the series. Playback starts after commit. A failed playback start leaves the chosen episode available in Watch Next.
+
+### Watch Next membership
+
+Series and YouTube subscriptions use explicit profile preferences. Existing explicit series additions remain tracked unless hidden. Earlier playback and automatic subscription inclusion no longer imply membership. Watch and progress records remain independent of membership. Home computes its next item from ordered episode or upload data and the profile's watch flags. Independently queued YouTube videos retain their existing expiration.

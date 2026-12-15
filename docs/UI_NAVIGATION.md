@@ -11,7 +11,7 @@ The shared React UI separates directional selection from explicit activation. Th
 | Movies/TV Shows | Categories and seasons | Details, episodes, play/resume, synopsis, downloads, favorites, watched, reverse order, Watch Next, [episode long-press actions](ANDROID-TV.md#continue-watching-and-watch-next) |
 | YouTube | All/favorite/individual subscriptions | Open video, external playback, channel menu, account, refresh, watched and queue mutations |
 | Search/Favorites/History | Media type tabs; local text filtering as edited | Media rows, external YouTube search submission, pagination, mutations |
-| Downloads | Status tabs | Play, cancel, retry, stop recording, delete |
+| Downloads | Status tabs and transfer rows | Down enters the list. Arrows move between enabled actions. See [Downloads navigation](ANDROID-TV.md#continue-watching-and-watch-next). |
 | Settings | Section tabs; fixture category-management tabs | Portal/profile changes, credential and PIN reset, parental unlock, category visibility, appearance, Google authorization |
 | Common | Content tabs | Sort, list/grid, pin favorites, refresh, retry, checkbox/switch, dialog actions, submit, Back |
 | Player | None | Play/pause, mute, skips, tracks, speed, fullscreen and settings; focused seek bar adjusts with Left/Right |

@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 import type { PlayerCommand, PlayerState } from '../src/contracts';
+
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 type Command = (PlayerCommand & { generation: number }) | { type: 'showKeyboard' };
 declare global {
@@ -40,6 +43,7 @@ test('shows Media Hub branding in the TV fixture', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle('Media Hub');
   await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
+  await expect(page.locator('.sidebar-brand .brand-version')).toHaveText(`v${version}`);
 });
 
 test('D-pad scrolls a Home shelf and Back restores the exact card and horizontal offset', async ({ page }) => {

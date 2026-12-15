@@ -8,7 +8,7 @@ import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
+import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -746,10 +746,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   const feature = routeFeature(route);
   if (route.page === 'Player' && info.value) return <div data-feature={feature}><ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider></div>;
   return <div data-feature={feature} className={'shell server-shell page-' + route.page.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}>
-    <aside data-feature="home" className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
+    <aside data-feature="home" className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><SidebarBrand>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
         aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X /> : <Menu />}</IconButton>}
-    </div>
+    </SidebarBrand>
       <div className="sidebar-body"><div className="profile-control">
         <Button ref={profileButton} aria-haspopup="dialog" aria-expanded={profileOpen} onClick={() => setProfileOpen(!profileOpen)}><span className="avatar" aria-hidden="true"><User /></span><strong>{info.value?.profile.name ?? grant.label}</strong><ChevronDown /></Button>
         {profileOpen && <dialog ref={profileMenu} className="profile-popover panel" aria-label="Profile menu"
@@ -814,8 +814,8 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
   useBackLayer(!!selected, () => setSelected(undefined));
   const queue = useLoad('youtube-home', actions.revisions.youtube, async () => {
     const status = await actions.api.youtubeStatus();
-    if (!status?.connected) return [];
-    return (await actions.api.youtubeQueue()).items;
+    if (!status?.connected) return { items: [] };
+    return actions.api.youtubeQueue();
   });
   function openVideo(video: YouTubeVideo) {
     if (launching.current) return;
@@ -825,7 +825,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
       .then(() => actions.refreshTopic('youtube'), e => actions.notice(errorText(e)))
       .finally(() => { launching.current = false; });
   }
-  const cards = queue.value?.map(video => <Card key={'youtube:' + video.id} item={{
+  const cards = queue.value?.items.map(video => <Card key={'youtube:' + video.id} item={{
     id: 'youtube:' + video.id, title: video.title, kind: 'YouTube', color: '#374958',
     meta: video.channel, category: video.channel,
     artwork: video.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: video.artwork }) : video.artwork) : undefined,
@@ -834,6 +834,7 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
     <HomeShelf {...actions} view="live" title="Recently Opened Channels" />
     <HomeShelf {...actions} view="resume" title="Continue Watching" />
     <HomeShelf {...actions} view="next" title="Watch Next" extra={cards} extraCount={cards?.length ?? 0} />
+    {queue.value?.partial && <p role="status">Some YouTube uploads are unavailable. <Button onClick={() => actions.refreshTopic('youtube')}>Retry</Button></p>}
     {queue.error && <p role="alert">YouTube Watch Next unavailable: {queue.error} <Button onClick={() => actions.refreshTopic('youtube')}>Retry</Button></p>}
     {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued queueChanged={() => actions.refreshTopic('youtube')} />}
   </div>;
@@ -1409,7 +1410,7 @@ const transferTabMatch = (job: Transfer, tab: string) =>
 function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
   const [tick, setTick] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<string>('All');
+  const [tab, setTab] = useViewState<string>('downloads-tab', 'All');
   const [deleting, setDeleting] = useState<Transfer>();
   const capabilities = useLoad('transfer-capabilities', revisions.portals, () => api.capabilities());
   const enabled = capabilities.value?.transfers === true;
@@ -1468,7 +1469,7 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
       <Tabs options={transferStatusTabs.map((name): [string, string] => [name, name === 'Failed / canceled' ? name : `${name} (${allItems.filter(job => transferTabMatch(job, name)).length})`])} value={tab} change={setTab} />
       {result.error && <Status result={result} retry={retry} />}
       {result.loading && !result.value && <Status result={result} retry={retry} />}
-      <div className="panel download-list">{items.length ? items.map(job => <div className="download-row" key={job.id}>
+      <div className="panel download-list">{items.length ? items.map(job => <div className="download-row" data-transfer-id={job.id} key={job.id}>
         <span className="download-icon">{job.kind === 'live' ? <RecordGlyph /> : <DownloadGlyph />}</span>
         <div><strong>{job.title}</strong>
           {job.archive && <small>{job.archive.channel_title} · {new Date(job.archive.start * 1000).toLocaleString([], {
@@ -1477,10 +1478,10 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
           <small>{(job.kind === 'live' ? 'Recording' : 'Download') + (job.error ? ' · ' + job.error : '')}</small></div>
         <div><span className="accent">{job.kind === 'live' && job.state === 'running' ? 'Recording' : stateLabel(job.state)}</span><Meter value={job.state === 'complete' ? 1 : job.state === 'running' ? 0.5 : 0} /><small>{size(job.bytes)}</small></div>
         <div className="download-actions">
-          {['queued', 'running'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job, 'stop')}>{job.kind === 'live' && job.state === 'running' ? <><StopRecordingGlyph />Stop recording</> : 'Cancel'}</Button>}
-          {job.state === 'complete' && <Button onClick={() => open(job)}>Play</Button>}
-          {job.kind !== 'live' && ['failed', 'canceled'].includes(job.state) && <Button disabled={busy} onClick={() => void change(job, 'retry')}>Retry</Button>}
-          <IconButton className="detail-icon-action" label={`Delete ${job.title}`} disabled={busy} onClick={() => setDeleting(job)}><Trash2 /></IconButton>
+          {['queued', 'running'].includes(job.state) && <Button data-transfer-action="stop" data-focus-id={`transfer:${job.id}:stop`} disabled={busy} onClick={() => void change(job, 'stop')}>{job.kind === 'live' && job.state === 'running' ? <><StopRecordingGlyph />Stop recording</> : 'Cancel'}</Button>}
+          {job.state === 'complete' && <Button data-transfer-action="play" data-focus-id={`transfer:${job.id}:play`} onClick={() => open(job)}>Play</Button>}
+          {job.kind !== 'live' && ['failed', 'canceled'].includes(job.state) && <Button data-transfer-action="retry" data-focus-id={`transfer:${job.id}:retry`} disabled={busy} onClick={() => void change(job, 'retry')}>Retry</Button>}
+          <IconButton data-transfer-action="delete" data-focus-id={`transfer:${job.id}:delete`} className="detail-icon-action" label={`Delete ${job.title}`} disabled={busy} onClick={() => setDeleting(job)}><Trash2 /></IconButton>
         </div>
       </div>) : !result.loading && !result.error && <Empty>No downloads or recordings in this view.</Empty>}</div>
     </>}
@@ -1653,7 +1654,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     } catch (e) { setEpisodeError(errorText(e)); }
     finally { busyRef.current = false; setBusy(false); }
   }
-  const allWatched = !!displayedEpisodes.length && displayedEpisodes.every(episode => episode.watched);
+  const allWatched = !!series.value?.complete && !!displayedEpisodes.length && displayedEpisodes.every(episode => episode.watched);
   const seasonWatched = episodes.length > 0 && episodes.every(episode => episode.watched);
   async function mark(patch: NonNullable<typeof pendingMark>, change: () => Promise<unknown>) {
     if (busyRef.current) return;
@@ -1721,7 +1722,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
             onClick={() => setDownloadSelection({kind:'series',id:item.id,season:currentSeason})}><DownloadGlyph /></IconButton>}
           {currentSeason && <Button data-focus-id="episode-order" aria-pressed={reverseEpisodes} onClick={toggleEpisodeOrder}>{reverseEpisodes ? 'Oldest first' : 'Newest first'}</Button>}
         </div></header>
-        {series.value && !series.value.complete && <p className="muted">Refresh episodes to enable season and series watch actions.</p>}
+        {series.value?.refresh_failed && <p role="alert">Could not load all episodes. Showing cached episodes. <Button aria-disabled={busy} onClick={() => void refresh()}>Retry episodes</Button></p>}
         <div ref={episodeRows} className={`episode-rows${virtual ? ' virtual-episode-rows' : ''}`}
           onScroll={event => { if (virtual) setWindowStart(Math.floor(event.currentTarget.scrollTop / rowHeight)); }}
           onKeyDown={event => {

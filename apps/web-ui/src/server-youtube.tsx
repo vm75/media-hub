@@ -142,7 +142,10 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
     return () => { generation.current++; cancel?.(); };
   }, [key, revision, enabled, fetchPage, delay]);
   const current: typeof state = state.key === key && enabled ? state : { key, items: [], loading: enabled, refreshing: enabled };
-  return { ...current, fetchPage };
+  const updateItem = (id: string, patch: Partial<T>) => setState(old => old.key === key
+    ? { ...old, items: old.items.map(item => item.id === id ? { ...item, ...patch } : item) }
+    : old);
+  return { ...current, fetchPage, updateItem };
 }
 
 export async function launchYouTubeVideo(api: ServerApi, bridge: ServerBridge, grant: SavedGrant, video: YouTubeVideo) {
@@ -203,7 +206,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
       .then(() => videos.fetchPage(), e => setActionError(message(e)))
       .finally(() => { launching.current = false; });
   }
-  async function channelAction(channel: YouTubeChannel, action: 'restore' | 'watched' | 'favorite') {
+  async function channelAction(channel: YouTubeChannel, action: 'tracking' | 'watched' | 'favorite') {
     if (channelBusy) return;
     setChannelBusy(true); setActionError('');
     try {
@@ -214,8 +217,10 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         if (!latestUpload) return;
         await api.setYouTubeWatched(latestUpload.id, !latestUpload.watched);
       } else {
-        await api.changeYouTubeWatchNext(channel.id, 'restore');
-        setChannel(old => old?.id === channel.id ? { ...old, watch_next_hidden: false } : old);
+        const tracked = !channel.watch_next_tracked;
+        await api.changeYouTubeWatchNext(channel.id, tracked ? 'add' : 'hide');
+        subs.updateItem(channel.id, { watch_next_tracked: tracked });
+        setChannel(old => old?.id === channel.id ? { ...old, watch_next_tracked: tracked } : old);
       }
       refresh();
     } catch (e) { setActionError(message(e)); }
@@ -260,15 +265,14 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         {currentChannel && <div className="youtube-feed-heading">
           <div className="youtube-feed-label"><h3>{currentChannel.title}{currentChannel.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
             <small>{query ? 'YouTube search results' : 'Channel uploads'}</small>
-            {currentChannel.watch_next_hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
+          </div>
           <div className="youtube-channel-actions" data-browse-toolbar="results" role="group" aria-label="Channel actions">
             <IconButton className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={!!currentChannel.favorite} disabled={channelBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
             <IconButton className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={channelBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched')}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
-            {currentChannel.watch_next_hidden && <IconButton className="detail-icon-action" label="Add to Watch Next" disabled={channelBusy} onClick={event => {
-              const group = event.currentTarget.parentElement;
-              group?.querySelector<HTMLButtonElement>('button')?.focus();
-              void channelAction(currentChannel, 'restore');
-            }}><WatchNextGlyph /></IconButton>}
+            <IconButton data-focus-id="youtube-watch-next" className={`detail-icon-action ${currentChannel.watch_next_tracked ? 'selected' : ''}`}
+              label={currentChannel.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'}
+              aria-pressed={!!currentChannel.watch_next_tracked} aria-disabled={channelBusy} aria-busy={channelBusy}
+              onClick={() => void channelAction(currentChannel, 'tracking')}><WatchNextGlyph /></IconButton>
           </div>
         </div>}
         {videos.refreshing && <p role="status">Loading videos… You can continue browsing.</p>}
@@ -318,7 +322,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   return <ActionDialog title={video.title} subtitle={video.channel + ' · YouTube' + (queued ? ' · Watch Next' : '')}
     note={queued ? undefined : 'Playing opens YouTube and marks the video watched.'} close={close} busy={busy} error={error}
     actions={[
-      ...(queued ? [{ label: 'Mark latest watched', primary: true, run: () => { setBusy(true); setError(''); void mark(true).then(() => latest.current.close(), e => setError(message(e))).finally(() => setBusy(false)); } }] : [playAction, markAction]),
+      ...(queued ? [{ label: 'Mark as watched', primary: true, run: () => { setBusy(true); setError(''); void mark(true).then(() => latest.current.close(), e => setError(message(e))).finally(() => setBusy(false)); } }] : [playAction, markAction]),
       ...(queued && video.automatic_next && video.channel_id ? [{
         label:'Remove from Watch Next',
         run: () => { setBusy(true); setError(''); void api.changeYouTubeWatchNext(video.channel_id!,'hide').then(() => { latest.current.queueChanged?.(); latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); },

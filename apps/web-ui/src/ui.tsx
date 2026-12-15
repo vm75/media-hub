@@ -1,6 +1,16 @@
 import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
+import { version } from '../package.json';
+import logoUrl from './logo.png';
+
+export function SidebarBrand({ children }: { children?: ReactNode }) {
+  return <div className="sidebar-brand">
+    <img className="brand-logo" src={logoUrl} alt="" />
+    <div className="brand-title"><strong>Media Hub</strong><small className="brand-version">v{version}</small></div>
+    {children}
+  </div>;
+}
 
 export function Button({ primary, selectOnFocus, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; selectOnFocus?: boolean; ref?: Ref<HTMLButtonElement> }) {
   return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} onClick={event => {
