@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["websockets==16.0"]
+# ///
 """Local TLS/protocol tests for the disposable fixture; no Android device required."""
 import asyncio
 import contextlib
