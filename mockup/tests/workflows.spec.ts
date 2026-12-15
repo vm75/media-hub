@@ -370,7 +370,7 @@ test('settings consolidate management and persist local library folders', async 
   await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Portals', exact: true })).toHaveCount(0);
   const settings = page.locator('.settings-nav');
-  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance']);
+  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance', 'Remote control']);
   await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add Portal' })).toBeVisible();
   await settings.getByRole('button', { name: 'Profile Management' }).click();
@@ -754,6 +754,13 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
 test('remote settings start disabled and expose opt-in controls', async ({page}) => {
   await page.goto('/#settings');
   await page.getByRole('button', {name:'Remote control', exact:true}).click();
+  const panel = page.locator('.remote-settings');
+  for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+    await page.setViewportSize(size);
+    const actions = panel.locator('.remote-setting-row > .button');
+    const positions = await actions.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().right)));
+    expect(new Set(positions).size).toBe(1);
+  }
   await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
   await expect(page.getByText('Not connected', {exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Enable remote control'}).click();

@@ -38,7 +38,11 @@ class RemoteIntegration(unittest.TestCase):
                     "accounts": [{"id": "home", "label": "Home", "settings": "portal.json"}],
                     "clients": [{"id": "tv", "token": "a"*64, "account": "home", "profile": "Default"}],
                 }), (root / "portal.json", {
-                    "endpoint": f"http://127.0.0.1:{portal.server_port}", "mac": "02:00:00:00:00:01",
+                    "endpoint": f"http://127.0.0.1:{portal.server_port}",
+                    "mac": "02:00:00:00:00:01", "serial": "FIXTURESERIAL",
+                    "device_id": "a" * 64, "device_id2": "Ab" * 32,
+                    "signature": "fixture-signature", "prehash": "c" * 40,
+                    "hw_version_2": "d" * 40, "adid": "fixture-adid",
                     "profile": "Default", "mag520": False,
                 })):
                     path.write_text(json.dumps(data)); path.chmod(0o600)

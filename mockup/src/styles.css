@@ -858,14 +858,31 @@ html.tv .catchup-channel-rows { scrollbar-width:none; }
 html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 @media (max-width:650px) { .catchup-channel-rows { max-height:40dvh; } }
 
-/* Remote control uses the same account summary and compact settings rows. */
-.remote-settings .remote-summary { flex-wrap: wrap; align-items: center; }
-.remote-settings .remote-summary > div { flex: 1 1 220px; min-width: 0; }
-.remote-settings .remote-summary p { margin-top: 5px; }
-.remote-settings .remote-setting-row { padding: 12px 0; flex-wrap: wrap; }
-.remote-settings .remote-setting-row > div, .remote-settings .remote-setting-row > label { flex: 1 1 220px; min-width: 0; }
-.remote-settings .remote-setting-row h3 { font-size: 17px; margin-bottom: 4px; }
-.remote-settings .remote-setting-row label input { display: block; width: 100%; margin-top: 6px; }
-.remote-settings .remote-setting-row .button { min-width: 150px; margin-left: auto; }
-.remote-settings .button[aria-disabled="true"] { opacity: .55; cursor: default; }
-.remote-settings .remote-device-id { overflow-wrap: anywhere; }
+/* Remote control follows the shared settings card and row alignment. */
+.remote-settings .remote-summary { align-items: center; gap: 24px; padding: 20px 22px; }
+.remote-settings .remote-summary-copy { flex: 1; min-width: 0; }
+.remote-settings .remote-summary h3 { margin: 0; font-size: 21px; }
+.remote-settings .remote-summary .remote-connection { display: flex; align-items: center; gap: 9px; margin: 9px 0 0; font-size: 15px; font-weight: 600; }
+.remote-settings .remote-connection > span { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--muted); }
+.remote-settings .remote-connection.connected > span { background: #57b883; }
+.remote-settings .remote-summary small { margin-top: 7px; font-size: 13px; }
+.remote-settings .remote-summary > .button { flex: none; min-width: 190px; }
+.remote-settings .remote-options { margin-top: 20px; border-top: 1px solid var(--line); }
+.remote-settings .remote-setting-row { min-height: 88px; padding: 14px 8px; }
+.remote-settings .remote-setting-row > .remote-row-copy,
+.remote-settings .remote-setting-row > label { flex: 1; min-width: 0; }
+.remote-settings .remote-row-title { display: block; margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; }
+.remote-settings .remote-row-description { display: block; margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
+.remote-settings .remote-setting-row label input { display: block; width: min(100%, 420px); margin-top: 9px; }
+.remote-settings .remote-setting-row > .button { flex: none; min-width: 190px; margin-left: 16px; }
+.remote-settings .button[aria-disabled="true"] { opacity: .58; cursor: default; }
+.remote-settings .remote-notice { max-width: 760px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .remote-settings .remote-summary { align-items: stretch; flex-direction: column; gap: 16px; }
+  .remote-settings .remote-summary > .button { align-self: flex-start; }
+  .remote-settings .remote-setting-row { align-items: flex-start; }
+}
+@media (max-width: 520px) {
+  .remote-settings .remote-setting-row { flex-direction: column; align-items: stretch; gap: 10px; }
+  .remote-settings .remote-setting-row > .button { min-height: 46px; margin: 0; align-self: flex-start; }
+}

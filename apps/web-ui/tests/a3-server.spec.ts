@@ -2437,6 +2437,14 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
   await page.getByRole('link', { name: 'Settings', exact: true }).click();
   await page.locator('.settings-nav').getByRole('button', { name: 'Remote control', exact: true }).click();
   const panel = page.locator('.remote-settings');
+  await expect(panel.getByRole('heading', { name: 'Remote control is off' })).toBeVisible();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+    await page.setViewportSize(size);
+    const actions = panel.locator('.remote-setting-row > .button');
+    const positions = await actions.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().right)));
+    expect(new Set(positions).size).toBe(1);
+  }
   const activate = async (id: string) => {
     const button = panel.locator(`[data-focus-id="${id}"]`);
     await expect(button).toBeEnabled();
@@ -2451,17 +2459,22 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
   };
   await activate('remote-toggle');
   await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
   await panel.getByRole('textbox', { name: 'TV name' }).fill('Den');
   await activate('remote-name');
   await activate('remote-boot');
   await expect(panel.getByRole('button', { name: 'On', exact: true })).toBeFocused();
   await activate('remote-rotate');
   await activate('remote-permission');
-  await expect(panel.getByText('Permission available', { exact: true })).toBeVisible();
+  await expect(panel.getByText('Allowed to open Media Hub for a play request.', { exact: true })).toBeVisible();
   await activate('remote-toggle');
   await expect(panel.getByRole('button', { name: 'Enable remote control' })).toBeFocused();
-  await expect(panel.getByText('Server revocation not confirmed.')).toBeVisible();
+  await expect(panel.getByText('Server hasn’t confirmed removal of 1 device credential.')).toBeVisible();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  await panel.getByText('Show device IDs', { exact: true }).click();
   await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeVisible();
+  await panel.getByText('Show device IDs', { exact: true }).click();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
   await activate('remote-toggle');
   await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
 });

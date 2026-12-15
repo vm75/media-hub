@@ -35,25 +35,29 @@ export function RemoteSettings({ api, remote, grant, profile }: { api: ServerApi
   return <div className="list-page remote-settings" aria-busy={busy}>
     <header className="management-heading"><div><h2>Remote control</h2><p className="muted">Allow authorized assistants to play media on this TV.</p></div></header>
     <div className="account-box remote-summary">
-      <div><h3>{status.enabled ? 'Remote control enabled' : 'Remote control disabled'}</h3>
-        <p className={status.connected ? 'good' : 'muted'} role="status">{status.revoking ? 'Revoking device credential…' : status.connected ? '● Connected' : 'Not connected'}</p>
-        <small className="muted">A foreground notification remains active while enabled.</small></div>
+      <div className="remote-summary-copy"><h3>{status.enabled ? 'Remote control is on' : 'Remote control is off'}</h3>
+        <p className={`remote-connection ${status.connected ? 'connected' : ''}`} role="status"><span aria-hidden="true" />{status.revoking ? 'Removing device access…' : status.connected ? 'Connected to server' : status.enabled ? 'Waiting for connection' : 'Not connected'}</p>
+        <small className="muted">When enabled, Android shows a notification while this TV is available.</small></div>
       <Button data-focus-id="remote-toggle" primary={!status.enabled} aria-disabled={blocked || (!status.enabled && (available !== true || !name.trim()))}
         onClick={() => void run(() => status.enabled ? remote.disable() : remote.enable(grant, profile, name.trim(), boot))}>{status.enabled ? 'Disable' : 'Enable remote control'}</Button>
     </div>
-    {available === false && <p className="footnote">Enable remote control on the server first. A trusted HTTPS connection is required.</p>}
-    <div className="setting-row remote-setting-row"><label>TV name<input maxLength={128} value={name} readOnly={blocked} onChange={e => setName(e.target.value)} /></label>
+    {available === false && <p className="footnote remote-notice">Remote control is not enabled on the server. A trusted HTTPS connection is required.</p>}
+    <section className="remote-options" aria-label="Remote control settings">
+    <div className="setting-row remote-setting-row remote-name-row"><label><span className="remote-row-title">TV name</span><span className="remote-row-description">This name helps you choose the right TV.</span><input aria-label="TV name" maxLength={128} value={name} readOnly={blocked} onChange={e => setName(e.target.value)} /></label>
       <Button data-focus-id="remote-name" aria-disabled={blocked || !status.enabled || !name.trim()} onClick={() => void run(() => remote.rename(name.trim()))}>Save name</Button></div>
-    <div className="setting-row remote-setting-row"><div><h3>Background launch</h3><p className="muted">{status.backgroundLaunch ? 'Permission available' : 'Permission required to launch from another app'}</p></div>
+    <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Background launch</h3><p className="remote-row-description">{status.backgroundLaunch ? 'Allowed to open Media Hub for a play request.' : 'Allow this TV to open Media Hub for a play request.'}</p></div>
       <Button data-focus-id="remote-permission" aria-disabled={blocked} onClick={() => void run(async () => { await remote.permission(); return remote.status(); })}>Open permission settings</Button></div>
-    <div className="setting-row remote-setting-row"><div><h3>Start after reboot</h3><p className="muted">Optional; depends on Android and TV firmware.</p></div>
+    <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Start after reboot</h3><p className="remote-row-description">Optional. Availability depends on Android and TV firmware.</p></div>
       <Button data-focus-id="remote-boot" aria-disabled={blocked} aria-pressed={boot} onClick={() => { const next = !boot; if (status.enabled) void run(() => remote.boot(next)); else setBoot(next); }}>{boot ? 'On' : 'Off'}</Button></div>
-    <div className="setting-row remote-setting-row"><div><h3>Device credential</h3><p className="muted">Rotate this TV's private credential without displaying it.</p></div>
+    <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Device security</h3><p className="remote-row-description">Replace this TV’s private access credential.</p></div>
       <Button data-focus-id="remote-rotate" aria-disabled={blocked || !status.enabled} onClick={() => void run(() => remote.rotate())}>Rotate credential</Button></div>
-    {status.enabled && status.deviceId && <p className="footnote remote-device-id">Device ID: {status.deviceId}</p>}
+    </section>
     {(error || status.error) && <p role="alert">{error || status.error}</p>}
-    {pending.length > 0 && <div className="footnote remote-device-id" role="alert"><strong>Server revocation not confirmed.</strong> Ask the administrator to revoke or confirm revocation of these device IDs:
-      {pending.map(id => <p key={id}>{id}</p>)}</div>}
-    <p className="footnote">An administrator must grant each agent access to this device and profile. Parental controls remain locked for remote requests.</p>
+    {pending.length > 0 && <div className="footnote remote-revocation" role="alert"><strong>Server hasn’t confirmed removal of {pending.length} device credential{pending.length === 1 ? '' : 's'}.</strong>
+      <div className="remote-revocation-actions"><span>Ask the administrator to revoke device access.</span>
+        <details><summary>Show device IDs</summary><ul>{pending.map(id => <li key={id}><code>{id}</code></li>)}</ul></details>
+      </div>
+    </div>}
+    <p className="footnote remote-notice">An administrator must grant each assistant access to this TV and profile. Parental controls remain locked for remote requests.</p>
   </div>;
 }

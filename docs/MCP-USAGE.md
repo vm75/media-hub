@@ -170,6 +170,7 @@ mcp() {
   printf 'Authorization: Bearer %s\n' "$MEDIA_HUB_AGENT_TOKEN" |
     curl --silent --show-error --fail-with-body \
       -H @- \
+      -A 'MediaHub-Test/1.0' \
       -H 'Content-Type: application/json' \
       -H 'Accept: application/json, text/event-stream' \
       -H 'MCP-Protocol-Version: 2025-11-25' \
@@ -210,7 +211,7 @@ The assistant discovers TVs with `list_clients`, searches the current cache with
 | No search results | Populate the normal catalog cache first |
 | Tools found but not used | Model supports tool calling and assistant allows tools |
 
-Media Hub rejects browser-originated MCP requests. Use a server-side connector or a local agent, not direct browser JavaScript. If discovery fails despite valid bearer auth, check protocol negotiation; the custom adapter is not yet qualified against every MCP SDK or client version.
+Media Hub rejects browser-originated MCP requests. Use a server-side connector or a local agent, not direct browser JavaScript. If discovery fails despite valid bearer auth, check protocol negotiation; the custom adapter is not yet qualified against every MCP SDK or client version. For curl checks through the verified Nginx deployment, use `MediaHub-Test/1.0` as the user agent and send `MCP-Protocol-Version: 2025-11-25`; Maestro Ban Shield blocks curl's default user agent. TLS, unauthenticated 401 rejection and authenticated discovery passed, but a real assistant workflow remains to be qualified. See [A5.6 verification](A5.6-VERIFICATION.md#https-mcp-retest--december-15-2026).
 
 Rotate or revoke a credential through the same `remote_admin` function:
 
@@ -264,6 +265,7 @@ BODY='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 probe() {
   curl --silent --show-error --max-time 15 -o /dev/null \
     -w 'HTTP %{http_code}\n' \
+    -A 'MediaHub-Test/1.0' \
     -H 'Content-Type: application/json' \
     -H 'Accept: application/json, text/event-stream' \
     -H 'MCP-Protocol-Version: 2025-11-25' \
@@ -274,4 +276,4 @@ probe --http1.1 "https://$HOST/mcp"
 probe --http2 "https://$HOST/mcp"
 ```
 
-With MCP enabled and the correct host, all three should return HTTP 401 without authentication. A 403 suggests the Host/Origin policy; a 404 suggests routing or feature configuration; HTTP 000/reset or HTTP/2 PROTOCOL_ERROR indicates no usable HTTP response and requires inspecting the TLS terminator, proxy/WAF logs, upstream reachability and path/method routing. Compare with a working health endpoint. If using NGINX, validate with `nginx -t` before reloading; check the error log for the matching request time. Do not disable TLS verification or authentication to diagnose. Once unauthenticated probes agree, repeat the authenticated initialization and tool discovery in section 3. A real client must still be tested through the proxy. Exact cause and deployment fix for the reported reset remain unverified until proxy configuration and logs are inspected.
+With MCP enabled and the correct host, all three should return HTTP 401 without authentication. A 403 suggests the Host/Origin policy; a 404 suggests routing or feature configuration; HTTP 000/reset or HTTP/2 PROTOCOL_ERROR indicates no usable HTTP response and requires inspecting the TLS terminator, proxy/WAF logs, upstream reachability and path/method routing. Compare with a working health endpoint. If using NGINX, validate with `nginx -t` before reloading; check the error log for the matching request time. Do not disable TLS verification or authentication to diagnose. Once unauthenticated probes agree, repeat the authenticated initialization and tool discovery in section 3. HTTPS, unauthenticated 401 rejection and authenticated discovery have passed through the current Nginx deployment. The previous curl resets were due to Maestro Ban Shield blocking curl's default user agent; use `MediaHub-Test/1.0` and the MCP protocol header for curl checks. A real assistant workflow through the proxy remains to be tested. See [A5.6 verification](A5.6-VERIFICATION.md#https-mcp-retest--december-15-2026).
