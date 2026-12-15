@@ -1142,3 +1142,15 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .virtual-episode-rows { max-height: min(65dvh, 640px); overflow-y: auto; overflow-anchor: none; }
 .virtual-episode-rows .episode { height: 64px; min-height: 64px; box-sizing: border-box; overflow: hidden; }
 .virtual-episode-rows .episode > button:first-child { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+/* Remote control uses the same account summary and compact settings rows. */
+.remote-settings .remote-summary { flex-wrap: wrap; align-items: center; }
+.remote-settings .remote-summary > div { flex: 1 1 220px; min-width: 0; }
+.remote-settings .remote-summary p { margin-top: 5px; }
+.remote-settings .remote-setting-row { padding: 12px 0; flex-wrap: wrap; }
+.remote-settings .remote-setting-row > div, .remote-settings .remote-setting-row > label { flex: 1 1 220px; min-width: 0; }
+.remote-settings .remote-setting-row h3 { font-size: 17px; margin-bottom: 4px; }
+.remote-settings .remote-setting-row label input { display: block; width: 100%; margin-top: 6px; }
+.remote-settings .remote-setting-row .button { min-width: 150px; margin-left: auto; }
+.remote-settings .button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.remote-settings .remote-device-id { overflow-wrap: anywhere; }
