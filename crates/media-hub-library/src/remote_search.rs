@@ -236,10 +236,13 @@ mod tests {
                 ('a','movie','3','Interstellar','{}'),
                 ('b','movie','4','Interstellar','{}');
             INSERT INTO membership VALUES('a','movie','1','open'),('a','movie','2','open'),('a','movie','3','hidden');").unwrap();
+        db.category("a","live","adult","18+ Adult").unwrap();
+        db.merge_category("a","live","adult",&[Item{id:"5".into(),kind:"live".into(),parent:None,
+            title:"Interstellar Adult Channel".into(),raw:"{}".into(),added:None}],true).unwrap();
         db.exclude(profile,"movie","hidden",true).unwrap();
-        let visible=db.remote_titles(profile,"Interstellar",Some("movie"),None,10).unwrap();
+        let visible=db.remote_titles(profile,"Interstellar",None,None,10).unwrap();
         assert_eq!(visible.items.iter().map(|item|item.id.as_str()).collect::<Vec<_>>(),["1","2"]);
-        assert!(!visible.items.iter().any(|item|item.id=="3"||item.id=="4"));
+        assert!(!visible.items.iter().any(|item|item.id=="3"||item.id=="4"||item.kind=="live"));
         let r=db.remote_titles(profile,"Intersteller",Some("movie"),None,1).unwrap();
         assert_eq!(r.items.len(),1);assert!(r.ambiguous);
         let r=db.remote_titles(profile,"Interstellar",Some("movie"),Some(2014),10).unwrap();

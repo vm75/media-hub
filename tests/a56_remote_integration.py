@@ -187,6 +187,7 @@ class RemoteIntegration(unittest.TestCase):
                         target = {"client_id":tv["client_id"],"scope_id":scope}
                         wrong_scope = tool("search_media", {"client_id":tv["client_id"],"scope_id":"stale-scope","query":"Movie"}, error=True)
                         self.assertEqual(wrong_scope["error"],"profile_changed")
+                        tool("search_media", dict(target,query="Live TV",media_type="live"), error=True)
                         admin("remove_grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"])
                         self.assertEqual(tool("list_clients", token=other["token"])["clients"], [])
                         tool("search_media", {"client_id":second["client_id"],"scope_id":second_scope,"query":"Movie"},
