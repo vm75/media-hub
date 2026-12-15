@@ -3,7 +3,9 @@ import type { Method, ServerEvent, Transport } from './server-api';
 type Bridge = { postMessage(message: string): void; onmessage?: (event: MessageEvent<string>) => void };
 declare global { interface Window { mediaHubServer?: Bridge } }
 export type SavedGrant = { id: string; label: string; url: string };
+import type { RemoteBridge, RemoteCommand, RemoteStatus } from './remote-control';
 export interface ServerBridge {
+  readonly remote?: RemoteBridge;
   readonly platform: 'android' | 'browser';
   openExternal(grantId: string, url: string): Promise<void>;
   list(): Promise<SavedGrant[]>;
@@ -26,7 +28,7 @@ export function adultSessionAccess(grantId: string, profileId?: number) {
   };
 }
 
-type Reply = { requestId?: string; value?: unknown; error?: string; event?: ServerEvent };
+type Reply = { requestId?: string; value?: unknown; error?: string; event?: ServerEvent; remoteCommand?: RemoteCommand; remoteCancel?: string; remoteStatus?: RemoteStatus };
 type Pending = { resolve: (value: unknown) => void; reject: (reason: Error) => void; timer: number };
 
 export class NativeServerBridge implements ServerBridge {
@@ -34,11 +36,33 @@ export class NativeServerBridge implements ServerBridge {
   private sequence = 0;
   private pending = new Map<string, Pending>();
   private listeners = new Set<(event: ServerEvent) => void>();
+  private remoteListeners = new Set<Parameters<RemoteBridge['subscribe']>[0]>();
+  readonly remote: RemoteBridge = {
+    ready: (grantId, profileId) => this.call({ type: 'remoteReady', grantId, profileId }),
+    unready: (grantId, profileId) => this.call({ type: 'remoteUnready', grantId, profileId }),
+    suspend: () => this.call({ type: 'remoteSuspend' }),
+    status: () => this.call({ type: 'remoteStatus' }),
+    enable: (grantId, profileId, name, boot) => this.call({ type: 'remoteEnable', grantId, profileId, name, boot }),
+    disable: () => this.call({ type: 'remoteDisable' }),
+    rename: name => this.call({ type: 'remoteRename', name }),
+    rotate: () => this.call({ type: 'remoteRotate' }),
+    boot: boot => this.call({ type: 'remoteBoot', boot }),
+    permission: () => this.call({ type: 'remotePermission' }),
+    state: state => this.postRemote({ type: 'remoteState', state }),
+    result: (commandId, status, reason) => this.postRemote({ type: 'remoteResult', commandId, status, reason }),
+    cleanup: commandId => this.postRemote({ type: 'remoteCleanup', commandId }),
+    subscribe: listener => { this.remoteListeners.add(listener); return () => { this.remoteListeners.delete(listener); }; },
+  };
+  private postRemote(message: object) {
+    try { this.bridge.postMessage(JSON.stringify({ ...message, requestId: String(++this.sequence) })); } catch { /* host disconnected */ }
+  }
   constructor(private bridge: Bridge) {
     bridge.onmessage = event => {
       let reply: Reply;
       try { reply = JSON.parse(event.data); } catch { return; }
-      if (reply.event) {
+      if (reply.remoteCommand || reply.remoteCancel || reply.remoteStatus) {
+        for (const listener of this.remoteListeners) listener(reply);
+      } else if (reply.event) {
         for (const listener of this.listeners) listener(reply.event);
       } else if (reply.requestId) {
         const pending = this.pending.get(reply.requestId);

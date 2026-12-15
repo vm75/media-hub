@@ -49,7 +49,8 @@ internal class RemoteHost(private val activity: Activity) {
                     val status = JSONObject(requireNotNull(msg.data.getString("status")))
                     update(status)
                     val id = msg.data.getString("requestId")
-                    requests.remove(id)?.invoke(status.takeIf { msg.data.getBoolean("ok") }, msg.data.getString("reason"))
+                    id?.let { requests.remove(it)?.invoke(status.takeIf { msg.data.getBoolean("ok") }, msg.data.getString("reason")) }
+                    if (!status.optBoolean("enabled") && !enrolling) unbind()
                 }
                 RemoteIpc.DELIVER -> {
                     val id = msg.data.getString("id").orEmpty()
@@ -208,7 +209,7 @@ internal class RemoteHost(private val activity: Activity) {
     }
     fun enable(config: RemoteConfig, channel: JavaScriptReplyProxy, id: String, failure: () -> Unit) {
         val c = binding
-        if (closed || !resumed || c?.grant != config.grantRef || c.profile != config.profile) {
+        if (closed || !resumed || c == null || c.grant != config.grantRef || c.profile != config.profile) {
             enrolling = false; failure(); respond(channel, id, error = "Open the same connection settings and retry"); return
         }
         requests[id] = { value, reason ->
@@ -250,7 +251,7 @@ internal class RemoteHost(private val activity: Activity) {
         when (command.getString("type")) {
             "remoteStatus" -> respond(channel, id, status())
             "remoteSuspend" -> { approval = null; send(RemoteIpc.SUSPEND); binding = null; respond(channel, id) }
-            "remoteUnready" -> { resetUi(); respond(channel, id) }
+            "remoteUnready" -> { if (binding == Binding(command.optString("grantId"), command.optLong("profileId"))) resetUi(); respond(channel, id) }
             "remoteState" -> {
                 if (binding != null && resumed) send(RemoteIpc.STATE, Bundle().apply {
                     putString("state", command.getJSONObject("state").toString())

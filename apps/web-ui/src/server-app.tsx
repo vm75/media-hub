@@ -5,6 +5,7 @@ import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { ServerApi, ServerError, itemKey, type BrowseOrder, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
+import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
@@ -15,7 +16,7 @@ import logoUrl from './logo.png';
 
 type Page = 'Home' | 'Live TV' | 'Catch-up' | 'Movies' | 'TV Shows' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
 let nextEntry = 10000;
-type Route = { page: Page; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtubeChannel?: YouTubeChannel; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string; liveCategory?: string; returnFromLive?: boolean };
+type Route = { page: Page; remoteApproval?: RemoteApproval; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtubeChannel?: YouTubeChannel; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string; liveCategory?: string; returnFromLive?: boolean };
 type NavigationEntry = { route: Route; entry: number; focus?: ReturnType<typeof captureFocus> };
 type BrowserTrail = { scope: string; entries: NavigationEntry[]; index: number };
 const newHistoryScope = () => Date.now().toString(36) + '-' + (++nextEntry).toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -339,6 +340,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     JSON.stringify([grant.id, profileId]), () => refreshTopic('watch')),
     [api, allowHttpMedia, browserPlayback, grant.id, profileId, refreshTopic]);
   useEffect(() => playback.recover(), [playback]);
+  const remote = useMemo(() => bridge.remote ? new RemotePlaybackController(bridge.remote) : undefined, [bridge, grant.id, profileId]);
   const stack = useRef<NavigationEntry[]>([]);
   const browserTrail = useRef<BrowserTrail | null>(null);
   const resetBrowserHistory = useCallback((next: Route, id: number) => {
@@ -429,6 +431,8 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     if (!portals.length || !activePortal || !profile || profiles.some(p => p.account !== portals[0].id)) throw new Error('Invalid server grant scope');
     return { portal: activePortal, profile, profiles };
   });
+  const resolvedProfile = info.value?.profile.id;
+  useEffect(() => { if (remote && resolvedProfile !== undefined) return remote.connect(grant.id, resolvedProfile); }, [remote, grant.id, resolvedProfile]);
   const signedOut = info.errorStatus === 401;
   useEffect(() => {
     if (signedOut) signInAgain(grant);
@@ -437,6 +441,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   function switchProfile(id: number, unlock = false) {
     if (pendingProfile !== undefined || id === info.value?.profile.id) return;
     setProfileOpen(false);
+    void remote?.suspend();
     setPendingProfile({id,unlock});
     setRoute({ page: 'Home' }); // Unmount an active live preview before changing scope.
     setEntry(++nextEntry);
@@ -701,6 +706,26 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     if (!selection && item.kind !== 'movie' && item.kind !== 'live') { open(item); return; }
     go({ page: 'Player', item, selection: selection ?? { kind: item.kind as 'live' | 'movie', id: item.id }, episode, ...extra });
   };
+  remote?.configure({
+    launch(selection, title, approval) {
+      setProfileOpen(false);
+      const item: ServerItem = { id: selection.id, kind: selection.kind === 'series' ? 'series' : 'movie', title,
+        parent: null, added: null, favorite: false, watched: false, position: 0 };
+      const next: Route = { page: 'Player', item, selection, remoteApproval: approval };
+      if (routeRef.current.page === 'Player') replaceRoute(next); else go(next);
+    },
+    async close(id) {
+      const current = routeRef.current;
+      if (current.page !== 'Player' || (id && current.remoteApproval?.id !== id)) return;
+      replaceRoute({ page: 'Home' });
+      // React unmounts the existing playback source before its queued release is drained.
+      await new Promise<void>(resolve => window.setTimeout(resolve, 50));
+      await playback.drain();
+    },
+    drain: () => playback.drain(),
+  });
+  useEffect(() => { remote?.route(route.page === 'Live TV' || route.page === 'Catch-up' || route.page === 'YouTube' ||
+    (route.page === 'Player' && route.selection?.kind !== 'movie' && route.selection?.kind !== 'series')); }, [remote, route.page, route.selection?.kind]);
   const [pendingFavorites, setPendingFavorites] = useState(new Map<string, boolean>());
   async function favorite(item: ServerItem) {
     if (item.kind === 'episode') return;
@@ -733,7 +758,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       returnFromFullscreen={route.returnFromLive ? back : undefined} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
     case 'Catch-up': content = <ServerCatchup {...action} initialChannel={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} episodeOrderKey={`media-hub-episode-order:${prefScope}`} />; break;
-    case 'Player': content = route.item && route.selection && <ServerVideo key={route.selection.kind} playback={playback} selection={route.selection} title={route.item.title} episode={route.episode} subtitle={route.subtitle} footerTitle={route.footerTitle}
+    case 'Player': content = route.item && route.selection && <ServerVideo key={route.remoteApproval?.id ?? route.selection.kind} playback={playback} remote={remote} remoteApproval={route.remoteApproval} selection={route.selection} title={route.item.title} episode={route.episode} subtitle={route.subtitle} footerTitle={route.footerTitle}
       goLive={route.goLiveItem ? () => go({ page: 'Live TV', item: route.goLiveItem }) : undefined} back={back}
       onCycle={route.selection.kind === 'series' ? direction => void cycleEpisode(direction) : undefined}
       backToHome={(browserTrail.current ? browserTrail.current.entries[browserTrail.current.index - 1] : stack.current.at(-1))?.route.page === 'Home'} />; break;
@@ -2341,7 +2366,8 @@ function useFullscreenState() {
   return active;
 }
 
-function ServerVideo({ playback, selection, title, episode, subtitle, footerTitle, goLive, live, back, onCycle }: {
+function ServerVideo({ playback, selection, title, episode, subtitle, footerTitle, goLive, live, back, onCycle, remote, remoteApproval }: {
+  remote?: RemotePlaybackController; remoteApproval?: RemoteApproval;
   playback: ServerPlayback; selection: Selection; title: string; episode?: string; subtitle?: string; footerTitle?: string;
   goLive?: () => void; back?: () => boolean; backToHome?: boolean;
   onCycle?: (direction: -1 | 1) => void;
@@ -2357,10 +2383,13 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
   const [options, setOptions] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideTimer = useRef<number | undefined>(undefined);
-  const source = useMemo(() => playback.source(selection), [playback, selection.kind, selection.id, selection.kind === 'series' ? selection.season : '', selection.kind === 'series' ? selection.episode : '', selection.kind === 'catchup' ? selection.date : '', selection.kind === 'catchup' ? selection.program : '']);
+  const source = useMemo(() => playback.source(selection, remoteApproval), [playback, remoteApproval, selection.kind, selection.id, selection.kind === 'series' ? selection.season : '', selection.kind === 'series' ? selection.episode : '', selection.kind === 'catchup' ? selection.date : '', selection.kind === 'catchup' ? selection.program : '']);
   const player = usePlayback(selection.kind === 'live' ? 'live' : 'video', selection.id, ref, full, 0, undefined, source, adapter);
   const state = player?.state;
   const send = player?.send;
+  const remoteOwner = useRef({});
+  useEffect(() => { const owner = remoteOwner.current; return () => remote?.detach(owner); }, [remote]);
+  useEffect(() => { if (remote && player && (selection.kind === 'movie' || selection.kind === 'series')) remote.observe({ owner: remoteOwner.current, selection, approval: remoteApproval, generation: player.generation, state: player.state, send: player.send }); }, [remote, player, selection, remoteApproval]);
   const [showGuide, setShowGuide] = useState(false);
   const selectionKey = JSON.stringify(selection);
   const [lastSelectionKey, setLastSelectionKey] = useState(selectionKey);
