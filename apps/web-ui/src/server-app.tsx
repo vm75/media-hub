@@ -6,6 +6,7 @@ import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { ServerApi, ServerError, itemKey, type BrowseOrder, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
+import { RemoteSettings } from './remote-settings';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
@@ -2321,13 +2322,13 @@ function ServerSettings({ api, bridge, grant, profile, profiles, switchProfile, 
   homeColor: string; onChangeHomeColor: (color: string) => void;
 }) {
   const [tab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
-  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab) setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
+  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{(bridge.remote ? [...settingsTabs, 'Remote control'] : settingsTabs).map(name => <Button selectOnFocus key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab) setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
     <section className="panel settings-main">
       {tab === 'Profile Management' ? (
         <ProfileManagement api={api} bridge={bridge} grant={grant} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} revision={revisions.parental} parentalChanged={parentalChanged} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} />
       ) : tab === 'Portal Management' ? (
         <PortalManagement api={api} parentalChanged={parentalChanged} revision={revisions.portals} parentalRevision={revisions.parental} retry={retry} refreshPortals={refreshProfiles} />
-      ) : tab === 'YouTube' ? <><h2>YouTube</h2><YouTubeSettings api={api} bridge={bridge} grant={grant} revision={revisions.youtube} /></> : tab === 'Local Library' ? <div className="list-page local-library">
+      ) : tab === 'Remote control' && bridge.remote ? <RemoteSettings api={api} remote={bridge.remote} grant={grant.id} profile={profile.id} /> : tab === 'YouTube' ? <><h2>YouTube</h2><YouTubeSettings api={api} bridge={bridge} grant={grant} revision={revisions.youtube} /></> : tab === 'Local Library' ? <div className="list-page local-library">
         <header className="management-heading"><div><h2>Local Library</h2><p className="muted">Manage media folders on the server.</p></div>
           <div className="tools"><Button primary disabled>+ Add Folder</Button><Button disabled><RefreshCw size={16} /> Scan all</Button></div></header>
         <Empty>Local Library folder configuration, scanning, and playback are scheduled for A5.8.</Empty>

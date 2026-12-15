@@ -87,6 +87,7 @@ class RemoteService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "disable") {
+            runCatching { foreground() }
             disable(null, null)
             return START_NOT_STICKY
         }
@@ -410,7 +411,7 @@ class RemoteService : Service() {
         val c = config ?: return
         if (!sendHost(RemoteIpc.DELIVER, Bundle().apply {
             putString("id", command.id); putString("action", command.action); putString("payload", command.payload.toString())
-            putLong("expires", command.expires); putString("grantRef", c.grantRef); putLong("profile", c.profile)
+            putLong("expires", command.expires); putString("epoch", epoch); putString("grantRef", c.grantRef); putLong("profile", c.profile)
         })) finish("failed", "no_active_player")
     }
     private fun schedule(command: RemoteProtocol.Command) {

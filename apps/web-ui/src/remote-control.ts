@@ -5,7 +5,7 @@ export type RemoteStatus = {
   enabled: boolean; connected?: boolean; backgroundLaunch?: boolean; name?: string;
   deviceId?: string; boot?: boolean; profileId?: number; error?: string; pendingRevocation?: boolean;
 };
-export type RemoteCommand = { requestId: string; action: string; payload: Record<string, unknown>; remainingMs: number };
+export type RemoteCommand = { requestId: string; action: string; payload: Record<string, unknown>; remainingMs: number; epoch?: string };
 export type RemoteSnapshot = { epoch: string; state: string; muted: boolean; position_ms: number; duration_ms: number; media: Selection | null };
 type Result = 'succeeded' | 'failed' | 'unknown';
 export interface RemoteBridge {
@@ -166,7 +166,7 @@ export class RemotePlaybackController {
       }
       return;
     }
-    if (!v || !v.generation || !eligible(v.selection) || ['error', 'released', 'ended', 'loading'].includes(v.state.status)) {
+    if (!v || command.epoch !== String(v.generation) || !v.generation || !eligible(v.selection) || ['error', 'released', 'ended', 'loading'].includes(v.state.status)) {
       this.finish(p, 'failed', 'no_active_player'); return;
     }
     p.owner = v.owner; p.generation = v.generation;

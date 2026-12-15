@@ -74,7 +74,7 @@ function Appearance() {
   </div>;
 }
 
-const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance'] as const;
+const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance', 'Remote control'] as const;
 export function SettingsPage() {
   const { route, go, state, setState, setModal } = useSession();
   const requested = route[0] === 'profiles' ? 'Profile Management' : route[0] === 'portals' ? 'Portal Management' : route[1];
@@ -86,6 +86,7 @@ export function SettingsPage() {
       {tab === 'Profile Management' && <Profiles />}
       {tab === 'Local Library' && <LocalLibrary />}
       {tab === 'Appearance' && <Appearance />}
+      {tab === 'Remote control' && <RemoteControlPreview />}
       {tab === 'YouTube' && <><h2>YouTube</h2><p className="muted">One Google account for YouTube subscriptions on this server.</p><div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong><small>{state.google ? 'viewer@example.com' : 'No account connected'}</small><small className={state.google ? 'good' : 'muted'}><MaterialIcon name="circle" className="status-dot" />{state.google ? 'Connected' : 'Disconnected'}</small></div>
         <Button onClick={() => state.google ? setState(current => ({ ...current, google: false })) : setModal({ type: 'google' })}>{state.google ? 'Disconnect' : 'Connect Google'}</Button></div>
         <Button onClick={() => go('pair')}>Link with TV code</Button>
@@ -437,4 +438,19 @@ export function ModalView({ modal }: { modal: Modal }) {
       <footer><Button onClick={close}>Cancel</Button><Button primary type="submit">Save</Button></footer>
     </form>
   </Dialog>;
+}
+
+function RemoteControlPreview() {
+  const [enabled, setEnabled] = useState(false);
+  const [name, setName] = useState('Living Room');
+  const [boot, setBoot] = useState(false);
+  const [permission, setPermission] = useState(false);
+  return <div className="list-page"><ManagementHeading title="Remote control" subtitle="Allow authorized agents to play media on this TV. Disabled by default." />
+    <div className="panel portal"><div><h3>{enabled ? 'Enabled' : 'Disabled'}</h3><p className={enabled ? 'good' : 'muted'}>{enabled ? '● Connected' : 'Not connected'}</p><p className="muted">A foreground notification remains active while enabled.</p></div><Button primary={!enabled} disabled={!name.trim()} onClick={() => setEnabled(!enabled)}>{enabled ? 'Disable' : 'Enable remote control'}</Button></div>
+    <div className="panel portal"><label>TV name<input value={name} maxLength={128} onChange={e => setName(e.target.value)} /></label><Button disabled={!enabled || !name.trim()}>Save name</Button></div>
+    <div className="panel portal"><div><h3>Background launch</h3><p className="muted">{permission ? 'Permission available' : 'Permission required to launch from another app'}</p></div><Button onClick={() => setPermission(!permission)}>Open permission settings</Button></div>
+    <div className="panel portal"><div><h3>Start after reboot</h3><p className="muted">Optional; Android and TV firmware may restrict automatic startup.</p></div><Button aria-pressed={boot} onClick={() => setBoot(!boot)}>{boot ? 'On' : 'Off'}</Button></div>
+    {enabled && <div className="panel portal"><div><h3>Device credential</h3><p className="muted">Rotate this TV's private credential without displaying it.</p></div><Button>Rotate credential</Button></div>}
+    <p className="muted">An administrator must grant each agent access to this device and profile. Parental controls remain locked for remote requests.</p>
+  </div>;
 }

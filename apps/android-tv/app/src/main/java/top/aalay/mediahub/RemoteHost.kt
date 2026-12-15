@@ -67,7 +67,7 @@ internal class RemoteHost(private val activity: Activity) {
                     approval = Approval(id, deadline)
                     launchId = null
                     val sent = postUi(JSONObject().put("remoteCommand", JSONObject().put("requestId", id)
-                        .put("action", action).put("payload", payload)
+                        .put("action", action).put("payload", payload).put("epoch", msg.data.getString("epoch").orEmpty())
                         .put("remainingMs", (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))))
                     if (!sent) { approval = null; sendResult(id, "failed", "no_active_player") }
                 }
