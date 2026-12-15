@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 21 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 22 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -231,6 +231,11 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             kind TEXT NOT NULL,id TEXT NOT NULL,session INTEGER UNIQUE,receipt TEXT,
             eligible INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(profile,kind,id));
             PRAGMA user_version=21;")?;
+        tx.commit()?;
+    }
+    if version < 22 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch(include_str!("remote-schema.sql"))?;
         tx.commit()?;
     }
     Ok(())
@@ -584,7 +589,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),21);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),22);
     }
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {

@@ -94,3 +94,7 @@ The episode reset requires complete cached coverage. One SQLite transaction clea
 ### Watch Next membership
 
 Series and YouTube subscriptions use explicit profile preferences. Existing explicit series additions remain tracked unless hidden. Earlier playback and automatic subscription inclusion no longer imply membership. Watch and progress records remain independent of membership. Home computes its next item from ordered episode or upload data and the profile's watch flags. Independently queued YouTube videos retain their existing expiration.
+
+## Schema v22 — remote credential storage foundation
+
+The additive migration stores Android TV installation identities, owner binding and optional password-session digest, device and agent credential digests, revocation generations and explicit device/profile agent permissions. It stores no plaintext bearer secrets, command payloads, playback state or viewing history. Storage alone does not enable enrollment, socket authentication or MCP; those require the server integration in A5.6.

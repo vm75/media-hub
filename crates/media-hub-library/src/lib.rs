@@ -5,6 +5,8 @@ mod personalization;
 mod parental;
 mod services;
 mod transfers;
+mod remote;
+pub use remote::*;
 pub use epg::*;
 pub use personalization::*;
 pub use services::*;
