@@ -66,14 +66,26 @@ internal class RemoteStore(context: Context) {
         require(cipher.iv.size == 12)
         write(encrypted, cipher.iv + cipher.doFinal(config.json().toString().toByteArray(Charsets.UTF_8)))
     }
-    fun clear() { encrypted.delete() }
+    fun clear() { encrypted.delete(); check(!encrypted.baseFile.exists()) }
     fun publish(status: JSONObject) { write(public, status.toString().toByteArray(Charsets.UTF_8)) }
     companion object {
         fun status(context: Context): JSONObject = runCatching {
             val file = AtomicFile(context.filesDir.resolve("remote-control-status-v1.json"))
             val bytes = file.readFully()
             require(bytes.size <= 8192)
-            JSONObject(String(bytes, Charsets.UTF_8)).put("connected", false)
+            JSONObject(String(bytes, Charsets.UTF_8)).apply {
+                put("connected", false)
+                put("revoking", false)
+                // Recover from process death between erasing the secret and publishing status.
+                if (!context.filesDir.resolve("remote-control-v1.enc").exists() && optBoolean("enabled")) {
+                    val device = optString("deviceId")
+                    val pending = optJSONArray("pendingRevocations") ?: org.json.JSONArray()
+                    if (RemoteProtocol.secret.matches(device)) pending.put(device)
+                    put("pendingRevocations", pending)
+                    put("enabled", false); put("boot", false)
+                    put("error", "Disabled locally; confirm server revocation")
+                }
+            }
         }.getOrElse { JSONObject().put("enabled", false).put("connected", false) }
     }
 }
