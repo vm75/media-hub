@@ -274,9 +274,9 @@ class RemoteIntegration(unittest.TestCase):
                             nonlocal active_lease
                             issued = time.monotonic()
                             receipt = tool(name, args)
-                            self.assertEqual(tool(name,args)["request_id"], receipt["request_id"])
                             msg = json.loads(first.recv(timeout=5))
                             dispatch_latencies_ms.append((time.monotonic() - issued) * 1000)
+                            self.assertEqual(tool(name,args)["request_id"], receipt["request_id"])
                             self.assertEqual(msg["type"],"command")
                             self.assertEqual(msg["action"], expected_action)
                             self.assertEqual(msg["request_id"], receipt["request_id"])
