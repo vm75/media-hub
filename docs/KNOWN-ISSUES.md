@@ -20,4 +20,6 @@ A4 is accepted for progression on December 9, 2026. The owner reported most work
 | A5.1-K02 | Opening YouTube from the Android TV sidebar can focus the filter and open the on-screen keyboard over the feed. Back dismisses the keyboard. | Place initial focus on a browse control and keep the filter reachable by the remote. |
 | A5.1-K03 | SmartTube F-Droid opens correctly on Chromecast, but the selected video remained unwatched in Stalker TV after returning. | Trace the Android handoff acknowledgement and watched update when SmartTube takes focus. |
 
+| A5.6-K01 | Owner reports Remote control settings layout remains poor after the follow-up redesign. | Revise shared TV settings layout and matching mockup; physically verify appearance and D-pad focus before acceptance. See [A5.6 retest](A5.6-VERIFICATION.md#owner-retest-after-follow-up-fixes--december-15-2026). |
+
 See [A4 acceptance](A4-VERIFICATION.md#acceptance), [A3 remaining release checks](A3-VERIFICATION.md#remaining-release-verification), and [roadmap](ROADMAP.md). See the [A5.1 validation record](A5.1-VERIFICATION.md#deployment-validation--december-9-2026) for the YouTube checks.
