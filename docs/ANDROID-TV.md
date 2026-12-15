@@ -25,7 +25,7 @@ apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnit
 
 Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.
 
-The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
+The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. Standard debug and release builds target `arm64-v8a`, and release APKs omit the bundled A1 fixture media assets. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
 ### Android Studio emulator (local development)
 
