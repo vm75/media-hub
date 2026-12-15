@@ -2,7 +2,7 @@ name: Android TV
 on:
   workflow_dispatch:
   push:
-    branches: [main, a3-android-tv-core]
+    branches: [main, a3-android-tv-core, a5.6]
     paths: &tv_paths
       - 'apps/android-tv/**'
       - 'apps/web-ui/**'

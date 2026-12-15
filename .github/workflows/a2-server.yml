@@ -1,7 +1,7 @@
 name: A2 server
 on:
   push:
-    branches: [main, a2-server-foundation, a3-android-tv-core]
+    branches: [main, a2-server-foundation, a3-android-tv-core, a5.6]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -50,3 +50,4 @@ jobs:
           cargo build --locked -p media-hub-server
           uv run --no-project python tests/a2_server_integration.py
           uv run --no-project python tests/a5_5_native_env.py
+          uv run --script tests/a56_remote_integration.py -v

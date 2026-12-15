@@ -1,7 +1,7 @@
 name: Browser client
 on:
   push:
-    branches: [main, a4-browser-client-foundation]
+    branches: [main, a4-browser-client-foundation, a5.6]
     paths: &browser_paths
       - 'apps/web-ui/**'
       - 'crates/**'

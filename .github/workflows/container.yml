@@ -1,7 +1,7 @@
 name: Container deployment
 on:
   push:
-    branches: [main]
+    branches: [main, a5.6]
     paths: &container_paths
       - 'Containerfile'
       - 'compose.yaml'
