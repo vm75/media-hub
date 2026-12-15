@@ -408,7 +408,10 @@ class RemoteIntegration(unittest.TestCase):
                         rotated_socket.send(json.dumps({"v":1,"type":"playback_state","scope_id":rotated_scope,"sequence":1,
                             "playback_generation":1,"state":"idle","muted":False,"position_ms":0,
                             "duration_ms":0,"media":None,"ready":True}))
-                    admin("revoke_device",device=tv["client_id"])
+                    with ws(tv) as revoked_socket:
+                        register(revoked_socket, tv)
+                        admin("revoke_device",device=tv["client_id"])
+                        with self.assertRaises(Exception): revoked_socket.recv(timeout=7)
                     with self.assertRaises(Exception): ws(tv).close()
                 finally:
                     for client in sdk_clients.values(): client.close()
