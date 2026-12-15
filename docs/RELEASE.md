@@ -31,8 +31,8 @@ The last three commands prompt for values. Do not put these secrets in .env, Git
 After accepting A5.5, choose the intended release version. For the first 0.1.0 release, if unused, no bump is necessary. For later releases, e.g. 0.2.0:
 
 ```sh
-python3 scripts/version.py --set 0.2.0
-python3 scripts/version.py --check
+uv run --no-project python scripts/version.py --set 0.2.0
+uv run --no-project python scripts/version.py --check
 git diff
 ```
 
@@ -41,7 +41,7 @@ The helper synchronizes Rust, Python, web/mockup manifests and lockfiles and And
 ```sh
 git switch main
 git pull --ff-only
-python3 scripts/version.py --check
+uv run --no-project python scripts/version.py --check
 version="$(cat VERSION)"
 git tag -a "v$version" -m "Media Hub v$version"
 git push origin "v$version"
