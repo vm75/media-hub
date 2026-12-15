@@ -115,13 +115,35 @@ class RemoteIntegration(unittest.TestCase):
                     path.write_text(json.dumps(data)); path.chmod(0o600)
                 binary = Path("target/debug/media-hub-server").resolve()
                 env = {k: v for k, v in os.environ.items() if not k.startswith("MEDIA_HUB_")}
-                env.update(MEDIA_HUB_REMOTE_ENABLED="true", MEDIA_HUB_MCP_ENABLED="true", MEDIA_HUB_REMOTE_HOST=listen)
                 def admin(action, **args):
                     result = subprocess.run([binary, "--remote-admin", config], input=json.dumps(dict(action=action, **args)),
                                             text=True, capture_output=True, cwd=root, env=env, timeout=15, check=True)
                     return json.loads(result.stdout)
                 agent = admin("create_agent", label="Integration")
                 other = admin("create_agent", label="Isolated")
+                defaults = subprocess.Popen([binary, config], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                try:
+                    deadline = time.monotonic() + 20
+                    while True:
+                        self.assertIsNone(defaults.poll())
+                        try:
+                            with urlopen("http://" + listen + "/api/v1/health", timeout=2) as response:
+                                self.assertEqual(json.load(response)["status"], "ready")
+                            break
+                        except (URLError, TimeoutError):
+                            self.assertLess(time.monotonic(), deadline); time.sleep(.1)
+                    for path in ("/mcp", "/api/v1/remote/ws"):
+                        with self.assertRaises(HTTPError) as disabled:
+                            urlopen("http://" + listen + path, timeout=2)
+                        self.assertEqual(disabled.exception.code, 404)
+                finally:
+                    defaults.terminate()
+                    try: defaults.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        defaults.kill(); defaults.communicate()
+                        self.fail("Default-off server failed graceful shutdown")
+                self.assertEqual(defaults.returncode, 0)
+                env.update(MEDIA_HUB_REMOTE_ENABLED="true", MEDIA_HUB_MCP_ENABLED="true", MEDIA_HUB_REMOTE_HOST=listen)
                 process = subprocess.Popen([binary, config], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
                 sdk_clients = {}
                 try:
