@@ -6,6 +6,9 @@ test.beforeEach(async ({ page }) => {
     const w = window as any;
     const requests: any[] = [], commands: any[] = [];
     let favorite = false;
+    let remoteStatus = { enabled: false, connected: false, name: 'Living Room', boot: false,
+      backgroundLaunch: false, deviceId: '', pendingRevocations: [] as string[] };
+    let holdRemote = false;
     const profiles: any[] = JSON.parse(localStorage.getItem('test-profiles') ?? 'null') ??
       [{ id: 1, account: 'test', client: 'tv', name: 'Test profile', default: true }];
     let hidden = false;
@@ -41,7 +44,7 @@ test.beforeEach(async ({ page }) => {
     ];
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
-    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
+    w.a3Test = { requests, commands, holdRemote() { holdRemote = true; }, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
       requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
@@ -73,6 +76,23 @@ test.beforeEach(async ({ page }) => {
           data: JSON.stringify({ requestId: request.requestId, error: 'No compatible YouTube app' })
         }))); return;
       }
+      if (request.type === 'remoteStatus' || request.type === 'remoteReady') { reply(remoteStatus); return; }
+      if (['remoteEnable','remoteDisable','remoteRename','remoteRotate','remoteBoot','remotePermission'].includes(request.type)) {
+        const finish = () => {
+          switch (request.type) {
+            case 'remoteEnable': remoteStatus = { ...remoteStatus, enabled: true, connected: true,
+              name: request.name, boot: request.boot, deviceId: 'd'.repeat(64) }; break;
+            case 'remoteDisable': remoteStatus = { ...remoteStatus, enabled: false, connected: false,
+              boot: false, deviceId: '', pendingRevocations: ['d'.repeat(64)] }; break;
+            case 'remoteRename': remoteStatus = { ...remoteStatus, name: request.name }; break;
+            case 'remoteBoot': remoteStatus = { ...remoteStatus, boot: request.boot }; break;
+            case 'remotePermission': remoteStatus = { ...remoteStatus, backgroundLaunch: true }; break;
+          }
+          reply(remoteStatus);
+        };
+        if (holdRemote) { holdRemote = false; w.a3Test.releaseRemote = finish; } else finish();
+        return;
+      }
       if (request.type !== 'request') { reply({}); return; }
       const url = new URL(request.path, 'https://example.test');
       const path = url.pathname.replace('/api/v1/', '');
@@ -84,7 +104,7 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -2410,4 +2430,38 @@ test('Downloads returns focus to the selected tab after deleting its last row', 
   await dialog.getByRole('button', {name:'Delete',exact:true}).click();
   await expect(completed).toHaveText('Completed (0)');
   await expect(completed).toBeFocused();
+});
+
+test('remote settings retain D-pad focus through asynchronous operations and local disable', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-nav').getByRole('button', { name: 'Remote control', exact: true }).click();
+  const panel = page.locator('.remote-settings');
+  const activate = async (id: string) => {
+    const button = panel.locator(`[data-focus-id="${id}"]`);
+    await expect(button).toBeEnabled();
+    await page.evaluate(() => (window as any).a3Test.holdRemote());
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await expect(button).toBeFocused();
+    await page.evaluate(() => (window as any).a3Test.releaseRemote());
+    await expect(button).toBeEnabled();
+    await expect(button).toBeFocused();
+  };
+  await activate('remote-toggle');
+  await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
+  await panel.getByRole('textbox', { name: 'TV name' }).fill('Den');
+  await activate('remote-name');
+  await activate('remote-boot');
+  await expect(panel.getByRole('button', { name: 'On', exact: true })).toBeFocused();
+  await activate('remote-rotate');
+  await activate('remote-permission');
+  await expect(panel.getByText('Permission available', { exact: true })).toBeVisible();
+  await activate('remote-toggle');
+  await expect(panel.getByRole('button', { name: 'Enable remote control' })).toBeFocused();
+  await expect(panel.getByText('Server revocation not confirmed.')).toBeVisible();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeVisible();
+  await activate('remote-toggle');
+  await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
 });
