@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
@@ -32,17 +33,27 @@ private fun newerRelease(candidate: String, installed: String): Boolean {
 
 internal data class Release(val version: String, val url: String, val size: Long, val sha256: String)
 
-internal fun parseRelease(metadata: String, installed: String): Release? {
+private val ABI_NAME = Regex("[a-z0-9][a-z0-9_-]*")
+
+internal fun parseRelease(metadata: String, installed: String, supportedAbis: List<String>): Release? {
     val release = JSONObject(metadata)
     require(!release.getBoolean("draft") && !release.getBoolean("prerelease"))
     val tag = release.getString("tag_name")
     require(tag.startsWith("v"))
     val version = tag.substring(1)
     if (!newerRelease(version, installed)) return null
-    val name = "media-hub-$tag.apk"
-    val assets = release.getJSONArray("assets")
-    val apk = requireNotNull((0 until assets.length()).map { assets.getJSONObject(it) }
-        .singleOrNull { it.getString("name") == name })
+    val assetsJson = release.getJSONArray("assets")
+    val assets = (0 until assetsJson.length()).map { assetsJson.getJSONObject(it) }
+    val candidates = supportedAbis.asSequence()
+        .map(String::trim)
+        .filter { ABI_NAME.matches(it) }
+        .distinct()
+        .map { "media-hub-$tag-$it.apk" }
+        .plus("media-hub-$tag.apk")
+    val name = requireNotNull(candidates.firstOrNull { candidate ->
+        assets.any { it.getString("name") == candidate }
+    })
+    val apk = requireNotNull(assets.singleOrNull { it.getString("name") == name })
     val digest = apk.getString("digest")
     require(digest.matches(Regex("sha256:[0-9a-f]{64}")))
     val size = apk.getLong("size")
@@ -122,7 +133,7 @@ internal class TvUpdates(private val activity: Activity) {
     fun check() {
         if (active != null) return
         fetch("https://api.github.com/repos/vm75/media-hub/releases/latest", "Checking GitHub for updates…", { body ->
-            parseRelease(body.string(), installed.versionName!!)
+            parseRelease(body.string(), installed.versionName!!, Build.SUPPORTED_ABIS.toList())
         }) { update ->
             if (update == null) prompt("Media Hub is up to date.")
             else prompt("Version ${update.version} is available on GitHub. Download this update?", "Download") {

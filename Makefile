@@ -49,5 +49,5 @@ apk-emulator-install:
 # Requires a private release keystore and Android SDK build-tools 36.0.0.
 apk-release:
 	npm --prefix apps/web-ui ci
-	apps/android-tv/gradlew -p apps/android-tv :app:assembleRelease
+	apps/android-tv/gradlew -p apps/android-tv -PmediaHubSplitAbis=true :app:assembleRelease
 	bash scripts/sign-release-apk.sh

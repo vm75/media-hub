@@ -10,7 +10,7 @@ Select **Check for app updates** on the connection screen or under **Settings**.
 2. If prompted, open Android settings and allow Media Hub to install apps from this source. Return to Media Hub. Device policy may restrict this permission.
 3. Confirm the update in Android’s package installer. Reopen Media Hub and check the installed version. You can disable the installation permission again.
 
-The updater requires the exact [release APK name](RELEASE.md), GitHub asset size and SHA-256 digest, matching package and signer, and a higher Android version code. The download uses the app’s private cache. Only the verified APK is shared with the installer through a temporary read grant. An APK signed with the debug key cannot be upgraded in place with the production key.
+The updater selects the release asset matching the device’s highest-priority supported ABI from `Build.SUPPORTED_ABIS` (falling back to the legacy unsplit filename if needed), and requires the exact [release APK name](RELEASE.md), GitHub asset size and SHA-256 digest, matching package and signer, and a higher Android version code. The download uses the app’s private cache. Only the verified APK is shared with the installer through a temporary read grant. An APK signed with the debug key cannot be upgraded in place with the production key.
 
 Versions without this button, including v0.1.1, need a one-time manual installation of the first release that includes it. Use the same signing key to retain app data.
 
@@ -25,7 +25,7 @@ apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnit
 
 Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.
 
-The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`. Standard debug and release builds target `arm64-v8a`, and release APKs omit the bundled A1 fixture media assets. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
+The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`, which includes `armeabi-v7a` and `arm64-v8a`. Split release builds (`make apk-release` and tagged releases via `-PmediaHubSplitAbis=true`) produce separate `armeabi-v7a` and `arm64-v8a` APKs and omit the bundled A1 fixture media assets. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
 ### Android Studio emulator (local development)
 

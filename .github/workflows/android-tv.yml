@@ -46,13 +46,14 @@ jobs:
         run: bash scripts/gradle-ci.sh :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - name: Verify release signing with an ephemeral key
         run: |
-          bash scripts/gradle-ci.sh :app:assembleRelease
+          bash scripts/gradle-ci.sh -PmediaHubSplitAbis=true :app:assembleRelease
           export MEDIA_HUB_ANDROID_KEYSTORE="$RUNNER_TEMP/test-release.jks"
           export MEDIA_HUB_ANDROID_KEY_ALIAS=test-release
           export MEDIA_HUB_ANDROID_STORE_PASSWORD=fixture-password
           export MEDIA_HUB_ANDROID_KEY_PASSWORD=fixture-password
           keytool -genkeypair -keystore "$MEDIA_HUB_ANDROID_KEYSTORE" -storepass:env MEDIA_HUB_ANDROID_STORE_PASSWORD -keypass:env MEDIA_HUB_ANDROID_KEY_PASSWORD -alias "$MEDIA_HUB_ANDROID_KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 2 -dname "CN=CI fixture"
           bash scripts/sign-release-apk.sh
+          (cd apps/android-tv/app/build/outputs/apk/release && sha256sum -c app-armeabi-v7a-release.apk.sha256 app-arm64-v8a-release.apk.sha256)
       - name: Record APK checksum
         run: |
           cd apps/android-tv/app/build/outputs/apk/debug

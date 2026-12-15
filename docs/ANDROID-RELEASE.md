@@ -24,17 +24,19 @@ export MEDIA_HUB_ANDROID_KEY_ALIAS=media-hub
 make apk-release
 ```
 
-GitHub Actions also builds the signed release APK on version tags and attaches it and its checksum to GitHub Releases. Configure the signing secrets in [release setup](RELEASE.md) before pushing a release tag. The signing tool prompts for passwords (for unattended signing, inject MEDIA_HUB_ANDROID_STORE_PASSWORD and MEDIA_HUB_ANDROID_KEY_PASSWORD through a private secret manager; do not put them in Git or the shared server .env). The target compiles the shared UI and release APK, aligns, signs, verifies the certificate and writes:
-- apps/android-tv/app/build/outputs/apk/release/app-release.apk
-- apps/android-tv/app/build/outputs/apk/release/app-release.apk.sha256
+GitHub Actions also builds signed per-ABI release APKs on version tags and attaches them and their checksums to GitHub Releases. Configure the signing secrets in [release setup](RELEASE.md) before pushing a release tag. The signing tool prompts for passwords (for unattended signing, inject MEDIA_HUB_ANDROID_STORE_PASSWORD and MEDIA_HUB_ANDROID_KEY_PASSWORD through a private secret manager; do not put them in Git or the shared server .env). The target compiles the shared UI and split release APKs, aligns, signs, verifies the certificate and writes:
+- apps/android-tv/app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+- apps/android-tv/app/build/outputs/apk/release/app-armeabi-v7a-release.apk.sha256
+- apps/android-tv/app/build/outputs/apk/release/app-arm64-v8a-release.apk
+- apps/android-tv/app/build/outputs/apk/release/app-arm64-v8a-release.apk.sha256
 
-Verify the checksum from the output directory and deploy to the selected TV:
+Verify the checksums from the output directory, check the target device ABI (`adb -s DEVICE_SERIAL shell getprop ro.product.cpu.abilist`, e.g. `armeabi-v7a` on 32-bit Chromecast with Google TV), and deploy the matching APK:
 
 ```sh
 cd apps/android-tv/app/build/outputs/apk/release
-sha256sum -c app-release.apk.sha256
+sha256sum -c app-armeabi-v7a-release.apk.sha256 app-arm64-v8a-release.apk.sha256
 adb devices
-adb -s DEVICE_SERIAL install -r app-release.apk
+adb -s DEVICE_SERIAL install -r app-armeabi-v7a-release.apk
 ```
 
 A debug-signed installation cannot be upgraded by a different release key. Confirm the release certificate, then uninstall the debug package (this clears local app settings and connection credentials) only if necessary, and install the signed APK. Server-side data remains intact. Subsequent releases signed by the same key support in-place updates. Test remote navigation, playback, reconnection and YouTube on the physical device. Do not distribute unsigned or debug APKs as releases.

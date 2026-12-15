@@ -3,8 +3,12 @@ plugins {
     id 'org.jetbrains.kotlin.android' version '2.2.21'
 }
 
-// Optional local emulator build: keep its outputs separate from standard APKs.
+// Optional local emulator or split-ABI release build configuration:
 def emulatorAbi = providers.gradleProperty('mediaHubEmulatorAbi').orNull
+def splitAbis = providers.gradleProperty('mediaHubSplitAbis').orNull == 'true'
+if (emulatorAbi != null && splitAbis) {
+    throw new GradleException('mediaHubEmulatorAbi cannot be combined with mediaHubSplitAbis')
+}
 if (emulatorAbi != null) {
     if (!(emulatorAbi in ['x86', 'x86_64'])) {
         throw new GradleException('mediaHubEmulatorAbi must be x86 or x86_64')
@@ -20,9 +24,27 @@ android {
         applicationId 'top.aalay.mediahub'
         minSdk 26
         targetSdk 36
-        versionCode 5
-        versionName '0.1.4'
-        ndk { abiFilters(emulatorAbi ?: 'arm64-v8a') }
+        versionCode 6
+        versionName '0.1.5'
+        if (!splitAbis) {
+            ndk {
+                if (emulatorAbi != null) {
+                    abiFilters emulatorAbi
+                } else {
+                    abiFilters 'armeabi-v7a', 'arm64-v8a'
+                }
+            }
+        }
+    }
+    if (splitAbis) {
+        splits {
+            abi {
+                enable true
+                reset()
+                include 'armeabi-v7a', 'arm64-v8a'
+                universalApk false
+            }
+        }
     }
     // Compress native VLC libraries so APK downloads stay small; Android extracts the ABI at install.
     packaging.jniLibs.useLegacyPackaging = true

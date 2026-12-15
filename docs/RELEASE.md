@@ -49,7 +49,7 @@ git push origin "v$version"
 
 A pushed stable version tag matching VERSION triggers the release workflow. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
 - ghcr.io/vm75/media-hub and docker.io/vm75/media-hub: exact version, v-prefixed version, latest, and full commit SHA tags (Linux amd64).
-- GitHub Releases: media-hub-vMAJOR.MINOR.PATCH.apk and its .sha256 file.
+- GitHub Releases: `media-hub-vMAJOR.MINOR.PATCH-armeabi-v7a.apk`, `media-hub-vMAJOR.MINOR.PATCH-arm64-v8a.apk`, and their `.sha256` files.
 
 Release tags are immutable; never move or reuse them. Publish versions in increasing order; latest follows the most recently published stable tag. Pin the exact version on deployment hosts. On a failed run, fix missing credentials and rerun the failed jobs from Actions; do not retag a different commit. Registry pushes and GitHub Releases are separate services, so a failure may leave some artifacts already published. Check both registries and the GitHub release before announcing availability.
 
