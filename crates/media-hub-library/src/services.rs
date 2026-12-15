@@ -426,8 +426,15 @@ impl Library {
         tx.commit()
     }
 
+    pub fn series_complete(&self, profile: i64, series: &str) -> Result<bool> {
+        Ok(self.db.query_row(
+            "SELECT c.complete FROM series_coverage c JOIN profiles p ON p.account=c.account WHERE p.id=?1 AND c.series=?2",
+            params![profile, series], |r| r.get(0),
+        ).optional()?.unwrap_or(false))
+    }
+
     pub fn series_status(&self, profile: i64, series: &str) -> Result<SeriesStatus> {
-        let complete = self.db.query_row("SELECT c.complete FROM series_coverage c JOIN profiles p ON p.account=c.account WHERE p.id=?1 AND c.series=?2",params![profile,series],|r|r.get(0)).optional()?.unwrap_or(false);
+        let complete = self.series_complete(profile, series)?;
         let favorite_join = self.favorite_join("p.id", "e.account", "'episode'", "i.watch_id");
         let mut stmt = self.db.prepare(&format!("SELECT e.season,e.id,i.watch_id,e.title,e.season_order,e.episode_order,COALESCE(w.watched,0),COALESCE(w.position,0),f.id IS NOT NULL
             FROM profiles p JOIN series_episodes e ON e.account=p.account

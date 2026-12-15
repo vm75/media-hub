@@ -1,12 +1,12 @@
 //! Server-owned, account-scoped transfer queue. Clients never supply a path or URL.
 use crate::{api::{self, Error, Result}, media, state::{App, Grant, Shared}};
 use axum::{body::Body, extract::{Path, State}, http::{header, HeaderMap, StatusCode}, response::{IntoResponse, Response}, Json};
-use media_hub_core::{Command, Episode, Selection, transfers::Transfers};
-use media_hub_library::{Transfer, TransferState, TransferTarget};
+use media_hub_core::{Selection, transfers::Transfers};
+use media_hub_library::{Entry, Transfer, TransferState, TransferTarget};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::time::Duration;
-use tokio::{io::{AsyncReadExt, AsyncSeekExt}, sync::oneshot};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 fn worker<'a>(app: &'a Shared, grant: &Grant) -> Result<&'a Transfers> {
     app.transfers.get(&grant.account).ok_or_else(Error::forbidden)
@@ -89,11 +89,14 @@ pub async fn enqueue(State(app): State<Shared>, headers: HeaderMap, Json(q): Jso
         || (q.episode.is_some() && q.season.is_none())
         || q.season.as_deref().is_some_and(|id| !api::identifier(id))
         || q.episode.as_deref().is_some_and(|id| !api::identifier(id)) { return Err(Error::invalid()); }
-    let mut entry = if q.kind == "catchup" {
+    let entry = if q.kind == "catchup" {
         media::archive_channel(&app, &grant, &q.id).await?
     } else {
         media::visible(&app, &grant, &q.kind, &q.id).await?
     };
+    if q.kind == "series" {
+        return enqueue_series(&app, grant, q, entry).await;
+    }
     let portal = app.portal(&grant);
     let mut connection = portal.lock().await?;
     portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
@@ -106,38 +109,49 @@ pub async fn enqueue(State(app): State<Shared>, headers: HeaderMap, Json(q): Jso
         app.events.publish(grant.account, None, "transfers");
         return Ok(Json(json!({"id":id})));
     }
-    let episode = if q.kind == "series" {
-        let movie = media::series_id(&entry);
-        if let (Some(season),Some(id)) = (q.season.as_ref(),q.episode.as_ref()) {
-            let (reply,done) = oneshot::channel();
-            portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),None,reply)).map_err(|_|Error::portal())?;
-            let seasons = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-            let season_row = seasons.into_iter().find(|row| &row.id == season).ok_or_else(Error::missing)?;
-            let (reply,done) = oneshot::channel();
-            portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),Some(season.clone()),reply)).map_err(|_|Error::portal())?;
-            let rows = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-            let row = rows.into_iter().find(|row| &row.id == id).ok_or_else(Error::missing)?;
-            entry.item.title = format!("{} · {} · {}",entry.item.title,season_row.title,row.title);
-            entry.item.kind = "episode".into();
-            Some(Episode { movie, season:season.clone(), id:id.clone(), number:row.number })
-        } else {
-            let season = if let Some(season) = q.season {
-                let (reply,done) = oneshot::channel();
-                portal.commands.send(Command::SeriesEntries(grant.profile,movie.clone(),None,reply)).map_err(|_|Error::portal())?;
-                let rows = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-                let row = rows.into_iter().find(|row| row.id == season).ok_or_else(Error::missing)?;
-                Some((row.id,row.title))
-            } else { None };
-            let (reply,done) = oneshot::channel();
-            portal.commands.send(Command::SeriesDownload { account:portal.key.clone(),movie,title:entry.item.title,season,reply }).map_err(|_|Error::portal())?;
-            let count = done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-            app.events.publish(grant.account,None,"transfers");
-            return Ok(Json(json!({"added":count})));
-        }
-    } else { None };
-    let id = worker.enqueue(portal.key.clone(),Selection { entry, episode }).await.map_err(|_|Error::conflict())?;
-    app.events.publish(grant.account,None,"transfers");
+    let id = worker.enqueue(portal.key.clone(), Selection { entry, episode: None }).await.map_err(|_| Error::conflict())?;
+    app.events.publish(grant.account, None, "transfers");
     Ok(Json(json!({"id":id})))
+}
+
+async fn enqueue_series(app: &Shared, grant: Grant, query: Enqueue, entry: Entry) -> Result<Json<Value>> {
+    let movie = media::series_id(&entry);
+    let account = app.portal(&grant).key.clone();
+    let profile = grant.profile;
+    let cached_movie = movie.clone();
+    let complete = app.reads.run(move |db| db.series_complete(profile, &cached_movie))
+        .await.map_err(|_| Error::internal())?;
+    if !complete {
+        // Reuse the metadata refresh so a cold download yields to playback
+        // between pages just as opening the series does.
+        media::refresh_series(app.clone(), grant.clone(), movie.clone(), false).await?;
+        worker(app, &grant)?.connected(account.clone());
+    }
+    let result = app.store.run(move |db| {
+        if db.profile_account(profile)? != account || !db.series_complete(profile, &movie)? {
+            return Ok(None);
+        }
+        let Some(seasons) = db.cached_series_nodes(&account, &movie, None)? else { return Ok(None); };
+        let mut episodes = Vec::new();
+        for season in seasons.into_iter().filter(|season| query.season.as_ref().is_none_or(|id| *id == season.id)) {
+            let Some(nodes) = db.cached_series_nodes(&account, &movie, Some(&season.id))? else { return Ok(None); };
+            for episode in nodes.into_iter().filter(|episode| query.episode.as_ref().is_none_or(|id| *id == episode.id)) {
+                let title = format!("{} · {} · {}", entry.item.title, season.title, episode.title);
+                let target = TransferTarget::Episode {
+                    movie: movie.clone(), season: season.id.clone(), episode: episode.id, number: episode.number,
+                };
+                episodes.push((target, title));
+            }
+        }
+        if episodes.is_empty() { return Ok(None); }
+        if query.episode.is_some() {
+            let (target, title) = &episodes[0];
+            return db.enqueue_transfer(&account, target, title).map(|id| id.map(|id| json!({"id":id})));
+        }
+        db.enqueue_episode_batch(&account, &episodes).map(|added| Some(json!({"added":added})))
+    }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    app.events.publish(grant.account, None, "transfers");
+    Ok(Json(result))
 }
 
 #[derive(Deserialize)]

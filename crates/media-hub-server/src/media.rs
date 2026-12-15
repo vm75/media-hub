@@ -253,7 +253,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
         "favorite":e.favorite})).collect::<Vec<_>>() })))
 }
 
-async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
+pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
     let portal = app.portal(&grant);
     let scope = portal.archive_scope();
     portal.series.run((scope.clone(), id.clone()), async {

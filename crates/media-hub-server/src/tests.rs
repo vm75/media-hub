@@ -896,15 +896,45 @@ async fn silent_portal_times_out_without_blocking_local_state() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let fixture = Fixture::new();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let app = App::new_for_test(fixture.config(&url), None).unwrap();
+    let mut config = fixture.config(&url);
+    // Enable the browser entry point with a minimal fixture UI.
+    fs::write(fixture.dir.join("index.html"), "<html></html>").unwrap();
+    config.web_ui = Some(fixture.dir.clone());
+    let downloads = fixture.dir.join("downloads");
+    let app = App::new_for_test(config, Some(downloads.clone())).unwrap();
     let account = app.portals["one"].key.clone();
-    app.store.run(move |db| {
+    let saved_id = app.store.run(move |db| {
         db.category(&account, "movie", "films", "Films")?;
         db.merge_category(&account, "movie", "films", &[Item {
             id: "42".into(), kind: "movie".into(), parent: None, title: "Cached".into(),
             raw: "{}".into(), added: None,
-        }], true)
+        }], true)?;
+        db.category(&account, "series", "shows", "Shows")?;
+        db.merge_category(&account, "series", "shows", &[Item {
+            id: "series-7".into(), kind: "series".into(), parent: None, title: "Cached show".into(),
+            raw: "{}".into(), added: None,
+        }], true)?;
+        let node = |id: &str, title: &str, number| media_hub_library::SeriesNode {
+            id: id.into(), title: title.into(), number,
+        };
+        db.cache_series_nodes(&account, "series-7", None, &[
+            node("s1", "Season One", None), node("s2", "Season Two", None),
+        ])?;
+        let mut records = Vec::new();
+        for (order, season) in ["s1", "s2"].into_iter().enumerate() {
+            db.cache_series_nodes(&account, "series-7", Some(season), &[node("e1", "Pilot", Some("1".into()))])?;
+            records.push(media_hub_library::EpisodeRecord {
+                season: season.into(), id: "e1".into(), watch_id: json!(["series-7",season,"e1"]).to_string(),
+                title: "Pilot".into(), season_order: order as i64, episode_order: 0,
+            });
+        }
+        db.merge_series(&account, "series-7", &records, true)?;
+        let id = db.enqueue_transfer(&account, &media_hub_library::TransferTarget::Movie("42".into()), "Cached")?.unwrap();
+        assert_eq!(db.claim_transfer(&account, false)?.unwrap().id, id);
+        db.finish_transfer(&account, id, 10, None, false, || Ok(()))?;
+        Ok::<_, rusqlite::Error>(id)
     }).await.unwrap();
+    fs::write(downloads.join(format!("{saved_id}.mkv")), b"0123456789").unwrap();
     let router = api::router(app.clone());
     let client = router.clone();
     let pending = tokio::spawn(async move {
@@ -925,7 +955,33 @@ async fn silent_portal_times_out_without_blocking_local_state() {
             assert_eq!(item["favorite"],true);
             assert_eq!(item["watched"],true);
         }
-    }).await.expect("local reads and writes blocked behind a silent portal");
+        let transfer = "/api/v1/transfers";
+        let single = json!({"kind":"series","id":"series-7","season":"s1","episode":"e1"});
+        let (status, episode) = request(&router, "POST", transfer, Some(A), Some(single.clone())).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(episode["id"].is_number());
+        assert_eq!(request(&router, "POST", transfer, Some(A), Some(single)).await.1, episode);
+        let all = json!({"kind":"series","id":"series-7"});
+        assert_eq!(request(&router, "POST", transfer, Some(A), Some(all.clone())).await,
+            (StatusCode::OK, json!({"added":1})));
+        assert_eq!(request(&router, "POST", transfer, Some(A), Some(all)).await,
+            (StatusCode::OK, json!({"added":0})));
+        let missing = json!({"kind":"series","id":"series-7","season":"missing"});
+        assert_eq!(request(&router, "POST", transfer, Some(A), Some(missing)).await.0, StatusCode::NOT_FOUND);
+        for route in ["/api/v1/playback", "/api/v1/browser/playback"] {
+            let (status, lease) = request(&router, "POST", route, Some(A),
+                Some(json!({"kind":"saved","id":saved_id.to_string()}))).await;
+            assert_eq!(status, StatusCode::OK, "{route}");
+            let url = lease["url"].as_str().unwrap();
+            let response = router.clone().oneshot(Request::builder().uri(url)
+                .header("range", "bytes=2-5").body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+            assert_eq!(&to_bytes(response.into_body(), 10).await.unwrap()[..], b"2345");
+            let session = format!("/api/v1/playback/{}", lease["id"].as_i64().unwrap());
+            assert_eq!(request(&router, "DELETE", &session, Some(A), None).await.0, StatusCode::OK);
+            assert_eq!(request(&router, "GET", url, None, None).await.0, StatusCode::NOT_FOUND);
+        }
+    }).await.expect("local reads, writes and saved streaming blocked behind a silent portal");
     assert!(!pending.is_finished());
     let (status, error) = tokio::time::timeout(std::time::Duration::from_secs(10),pending).await.unwrap().unwrap();
     assert_eq!(status,StatusCode::GATEWAY_TIMEOUT);
