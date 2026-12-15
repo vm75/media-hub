@@ -175,6 +175,7 @@ class RemoteIntegration(unittest.TestCase):
                     def ws(device):
                         return connect("ws://" + listen + "/api/v1/remote/ws",
                                        additional_headers={"Authorization":"Bearer "+device["token"]}, open_timeout=5)
+                    with self.assertRaises(Exception): ws({"token":agent["token"]}).close()
                     with ws(tv) as first, ws(second) as isolated:
                         def register(connection, device):
                             connection.send(json.dumps({"v":1,"type":"register","profile_id":device["profile_id"],
@@ -184,6 +185,12 @@ class RemoteIntegration(unittest.TestCase):
                             return message["scope_id"]
                         scope = register(first, tv); second_scope = register(isolated, second)
                         target = {"client_id":tv["client_id"],"scope_id":scope}
+                        admin("remove_grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"])
+                        self.assertEqual(tool("list_clients", token=other["token"])["clients"], [])
+                        tool("search_media", {"client_id":second["client_id"],"scope_id":second_scope,"query":"Movie"},
+                             token=other["token"], error=True)
+                        admin("grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"], play=True, control=True)
+                        self.assertEqual([x["client_id"] for x in tool("list_clients", token=other["token"])["clients"]], [second["client_id"]])
                         seq = 0
                         def snapshot(state="idle", media=None, generation=0, position=0, muted=False):
                             nonlocal seq
@@ -288,6 +295,42 @@ class RemoteIntegration(unittest.TestCase):
                             if unobserved_status["state"] == "unknown": break
                             self.assertIn(unobserved_status["state"], ["accepted","dispatched","executing"])
                             self.assertLess(time.monotonic(),deadline); time.sleep(.1)
+                        outcome_socket.send(json.dumps({"v":1,"type":"playback_state","scope_id":outcome_scope,"sequence":2,
+                            "playback_generation":1,"state":"playing","muted":False,"position_ms":1000,
+                            "duration_ms":120000,"media":{"kind":"movie","id":"7"},"ready":True}))
+                        interrupted = tool("control_playback", dict(outcome_target, action="pause", playback_generation=1,
+                                                                        idempotency_key="disconnect-during-execution"), token=other["token"])
+                        pending = json.loads(outcome_socket.recv(timeout=5))
+                        self.assertEqual(pending["request_id"], interrupted["request_id"])
+                        outcome_socket.send(json.dumps({"v":1,"type":"command_ack","request_id":pending["request_id"],"accepted":True}))
+                        self.assertEqual(json.loads(outcome_socket.recv(timeout=5))["type"],"execute")
+                        outcome_socket.close()
+                        deadline = time.monotonic()+5
+                        while True:
+                            interrupted_status = tool("get_command_status", {"request_id":pending["request_id"]}, token=other["token"])
+                            if interrupted_status["state"] == "unknown": break
+                            self.assertIn(interrupted_status["state"], ["accepted","dispatched","executing"])
+                            self.assertLess(time.monotonic(),deadline); time.sleep(.1)
+                    # A fresh registration must not replay work whose outcome was lost.
+                    with ws(outcome_tv) as reconnected:
+                        reconnect_scope = register(reconnected, outcome_tv)
+                        reconnected.send(json.dumps({"v":1,"type":"playback_state","scope_id":reconnect_scope,"sequence":1,
+                            "playback_generation":1,"state":"playing","muted":False,"position_ms":1000,
+                            "duration_ms":120000,"media":{"kind":"movie","id":"7"},"ready":True}))
+                        with self.assertRaises(TimeoutError): reconnected.recv(timeout=1)
+                    # Device rotation retains the device identity and grants but rejects its prior secret.
+                    old_device_token = outcome_tv["token"]
+                    rotated = request("/api/v1/remote/devices", token=old_device_token, method="PUT")
+                    self.assertEqual(rotated["client_id"], outcome_tv["client_id"])
+                    with self.assertRaises(HTTPError):
+                        request("/api/v1/remote/devices", token=old_device_token, method="DELETE")
+                    with self.assertRaises(Exception): ws({"token":old_device_token}).close()
+                    outcome_tv = {**outcome_tv, **rotated}
+                    with ws(outcome_tv) as rotated_socket:
+                        rotated_scope = register(rotated_socket, outcome_tv)
+                        rotated_socket.send(json.dumps({"v":1,"type":"playback_state","scope_id":rotated_scope,"sequence":1,
+                            "playback_generation":1,"state":"idle","muted":False,"position_ms":0,
+                            "duration_ms":0,"media":None,"ready":True}))
                     admin("revoke_device",device=tv["client_id"])
                     with self.assertRaises(Exception): ws(tv).close()
                 finally:
