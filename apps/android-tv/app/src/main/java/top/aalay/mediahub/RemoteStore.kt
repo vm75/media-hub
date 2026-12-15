@@ -72,20 +72,24 @@ internal class RemoteStore(context: Context) {
         fun status(context: Context): JSONObject = runCatching {
             val file = AtomicFile(context.filesDir.resolve("remote-control-status-v1.json"))
             val bytes = file.readFully()
-            require(bytes.size <= 8192)
-            JSONObject(String(bytes, Charsets.UTF_8)).apply {
-                put("connected", false)
-                put("revoking", false)
-                // Recover from process death between erasing the secret and publishing status.
-                if (!context.filesDir.resolve("remote-control-v1.enc").exists() && optBoolean("enabled")) {
-                    val device = optString("deviceId")
-                    val pending = optJSONArray("pendingRevocations") ?: org.json.JSONArray()
-                    if (RemoteProtocol.secret.matches(device)) pending.put(device)
-                    put("pendingRevocations", pending)
-                    put("enabled", false); put("boot", false)
-                    put("error", "Disabled locally; confirm server revocation")
-                }
-            }
+            require(bytes.size <= 32_768)
+            reconcileStatus(JSONObject(String(bytes, Charsets.UTF_8)), context.filesDir.resolve("remote-control-v1.enc").exists())
         }.getOrElse { JSONObject().put("enabled", false).put("connected", false) }
+
+        /** Without a live service, a persisted connection or revocation attempt is not current. */
+        internal fun reconcileStatus(value: JSONObject, credentialPresent: Boolean): JSONObject = value.apply {
+            put("connected", false)
+            put("revoking", false)
+            // Recover from process death between erasing the secret and publishing status.
+            if (!credentialPresent && optBoolean("enabled")) {
+                val device = optString("deviceId")
+                val pending = optJSONArray("pendingRevocations") ?: org.json.JSONArray()
+                if (RemoteProtocol.secret.matches(device) && (0 until pending.length()).none { pending.optString(it) == device })
+                    pending.put(device)
+                put("pendingRevocations", pending)
+                put("enabled", false); put("boot", false)
+                put("error", "Disabled locally; confirm server revocation")
+            }
+        }
     }
 }
