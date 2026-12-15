@@ -23,7 +23,7 @@ npm --prefix apps/web-ui ci
 apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
-Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.
+Alternatively, use `make apk-dev` to build and `make apk-install DEVICE_ID=TV_IP:5555` to install. Use the serial shown by `adb devices -l`. `DEVICE_ID` takes precedence over `DEVICE_SERIAL`, which remains supported. If both are empty or unset, ADB uses its default device selection.
 
 The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`, which includes `armeabi-v7a` and `arm64-v8a`. Split release builds (`make apk-release` and tagged releases via `-PmediaHubSplitAbis=true`) produce separate `armeabi-v7a` and `arm64-v8a` APKs and omit the bundled A1 fixture media assets. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 

@@ -1,7 +1,8 @@
 .PHONY: run-tui run-gtk run-mock run-server test regression apk-dev apk-install apk-release apk-emulator apk-emulator-install
 
 DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
-ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)")
+APK_INSTALL_SERIAL := $(or $(strip $(DEVICE_ID)),$(strip $(DEVICE_SERIAL)))
+ADB := adb $(if $(APK_INSTALL_SERIAL),-s "$(APK_INSTALL_SERIAL)")
 EMULATOR_ABI ?= x86_64
 EMULATOR_APK := apps/android-tv/app/build/emulator-$(EMULATOR_ABI)/outputs/apk/debug/app-debug.apk
 EMULATOR_ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)",-e)
