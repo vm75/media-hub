@@ -14,6 +14,7 @@ mod youtube;
 mod login;
 mod parental;
 mod transfers;
+mod remote;
 
 fn main() {
     // Read the project .env before Tokio starts worker threads. Explicit
