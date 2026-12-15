@@ -1158,7 +1158,8 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .remote-settings .remote-setting-row > label { flex: 1; min-width: 0; }
 .remote-settings .remote-row-title { display: block; margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; }
 .remote-settings .remote-row-description { display: block; margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
-.remote-settings .remote-setting-row label input { display: block; width: min(100%, 420px); margin-top: 9px; }
+.remote-settings .remote-name-input { display: block; width: min(100%, 420px); min-height: 48px; margin-top: 9px; padding: 9px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); color: var(--text); font-size: 16px; font-weight: 400; }
+.remote-settings .remote-name-input:focus-visible { border-color: var(--accent); }
 .remote-settings .remote-setting-row > .button { flex: none; min-width: 190px; margin-left: 16px; }
 .remote-settings .button[aria-disabled="true"] { opacity: .58; cursor: default; }
 .remote-settings .remote-notice { max-width: 760px; line-height: 1.5; }

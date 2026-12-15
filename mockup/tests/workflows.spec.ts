@@ -763,6 +763,9 @@ test('remote settings start disabled and expose opt-in controls', async ({page})
   }
   await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
   await expect(page.getByText('Not connected', {exact:true})).toBeVisible();
+  const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+  const inputBackground = await nameInput.evaluate(node => getComputedStyle(node).backgroundColor);
+  expect(inputBackground).not.toBe('rgb(239, 239, 239)');
   await page.getByRole('button',{name:'Enable remote control'}).click();
   await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeVisible();
   await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeFocused();

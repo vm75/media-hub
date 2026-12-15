@@ -2439,6 +2439,15 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
   const panel = page.locator('.remote-settings');
   await expect(panel.getByRole('heading', { name: 'Remote control is off' })).toBeVisible();
   await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+  const nameInputStyle = await nameInput.evaluate(node => ({
+    background: getComputedStyle(node).backgroundColor,
+    color: getComputedStyle(node).color,
+    borderRadius: getComputedStyle(node).borderRadius,
+  }));
+  expect(nameInputStyle.background).not.toBe('rgb(239, 239, 239)');
+  expect(nameInputStyle.color).not.toBe('rgb(0, 0, 0)');
+  expect(nameInputStyle.borderRadius).not.toBe('0px');
   for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
     await page.setViewportSize(size);
     const actions = panel.locator('.remote-setting-row > .button');
