@@ -1,7 +1,7 @@
 name: A2 server
 on:
   push:
-    branches: [main, a2-server-foundation, a3-android-tv-core]
+    branches: [main, a2-server-foundation, a3-android-tv-core, a5.6]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -34,18 +34,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-backend
+      - name: A5.6 focused server and library tests
+        if: github.ref == 'refs/heads/a5.6' && github.event_name == 'push'
+        run: cargo test --locked -p media-hub-server -p media-hub-library
       - name: Rust regression and server tests
+        if: github.ref != 'refs/heads/a5.6' || github.event_name != 'push'
         run: cargo test --locked -p media-hub-server -p media-hub-core -p media-hub-library -p media-hub-providers
       - uses: astral-sh/setup-uv@v5
+        if: github.ref != 'refs/heads/a5.6' || github.event_name != 'push'
       - name: Python regression
+        if: github.ref != 'refs/heads/a5.6' || github.event_name != 'push'
         run: uv sync --locked && uv run --no-sync python -m unittest discover -s tests -q
       - name: A5.6 P0 WSS fixture tests
+        if: github.ref != 'refs/heads/a5.6' || github.event_name != 'push'
         run: uv run --script scripts/test-a56-p0-fixture.py -v
       - name: Protocol differential
+        if: github.ref != 'refs/heads/a5.6' || github.event_name != 'push'
         run: |
           cargo build --locked -p media-hub-providers --example a2_protocol_probe
           uv run --no-sync python tests/protocol_differential.py
       - name: Standalone server integration
+        if: github.ref != 'refs/heads/a5.6' || github.event_name != 'push'
         run: |
           cargo build --locked -p media-hub-server
           uv run --no-project python tests/a2_server_integration.py
