@@ -1,4 +1,8 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["websockets==16.0"]
+# ///
 """Disposable authenticated WSS fixture for A5.6 P0. No production data or MCP."""
 import argparse
 import asyncio
