@@ -2460,6 +2460,8 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
     expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
     expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
   }
+  await nameInput.focus();
+  expect(await panel.locator('.remote-name-field').evaluate(node => getComputedStyle(node).boxShadow)).not.toBe('none');
   const activate = async (id: string) => {
     const button = panel.locator(`[data-focus-id="${id}"]`);
     await expect(button).toBeEnabled();
