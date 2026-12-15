@@ -8,7 +8,7 @@ use axum::{
     Json, Router,
 };
 use media_hub_core::{diagnostics, kind_name, Command};
-use media_hub_library::{BrowseSort, Entry, PersonalView};
+use media_hub_library::{BrowseOrder, BrowseSort, Entry, PersonalView};
 use media_hub_providers::stalker::Kind;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -100,6 +100,7 @@ async fn log_slow_request(request: Request, next: Next) -> Response {
     response
 }
 
+#[derive(Clone)]
 pub(crate) struct Error(StatusCode, &'static str, std::borrow::Cow<'static, str>, bool);
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
@@ -110,14 +111,33 @@ impl IntoResponse for Error {
 }
 
 impl Error {
+    pub(crate) fn guide_fallback(&self) -> bool { self.1.starts_with("portal_") }
+    pub(crate) fn message(&self) -> &str { &self.2 }
     pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false) }
     pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false) }
     pub(crate) fn invalid_token() -> Self { Self(StatusCode::FORBIDDEN, "invalid_client_token", "Invalid client token".into(), false) }
     pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false) }
     pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true) }
     pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "This portal account is in use. Stop playback on the other device or tab, or wait for the active recording or download to finish. A disconnected player's session may take about two minutes to expire.".into(), false) }
-    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "Portal operation in progress".into(), true) }
-    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "Portal operation failed".into(), true) }
+    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "The IPTV portal is handling another request. Retry shortly.".into(), true) }
+    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "The upstream service could not complete this request.".into(), true) }
+    // Worker errors are strings. Only translate known provider categories, never
+    // expose arbitrary upstream text, URLs, credentials or response bodies.
+    pub(crate) fn provider_failure(reason: String) -> Self {
+        match reason.as_str() {
+            "portal request timed out" => Self(StatusCode::GATEWAY_TIMEOUT, "portal_timeout", "The IPTV portal did not respond in time.".into(), true),
+            "portal transport failed" => Self(StatusCode::BAD_GATEWAY, "portal_unreachable", "Media Hub could not reach the IPTV portal.".into(), true),
+            "portal authorization failed" => Self(StatusCode::BAD_GATEWAY, "portal_authentication", "The IPTV portal rejected its credentials. Check Portal Management settings.".into(), false),
+            _ if reason.starts_with("unexpected portal response:") => Self(StatusCode::BAD_GATEWAY, "portal_invalid_response", "The IPTV portal returned an invalid response.".into(), true),
+            _ if reason.starts_with("portal returned HTTP ") => {
+                let status=reason["portal returned HTTP ".len()..].split_whitespace().next().and_then(|s|s.parse::<u16>().ok());
+                if let Some(code @ 100..=599)=status {
+                    Self(StatusCode::BAD_GATEWAY, "portal_http_error", format!("The IPTV portal returned HTTP {code}.").into(), true)
+                } else {Self::portal()}
+            }
+            _ => Self::portal(),
+        }
+    }
     pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection".into(), false) }
     pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval".into(), false) }
     pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback".into(), false) }
@@ -415,15 +435,18 @@ struct CatalogQuery {
     offset: u32,
 }
 
-pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseSort> {
-    match value {
+pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseOrder> {
+    let base = value.and_then(|v| v.strip_prefix("recent_"));
+    if base.is_some() && !matches!(kind, Some("live" | "series")) { return Err(Error::invalid()); }
+    let fallback = match base.or(value) {
         None | Some("name") => Ok(BrowseSort::Name),
         Some("name_desc") => Ok(BrowseSort::NameDescending),
         Some("updated") if kind != Some("live") => Ok(BrowseSort::Updated),
         Some("channel_number") if kind == Some("live") => Ok(BrowseSort::ChannelNumber),
         Some("channel_number_desc") if kind == Some("live") => Ok(BrowseSort::ChannelNumberDescending),
         _ => Err(Error::invalid()),
-    }
+    }?;
+    Ok(BrowseOrder { fallback, recent: base.is_some() })
 }
 
 async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<CatalogQuery>) -> Result<Json<Value>> {
@@ -524,9 +547,9 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     let portal = app.portal(&grant);
     tokio::spawn(async move {
         let mut state = portal.try_lock().ok_or_else(Error::busy)?;
-        portal.connect(&mut state, grant.profile).await.map_err(|_| Error::portal())?;
+        portal.connect(&mut state, grant.profile).await.map_err(Error::provider_failure)?;
         let count = if let Some(category) = input.category {
-            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true).await?
+            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true, state, false).await?
         } else {
             refresh_categories(&app, &portal, &grant, kind).await?.len()
         };
@@ -539,7 +562,7 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
     diagnostics::log(format_args!("catalog refresh categories kind={}", kind_name(kind)));
     let (reply, result) = oneshot::channel();
     portal.commands.send(Command::Categories(portal.key.clone(), kind, reply)).map_err(|_| Error::portal())?;
-    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let rows = result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
     let (key, account, profile, events) = (portal.key.clone(), grant.account.clone(), grant.profile, app.events.clone());
     app.store.run(move |db| {
         let rows = db.register_categories(&key, profile, kind_name(kind), rows)?;
@@ -549,14 +572,26 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
 }
 
 async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
-                       refresh_live: bool, notify: bool) -> Result<usize> {
+                       mut refresh_live: bool, notify: bool,
+                       mut guard: crate::scheduler::Guard<crate::portals::Connection>, background: bool) -> Result<usize> {
     let _trace = diagnostics::Span::new("catalog.refresh_items");
     diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
-    let (reply, result) = oneshot::channel();
-    portal.commands.send(Command::CategoryItems {
-        account: portal.key.clone(), kind, id: category.clone(), refresh_live, reply,
-    }).map_err(|_| Error::portal())?;
-    let rows = result.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+    let scope = portal.archive_scope();
+    let mut pages = Box::default();
+    let rows = loop {
+        let (reply, result) = oneshot::channel();
+        portal.commands.send(Command::CategoryStep {
+            account: portal.key.clone(), kind, id: category.clone(), refresh_live, pages, reply,
+        }).map_err(|_| Error::portal())?;
+        pages = match result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
+            Ok(rows) => break rows,
+            Err(next) => next,
+        };
+        refresh_live = false;
+        drop(guard);
+        guard = if background { portal.background_lock().await } else { portal.lock().await? };
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+    };
     diagnostics::log(format_args!("catalog provider result kind={} rows={}", kind_name(kind), rows.len()));
     let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
     app.store.run(move |db| {
@@ -610,7 +645,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                     }).await.unwrap_or(false);
                     diagnostics::log(format_args!("catalog freshness kind={} warm={warm}",kind_name(kind)));
                     if warm { continue; }
-                    let mut state = portal.lock().await;
+                    let mut state = portal.background_lock().await;
                     if portal.connect(&mut state, grant.profile).await.is_err() { return; }
                     if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
                         categories.push((kind, rows));
@@ -627,8 +662,8 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                             .await.unwrap_or(false) { continue; }
                         // Yield the account lock between categories so playback and
                         // foreground requests can acquire it before more background work.
-                        let _guard = portal.lock().await;
-                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5).await.is_ok() {
+                        let guard = portal.background_lock().await;
+                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5, guard, true).await.is_ok() {
                             refresh_live = false;
                             if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
                         }
@@ -684,7 +719,7 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
             "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
             _=>unreachable!(),
         }
-        events.publish(grant.account,Some(grant.profile),"watch");
+        events.publish_item(grant.account, grant.profile, "watch", "series", input.id);
         Ok(true)
     }).await.map_err(|_|Error::internal())?;
     if !changed{return Err(Error::missing());}
@@ -694,6 +729,8 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Mark {
+    StartFrom { id:String, season:String, episode:String },
+    Dismiss { id:String, season:Option<String>, episode:Option<String> },
     Movie { id: String, watched: bool },
     Episode { id: String, season: String, episode: String, watched: bool },
     Season { id: String, season: String, watched: bool },
@@ -702,7 +739,14 @@ enum Mark {
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
+    let start=matches!(input,Mark::StartFrom{..});
+    let dismiss=matches!(input,Mark::Dismiss{..});
     let (id, is_series, season, episode, watched) = match input {
+        Mark::StartFrom{id,season,episode} if identifier(&season) && identifier(&episode) =>
+            (id,true,Some(season),Some(episode),false),
+        Mark::Dismiss{id,season:None,episode:None} => (id,false,None,None,false),
+        Mark::Dismiss{id,season:Some(season),episode:Some(episode)} if identifier(&season) && identifier(&episode) =>
+            (id,true,Some(season),Some(episode),false),
         Mark::Movie { id, watched } => (id, false, None, None, watched),
         Mark::Episode { id, season, episode, watched } if identifier(&season) && identifier(&episode) =>
             (id, true, Some(season), Some(episode), watched),
@@ -717,12 +761,18 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
         if is_series {
             let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
             let series = crate::media::series_id(&series);
+            if start {
+                if !db.start_from(grant.profile,&series,season.as_deref().unwrap(),episode.as_deref().unwrap())? {return Ok(false);}
+                events.publish_item(grant.account,grant.profile,"watch","series",id);
+                return Ok(true);
+            }
             let status = db.series_status(grant.profile, &series)?;
             if let Some(episode) = episode {
                 let Some(row) = status.episodes.into_iter().find(|row|
                     Some(row.episode.season.as_str()) == season.as_deref() && row.episode.id == episode)
                     else { return Ok(false); };
-                db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;
+                if dismiss {db.dismiss_resume(grant.profile,"episode",&row.episode.watch_id)?;}
+                else {db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;}
             } else {
                 // Bulk actions require a complete provider traversal. Future uploads remain unwatched.
                 if !status.complete { return Ok(false); }
@@ -732,9 +782,10 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
             }
         } else {
             if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
-            db.mark(grant.profile, "movie", &id, watched)?;
+            if dismiss {db.dismiss_resume(grant.profile,"movie",&id)?;}
+            else {db.mark(grant.profile, "movie", &id, watched)?;}
         }
-        events.publish(grant.account, Some(grant.profile), "watch");
+        events.publish_item(grant.account, grant.profile, "watch", if is_series { "series" } else { "movie" }, id);
         Ok::<_, rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
     if !changed { return Err(Error::missing()); }
@@ -883,5 +934,25 @@ async fn event_socket(mut socket: WebSocket, app: Shared, grant: Grant, mut inco
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod provider_error_tests {
+    use super::*;
+    #[test]
+    fn worker_error_translation_is_safe_and_actionable() {
+        let timeout=Error::provider_failure("portal request timed out".into());
+        assert_eq!(timeout.0,StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(timeout.1,"portal_timeout");
+        let auth=Error::provider_failure("portal authorization failed".into());
+        assert_eq!(auth.1,"portal_authentication");
+        assert!(!auth.3);
+        let http=Error::provider_failure("portal returned HTTP 503 Service Unavailable".into());
+        assert_eq!(http.1,"portal_http_error");
+        assert!(http.2.contains("503"));
+        let secret=Error::provider_failure("unexpected portal response: secret-token".into());
+        assert_eq!(secret.1,"portal_invalid_response");
+        assert!(!secret.2.contains("secret-token"));
     }
 }

@@ -31,43 +31,19 @@ pub fn normalize(raw: &Value) -> Result<Vec<Program>, String> {
     if rows.len() > 10000 {
         return Err("EPG response exceeds limit".into());
     }
+    // A broken slot should not discard the rest of the channel's schedule.
     let mut programs = Vec::new();
+    let mut failure = None;
     for row in rows {
-        let start = timestamp(
-            row,
-            &[
-                "start_timestamp",
-                "start_ts",
-                "time_timestamp",
-                "start",
-                "time",
-            ],
-        )
-        .ok_or("EPG start timestamp unavailable")?;
-        let end = timestamp(
-            row,
-            &[
-                "stop_timestamp",
-                "end_timestamp",
-                "end_ts",
-                "time_to_timestamp",
-                "stop",
-                "end",
-                "time_to",
-            ],
-        )
-        .or_else(|| timestamp(row, &["duration"]).and_then(|d| start.checked_add(d)))
-        .ok_or("EPG end timestamp unavailable")?;
-        let title = text(row, &["name", "title"]).ok_or("EPG title unavailable")?;
-        if end <= start {
-            return Err("Invalid EPG interval".into());
+        match program(row) {
+            Ok(slot) => programs.push(slot),
+            Err(reason) => failure = Some(reason),
         }
-        programs.push(Program {
-            start,
-            end,
-            title,
-            description: text(row, &["descr", "description"]).unwrap_or_default(),
-        });
+    }
+    if programs.is_empty() {
+        if let Some(reason) = failure {
+            return Err(reason.into());
+        }
     }
     programs.sort_by(|a, b| {
         (a.start, a.end, &a.title, &a.description).cmp(&(b.start, b.end, &b.title, &b.description))
@@ -75,9 +51,57 @@ pub fn normalize(raw: &Value) -> Result<Vec<Program>, String> {
     programs.dedup();
     Ok(programs)
 }
+
+fn program(row: &Value) -> Result<Program, &'static str> {
+    let start = timestamp(
+        row,
+        &[
+            "start_timestamp",
+            "start_ts",
+            "time_timestamp",
+            "start",
+            "time",
+        ],
+    )
+    .ok_or("EPG start timestamp unavailable")?;
+    let end = timestamp(
+        row,
+        &[
+            "stop_timestamp",
+            "end_timestamp",
+            "end_ts",
+            "time_to_timestamp",
+            "stop",
+            "end",
+            "time_to",
+        ],
+    )
+    .or_else(|| timestamp(row, &["duration"]).and_then(|d| start.checked_add(d)))
+    .ok_or("EPG end timestamp unavailable")?;
+    let title = text(row, &["name", "title"]).ok_or("EPG title unavailable")?;
+    if end <= start {
+        return Err("Invalid EPG interval");
+    }
+    Ok(Program {
+        start,
+        end,
+        title,
+        description: text(row, &["descr", "description"]).unwrap_or_default(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn malformed_slots_do_not_hide_valid_programmes() {
+        let valid = serde_json::json!({"name":"News","start_timestamp":1700000000,"stop_timestamp":1700001800});
+        let broken = serde_json::json!({"name":"Bad slot","start_timestamp":1700000000,"stop_timestamp":1700000000});
+        let guide = normalize(&serde_json::json!([broken, valid, null])).unwrap();
+        assert_eq!(guide.len(), 1);
+        assert_eq!(guide[0].title, "News");
+        assert!(normalize(&serde_json::json!([broken, null])).is_err());
+    }
     #[test]
     fn normalization() {
         let news = serde_json::json!({

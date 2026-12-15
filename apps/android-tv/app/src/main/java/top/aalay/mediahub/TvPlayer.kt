@@ -5,6 +5,7 @@ import android.graphics.Rect
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.view.View
 import android.widget.FrameLayout
 import androidx.media3.common.AudioAttributes
@@ -42,7 +43,10 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
             .also { instance ->
                 video.player = instance
                 instance.addListener(object : Player.Listener {
-                    override fun onEvents(player: Player, events: Player.Events) { publish() }
+                    override fun onEvents(player: Player, events: Player.Events) {
+                        if (events.contains(Player.EVENT_RENDERED_FIRST_FRAME)) renderedFrame = true
+                        publish()
+                    }
                 })
             }
     }
@@ -60,6 +64,10 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     private var surfaceClipPending = false
     private var closed = false
     private var lastState: String? = null
+    private var liveSource: JSONObject? = null
+    private var fallback: TvLiveFallback? = null
+    private var bufferingSince: Long? = null
+    private var renderedFrame = false
     private val tick = object : Runnable {
         override fun run() {
             publish()
@@ -93,6 +101,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
 
     private fun load(media: JSONObject) {
         active = false
+        clearFallback()
         if (engine.isInitialized()) {
             player.stop()
             player.clearMediaItems()
@@ -101,11 +110,15 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
         applyBounds()
         active = true
         lastState = null
+        renderedFrame = false
         val serverLease = media.optBoolean("serverLease")
         val url = media.getString("url")
         val userAgent = media.optString("userAgent")
         val allowHttp = if (serverLease) requireNotNull(mediaPolicy(media.getString("id"), url, userAgent)) else false
         val uri = if (serverLease) Uri.parse(url) else checkedUri(url)
+        // libVLC follows playlist URLs and redirects internally. Only use it
+        // when the active portal explicitly permits cleartext provider media.
+        if (serverLease && !media.optBoolean("onDemand", true) && allowHttp) liveSource = media
         val item = MediaItem.Builder().setUri(uri).setMediaId(generation.toString())
         if (media.getString("kind") == "hls") item.setMimeType(MimeTypes.APPLICATION_M3U8)
         val subtitles = media.optJSONArray("subtitles") ?: JSONArray()
@@ -149,8 +162,35 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun execute(type: String, command: JSONObject) {
+        fallback?.let { compatibility ->
+            when (type) {
+                "stop", "dispose" -> stop()
+                "play" -> setPlaying(true)
+                "pause" -> setPlaying(false)
+                "setVolume" -> {
+                    volume = command.getDouble("value").toFloat().coerceIn(0f, 1f)
+                    compatibility.volume(if (muted) 0f else volume)
+                }
+                "setMute" -> {
+                    muted = command.getBoolean("value")
+                    compatibility.volume(if (muted) 0f else volume)
+                }
+                "setAspect" -> {
+                    aspect = command.getString("value")
+                    compatibility.aspect(aspect)
+                }
+                "selectAudioTrack" -> command.optString("id").toIntOrNull()?.let(compatibility::selectAudio)
+                "setVideoBounds" -> {
+                    bounds = command.optJSONObject("bounds")
+                    applyBounds()
+                }
+            }
+            publish()
+            return
+        }
         when (type) {
             "stop", "dispose" -> stop()
+            "useAndroidCompatibility" -> if (startFallback()) return
             "play" -> {
                 if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
                 setPlaying(true)
@@ -229,10 +269,11 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private fun applyBounds() {
+        val surfaceView = fallback?.view ?: video
         val frame = bounds
         if (!active || frame == null) {
-            video.visibility = View.INVISIBLE
-            video.clipBounds = null
+            surfaceView.visibility = View.INVISIBLE
+            surfaceView.clipBounds = null
             video.videoSurfaceView?.clipBounds = null
             return
         }
@@ -247,21 +288,21 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
         val visible = Rect(clipX, clipY, clipX + px("clipWidth"), clipY + px("clipHeight"))
         if (width <= 0 || height <= 0 || !visible.intersect(0, 0, root.width, root.height) ||
             !visible.intersect(x, y, x + width, y + height)) {
-            video.visibility = View.INVISIBLE
+            surfaceView.visibility = View.INVISIBLE
             return
         }
-        val layout = video.layoutParams as FrameLayout.LayoutParams
+        val layout = surfaceView.layoutParams as FrameLayout.LayoutParams
         if (layout.width != width || layout.height != height || layout.leftMargin != x || layout.topMargin != y) {
             layout.width = width
             layout.height = height
             layout.leftMargin = x
             layout.topMargin = y
-            video.layoutParams = layout
+            surfaceView.layoutParams = layout
         }
         visible.offset(-x, -y)
-        video.clipBounds = visible
-        video.visibility = View.VISIBLE
-        updateSurfaceClip()
+        surfaceView.clipBounds = visible
+        surfaceView.visibility = View.VISIBLE
+        if (fallback == null) updateSurfaceClip()
     }
 
     private fun updateSurfaceClip() {
@@ -285,13 +326,14 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
 
     private fun setPlaying(value: Boolean) {
         resumePlayback = value
+        fallback?.let { it.play(resumed && value); return }
         player.playWhenReady = resumed && value
     }
 
     fun foreground() {
         resumed = true
         if (active) {
-            player.playWhenReady = resumePlayback
+            setPlaying(resumePlayback)
             handler.removeCallbacks(tick)
             handler.post(tick)
         }
@@ -299,13 +341,42 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
 
     fun background() {
         resumed = false
+        bufferingSince = null
+        fallback?.play(false)
         if (engine.isInitialized()) player.pause()
         handler.removeCallbacks(tick)
     }
 
     private fun publish(commandError: String? = null) {
         if (!active) return
-        val error = commandError ?: player.playerError?.let(::messageFor)
+        fallback?.let {
+            val state = it.state(resumed && resumePlayback, muted, aspect)
+            root.keepScreenOn = state.optString("status") == "playing"
+            emit(state)
+            return
+        }
+        val playbackError = player.playerError
+        val now = SystemClock.elapsedRealtime()
+        val waitingForPicture = !renderedFrame && player.isPlaying &&
+            player.currentTracks.containsType(C.TRACK_TYPE_VIDEO)
+        if (resumed && resumePlayback && (player.playbackState == Player.STATE_BUFFERING || waitingForPicture)) {
+            if (bufferingSince == null) bufferingSince = now
+        } else {
+            bufferingSince = null
+        }
+        val decoderFailure = when (playbackError?.errorCode) {
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> true
+            else -> false
+        }
+        if (commandError == null && resumed && resumePlayback &&
+            (decoderFailure || bufferingSince?.let { now - it >= LIVE_FALLBACK_DELAY_MS } == true) &&
+            startFallback()) return
+
+        val error = commandError ?: playbackError?.let(::messageFor)
         root.keepScreenOn = player.isPlaying
         val status = when {
             error != null -> "error"
@@ -316,6 +387,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
             else -> "loading"
         }
         emit(JSONObject()
+            .put("canUseAndroidCompatibility", liveSource != null && error == null)
             .put("status", status)
             .put("positionMs", player.currentPosition.coerceAtLeast(0))
             .put("durationMs", player.duration.coerceAtLeast(0))
@@ -330,6 +402,48 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
             .put("rate", player.playbackParameters.speed)
             .put("aspect", aspect)
             .put("error", error))
+    }
+
+    private fun startFallback(): Boolean {
+        val source = liveSource ?: return false
+        liveSource = null
+        val url = source.getString("url")
+        val userAgent = source.getString("userAgent")
+        if (mediaPolicy(source.getString("id"), url, userAgent) != true) return false
+        try {
+            val compatibility = TvLiveFallback(activity, userAgent)
+            fallback = compatibility
+            player.stop()
+            player.clearMediaItems()
+            video.visibility = View.INVISIBLE
+            root.addView(compatibility.view, root.indexOfChild(video) + 1, FrameLayout.LayoutParams(1, 1))
+            applyBounds()
+            compatibility.open(Uri.parse(url)) { if (active && fallback === compatibility) publish() }
+            compatibility.volume(if (muted) 0f else volume)
+            compatibility.aspect(aspect)
+            compatibility.play(resumed && resumePlayback)
+            publish()
+        } catch (_: RuntimeException) {
+            failFallback()
+        } catch (_: LinkageError) {
+            failFallback()
+        }
+        return true
+    }
+
+    private fun failFallback() {
+        clearFallback()
+        root.keepScreenOn = false
+        handler.removeCallbacks(tick)
+        publish("Android compatibility playback could not start. Try another channel or retry.")
+    }
+
+    private fun clearFallback() {
+        liveSource = null
+        bufferingSince = null
+        val previous = fallback
+        fallback = null
+        previous?.close()
     }
 
     private fun messageFor(error: PlaybackException): String = when (error.errorCode) {
@@ -353,6 +467,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
 
     private fun stop() {
         active = false
+        clearFallback()
         resumePlayback = false
         bounds = null
         applyBounds()
@@ -375,6 +490,8 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     fun close() {
         if (closed) return
         closed = true
+        active = false
+        clearFallback()
         reply = null
         handler.removeCallbacksAndMessages(null)
         if (engine.isInitialized()) {
@@ -384,6 +501,7 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
     }
 
     private companion object {
+        const val LIVE_FALLBACK_DELAY_MS = 8_000L
         val allowedFixtures = setOf(
             "asset:///media/sample.mp4", "asset:///media/sample-4k.mp4", "asset:///media/sample.m3u8", "asset:///media/sample.ts",
             "asset:///media/en.vtt", "asset:///media/es.vtt",

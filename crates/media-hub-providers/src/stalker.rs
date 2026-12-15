@@ -16,11 +16,15 @@ pub enum Error {
     #[error("portal URL must be an HTTP or HTTPS URL without embedded credentials, a query, or a fragment")]
     PortalUrl,
     #[error("portal transport failed")] Transport,
+    #[error("portal request timed out")] Timeout,
     #[error("portal authorization failed")] Unauthorized,
     #[error("portal returned HTTP {0}")] Http(StatusCode),
     #[error("unexpected portal response: {0}")] Response(&'static str),
 }
 type Result<T> = std::result::Result<T, Error>;
+mod favorites;
+pub use favorites::{FavoritePages, FavoriteSync};
+
 type Params = Vec<(&'static str, String)>;
 
 pub const API_USER_AGENT: &str = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3";
@@ -140,6 +144,67 @@ pub struct Page {
     pub page_size: usize,
     reported_total: Option<usize>,
 }
+#[derive(Default)]
+struct OrderedPages {
+    page: usize,
+    pages: usize,
+    count: usize,
+    total: Option<usize>,
+    previous: Vec<Value>,
+}
+
+impl OrderedPages {
+    fn next(&self) -> usize { self.page + 1 }
+
+    fn accept(&mut self, data: Page, visit: impl FnOnce(&[Value]) -> Result<()>) -> Result<bool> {
+        self.page += 1;
+        if self.page == 1 {
+            self.total = data.reported_total;
+            self.pages = data.total_pages();
+        }
+        self.count += data.rows.len();
+        let complete = self.page >= self.pages;
+        if self.pages > 10_000
+            || (data.rows.is_empty() && (self.page > 1 || self.total.is_some_and(|n| n > 0)))
+            || (self.page > 1 && data.rows == self.previous)
+            || data.reported_total.zip(self.total).is_some_and(|(current, first)| current != first)
+            || (complete && self.total.is_some_and(|n| n != self.count))
+        {
+            return Err(Error::Response("incomplete ordered list"));
+        }
+        visit(&data.rows)?;
+        self.previous = data.rows;
+        Ok(complete)
+    }
+}
+
+#[derive(Default)]
+pub struct CatalogPages {
+    pages: OrderedPages,
+    rows: Vec<Value>,
+}
+
+#[derive(Default)]
+pub struct SeriesPages {
+    pages: OrderedPages,
+    entries: Vec<SeriesEntry>,
+    seen: HashSet<String>,
+}
+
+impl SeriesPages {
+    pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
+        if season == Some("") { return Err(Error::Configuration); }
+        let data = portal.series_page(movie, season, self.pages.next()).await?;
+        let complete = self.pages.accept(data, |rows| {
+            for entry in rows.iter().filter_map(|row| series_entry(row, season.is_some())) {
+                if self.seen.insert(entry.id.clone()) { self.entries.push(entry); }
+            }
+            Ok(())
+        })?;
+        Ok(complete.then(|| std::mem::take(self).entries))
+    }
+}
+
 impl Page {
     pub fn total_pages(&self) -> usize { self.total_items.div_ceil(self.page_size.max(1)).max(1) }
 }
@@ -158,6 +223,22 @@ pub struct ArchiveProgram {
     pub title: String,
     pub start: i64,
     pub end: i64,
+}
+
+#[derive(Default)]
+pub struct ArchivePages {
+    page: usize,
+    complete: bool,
+    seen: HashSet<String>,
+    programs: Vec<ArchiveProgram>,
+}
+
+impl ArchivePages {
+    pub fn finish(mut self) -> std::result::Result<Vec<ArchiveProgram>, Self> {
+        if !self.complete { return Err(self); }
+        self.programs.sort_by_key(|program| program.start);
+        Ok(self.programs)
+    }
 }
 
 pub fn archive_enabled(row: &Value) -> bool {
@@ -224,7 +305,7 @@ fn authorization_failed(text: &str) -> bool {
 
 async fn read_body(mut response: Response) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Transport)? {
+    while let Some(chunk) = response.chunk().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })? {
         if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
             return Err(Error::Response("response too large"));
         }
@@ -448,7 +529,7 @@ impl Stalker {
                 .header("Connection", "Close").header("Accept-Encoding", "gzip, deflate");
         }
         if auth { r = r.bearer_auth(self.token.as_ref().ok_or(Error::Response("missing token"))?); }
-        let response = r.send().await.map_err(|_| Error::Transport)?;
+        let response = r.send().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { return Err(Error::Unauthorized); }
         if response.status() != StatusCode::OK { return Err(Error::Http(response.status())); }
         let body = read_body(response).await?;
@@ -532,7 +613,7 @@ impl Stalker {
         self.ensure().await?;
         let mut result = self.call(module,action,params.clone(),true,true).await;
         let read = action.starts_with("get_") && module != "watchdog";
-        if read && matches!(result, Err(Error::Transport | Error::Http(
+        if read && matches!(result, Err(Error::Transport | Error::Timeout | Error::Http(
             StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT
         ))) {
             result = self.call(module,action,params.clone(),true,true).await;
@@ -562,7 +643,7 @@ impl Stalker {
                 .header("Cache-Control", "no-cache")
                 .header("Referrer", self.referer.as_str())
                 .header("Upgrade-Insecure-Requests", "1")
-                .send().await.map_err(|_| Error::Transport)?;
+                .send().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })?;
             if r.status().is_redirection() {
                 url = url.join(r.headers().get("Location").and_then(|v|v.to_str().ok()).ok_or(Error::Response("redirect"))?).map_err(|_|Error::Response("invalid portal page redirect URL"))?;
                 continue;
@@ -686,10 +767,16 @@ impl Stalker {
     }
 
     pub async fn catalog_rows(&mut self, kind: Kind, category: &str) -> Result<Vec<Value>> {
+        let mut progress = CatalogPages::default();
+        loop {
+            if let Some(rows) = self.catalog_step(kind, category, &mut progress).await? { return Ok(rows); }
+        }
+    }
+
+    pub async fn catalog_step(&mut self, kind: Kind, category: &str, progress: &mut CatalogPages) -> Result<Option<Vec<Value>>> {
         if kind == Kind::Live {
             self.initialize().await?;
         }
-        let (module, key) = if kind == Kind::Live { ("itv", "genre") } else { ("vod", "category") };
         let cached = self.channels.as_ref().filter(|channels| {
             kind == Kind::Live && (category == "*" || channels.iter().any(|row| field(row, &["tv_genre_id"]).is_some()))
         });
@@ -700,14 +787,19 @@ impl Stalker {
                 })
             }).cloned().collect()
         } else {
-            self.ordered_rows(module, vec![(key, category.into())]).await?
+            let page = self.catalog_page(kind, category, progress.pages.next()).await?;
+            if !progress.pages.accept(page, |rows| {
+                progress.rows.extend_from_slice(rows);
+                Ok(())
+            })? { return Ok(None); }
+            std::mem::take(&mut progress.rows)
         };
         let mut seen = HashSet::new();
-        Ok(rows.into_iter().filter(|row| {
+        Ok(Some(rows.into_iter().filter(|row| {
             catalog_kind(row, kind)
                 && field(row, &["name", "title"]).is_some()
                 && catalog_id(row, kind).is_some_and(|id| seen.insert(id))
-        }).collect())
+        }).collect()))
     }
 
     async fn ordered_rows(&mut self, module: &str, params: Params) -> Result<Vec<Value>> {
@@ -725,52 +817,23 @@ impl Stalker {
         params: Params,
         mut visit: impl FnMut(&[Value]) -> Result<()>,
     ) -> Result<()> {
-        let mut count = 0;
-        let mut total = None;
-        let mut pages = 1;
-        let mut p = 1;
-        let mut previous = Vec::new();
-        while p <= pages {
+        let mut pages = OrderedPages::default();
+        loop {
             let mut query = params.clone();
-            query.push(("p", p.to_string()));
+            query.push(("p", pages.next().to_string()));
             let data = page(self.request(module, "get_ordered_list", query).await?)?;
-            if p == 1 {
-                total = data.reported_total;
-                pages = data.total_pages();
-            }
-            if pages > 10_000
-                || (data.rows.is_empty() && (p > 1 || total.is_some_and(|n| n > 0)))
-                || (p > 1 && data.rows == previous)
-                || data.reported_total.zip(total).is_some_and(|(current, first)| current != first)
-            {
-                return Err(Error::Response("incomplete ordered list"));
-            }
-            visit(&data.rows)?;
-            count += data.rows.len();
-            previous = data.rows;
-            p += 1;
+            if pages.accept(data, &mut visit)? { return Ok(()); }
         }
-        if total.is_some_and(|n| n != count) {
-            return Err(Error::Response("incomplete ordered list"));
-        }
-        Ok(())
     }
     pub async fn series_page(&mut self, movie: &str, season: Option<&str>, p: usize) -> Result<Page> {
         if movie.is_empty() || p == 0 { return Err(Error::Configuration); }
         page(self.request("vod","get_ordered_list",vec![("movie_id",movie.into()),("season_id",season.unwrap_or("0").into()),("episode_id","0".into()),("p",p.to_string())]).await?)
     }
     pub async fn series_entries(&mut self, movie: &str, season: Option<&str>) -> Result<Vec<SeriesEntry>> {
-        if movie.is_empty() || season == Some("") {
-            return Err(Error::Configuration);
+        let mut pages = SeriesPages::default();
+        loop {
+            if let Some(entries) = pages.advance(self, movie, season).await? { return Ok(entries); }
         }
-        let rows = self.ordered_rows("vod", vec![
-            ("movie_id", movie.into()),
-            ("season_id", season.unwrap_or("0").into()),
-            ("episode_id", "0".into()),
-        ]).await?;
-        let mut seen = HashSet::new();
-        Ok(rows.iter().filter_map(|row| series_entry(row, season.is_some()))
-            .filter(|entry| seen.insert(entry.id.clone())).collect())
     }
     pub async fn file_page(&mut self, movie: &str, season: Option<&str>, episode: Option<&str>) -> Result<Page> {
         let mut args = vec![("movie_id",movie.into()),("p","1".into())];
@@ -804,33 +867,48 @@ impl Stalker {
     }
 
     /// Read only provider-marked, completed archive entries for one channel/day.
-    pub async fn archive_programs(&mut self, channel: &str, date: &str) -> Result<Vec<ArchiveProgram>> {
-        if !numeric_id(channel) || !valid_archive_date(date) { return Err(Error::Response("archive selection")); }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        let mut programs = Vec::new();
-        let mut seen = HashSet::new();
-        let mut p = 1;
-        loop {
-            let data = page(self.request("epg","get_simple_data_table",vec![
-                ("ch_id",channel.into()),("date",date.into()),("p",p.to_string())
-            ]).await?)?;
-            if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
-            for row in &data.rows {
-                if let Some(program) = archive_program(row,channel,now) {
-                    if seen.insert(program.id.clone()) { programs.push(program); }
-                }
-            }
-            if p >= data.total_pages() { break; }
-            p += 1;
+    pub async fn archive_page(&mut self, channel: &str, date: &str, mut guide: ArchivePages) -> Result<ArchivePages> {
+        if !numeric_id(channel) || !valid_archive_date(date) || guide.complete {
+            return Err(Error::Response("archive selection"));
         }
-        programs.sort_by_key(|program| program.start);
-        Ok(programs)
+        guide.page += 1;
+        let data = page(self.request("epg","get_simple_data_table",vec![
+            ("ch_id",channel.into()),("date",date.into()),("p",guide.page.to_string())
+        ]).await?)?;
+        if data.total_pages() > 200 { return Err(Error::Response("archive page limit")); }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        for row in &data.rows {
+            if let Some(program) = archive_program(row,channel,now) {
+                if guide.seen.insert(program.id.clone()) { guide.programs.push(program); }
+            }
+        }
+        guide.complete = guide.page >= data.total_pages();
+        Ok(guide)
+    }
+
+    pub async fn archive_programs(&mut self, channel: &str, date: &str) -> Result<Vec<ArchiveProgram>> {
+        let mut guide = ArchivePages::default();
+        loop {
+            guide = self.archive_page(channel, date, guide).await?;
+            guide = match guide.finish() {
+                Ok(programs) => return Ok(programs),
+                Err(next) => next,
+            };
+        }
     }
 
     pub async fn resolve_archive(&mut self, channel: &str, date: &str, program: &str) -> Result<Playback> {
         // Revalidate the provider's archive flag and channel membership; never accept a client URL.
-        if !self.archive_programs(channel,date).await?.iter().any(|row| row.id == program) {
-            return Err(Error::Response("archive program unavailable"));
+        let program = self.archive_programs(channel,date).await?.into_iter()
+            .find(|row| row.id == program).ok_or(Error::Response("archive program unavailable"))?;
+        self.resolve_listed_archive(&program).await
+    }
+
+    /// Resolve a programme selected from a provider-validated archive guide.
+    pub async fn resolve_listed_archive(&mut self, program: &ArchiveProgram) -> Result<Playback> {
+        let program = &program.id;
+        if !numeric_id(program) || program.len() > 32 {
+            return Err(Error::Response("archive selection"));
         }
         let mut link = playback(self.request("tv_archive","create_link",vec![
             ("cmd",format!("auto /media/{program}.mpg")),("series",String::new()),
@@ -906,88 +984,24 @@ impl Stalker {
         release
     }
     pub async fn favorite_ids(&mut self, kind: Kind) -> Result<BTreeSet<String>> {
-        if kind == Kind::Live {
-            return favorite_ids(self.live_favorite_ids().await?);
+        let mut pages = FavoritePages::default();
+        loop {
+            if let Some((ids,_)) = pages.advance(self,kind,false).await? { return Ok(ids); }
         }
-        self.visit_vod_favorites(|_| {}).await
-    }
-
-    async fn visit_vod_favorites(&mut self, mut visit: impl FnMut(&Value)) -> Result<BTreeSet<String>> {
-        let mut ids = BTreeSet::new();
-        self.visit_ordered_rows("vod", vec![("category", "*".into()), ("fav", "1".into())], |rows| {
-            for row in rows {
-                let id = video_id(row).filter(|id| numeric_id(id));
-                if !enabled(&row["fav"]) || !id.is_some_and(|id| ids.insert(id)) {
-                    return Err(Error::Response("invalid VOD favorites list"));
-                }
-                visit(row);
-            }
-            Ok(())
-        }).await?;
-        Ok(ids)
     }
 
     pub async fn favorite_catalog(&mut self, kind: Kind) -> Result<(BTreeSet<String>, Vec<(Kind, Value)>)> {
-        let mut entries = Vec::new();
-        let ids = if kind == Kind::Live {
-            let ids = self.favorite_ids(kind).await?;
-            if !ids.is_empty() {
-                let args = vec![("fav", "1".into()), ("force_ch_link_check", "".into())];
-                let mut rows = self.request("itv", "get_all_fav_channels", args).await
-                    .and_then(page).map(|page| page.rows).unwrap_or_default();
-                let covered = rows.iter().filter_map(|row| catalog_id(row, kind)).collect::<BTreeSet<_>>();
-                if !ids.is_subset(&covered) {
-                    rows = self.catalog_rows(kind, "*").await?;
-                }
-                entries.extend(rows.into_iter().filter_map(|row| {
-                    ids.contains(&catalog_id(&row, kind)?).then_some((kind, row))
-                }));
-            }
-            ids
-        } else {
-            self.visit_vod_favorites(|row| {
-                for kind in [Kind::Movie, Kind::Series] {
-                    if catalog_kind(row, kind) {
-                        entries.push((kind, row.clone()));
-                        break;
-                    }
-                }
-            }).await?
-        };
-        Ok((ids, entries))
+        let mut pages = FavoritePages::default();
+        loop {
+            if let Some(result) = pages.advance(self,kind,true).await? { return Ok(result); }
+        }
     }
 
-    /// Reconcile the profile union without re-reading the entire VOD favorite
-    /// list for every individual change. Limit each pass to twenty VOD changes.
     pub async fn reconcile_favorites(&mut self, kind: Kind, desired: &BTreeSet<String>) -> Result<(BTreeSet<String>, bool)> {
-        if desired.iter().any(|id| !numeric_id(id)) { return Err(Error::Configuration); }
-        let actual = self.favorite_ids(kind).await?;
-        if &actual == desired { return Ok((actual, true)); }
-        let mut expected = actual.clone();
-        if kind == Kind::Live {
-            let raw = self.live_favorite_ids().await?;
-            if favorite_ids(raw.clone())? != actual { return Err(Error::Response("favorite list changed")); }
-            let mut order: Vec<_> = raw.as_array().ok_or(Error::Response("favorite IDs"))?.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned).or_else(|| v.as_u64().map(|n| n.to_string())))
-                .filter(|id| desired.contains(id)).collect();
-            order.extend(desired.difference(&actual).cloned());
-            self.request("itv","set_fav",vec![("fav_ch",order.join(","))]).await?;
-            expected = desired.clone();
-        } else {
-            for id in desired.difference(&actual).take(20) {
-                self.request("vod","set_fav",vec![("video_id",id.clone())]).await?;
-                expected.insert(id.clone());
-            }
-            let remaining = 20usize.saturating_sub(desired.difference(&actual).count());
-            for id in actual.difference(desired).take(remaining) {
-                self.request("vod","del_fav",vec![("video_id",id.clone())]).await?;
-                expected.remove(id);
-            }
+        let mut sync = FavoriteSync::default();
+        loop {
+            if let Some(result) = sync.advance(self,kind,desired).await? { return Ok(result); }
         }
-        let verified = self.favorite_ids(kind).await?;
-        if verified != expected { return Err(Error::Response("favorite write unconfirmed")); }
-        let complete = &verified == desired;
-        Ok((verified, complete))
     }
 
     pub async fn toggle_favorite(&mut self, kind: Kind, id: &str) -> Result<BTreeSet<String>> {

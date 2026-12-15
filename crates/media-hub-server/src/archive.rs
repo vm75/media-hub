@@ -104,7 +104,7 @@ fn start(app: Shared, grant: Grant, force: bool) {
                 let result = {
                     let mut connection=tokio::select! {
                         _=shutdown.changed()=>return,
-                        lock=portal.lock()=>lock,
+                        lock=portal.background_lock()=>lock,
                     };
                     if portal.archive_scope()!=scope { completed=false; break 'channels; }
                     if portal.connect(&mut connection,grant.base_profile).await.is_err() {
@@ -126,9 +126,10 @@ fn start(app: Shared, grant: Grant, force: bool) {
                 match result {
                     Ok(Ok(Some(available))) => { outcome=Some(available); break; }
                     Ok(Ok(None)) => continue,
-                    _ => break, // Preserve the last verified value.
+                    _ => { completed=false; break; }, // Preserve the last verified value.
                 }
             }
+            if outcome.is_none() { completed=false; }
             if let Some(available)=outcome {
                 let (key,channel)=(scope.clone(),id.clone());
                 if app.store.run(move |db|db.set_archive_availability(&key,&channel,available)).await.is_ok() {

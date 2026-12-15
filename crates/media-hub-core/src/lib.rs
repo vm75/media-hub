@@ -5,10 +5,14 @@ pub mod epg;
 pub mod playback;
 pub mod portal_settings;
 mod store;
+mod series;
+mod favorites;
+pub use favorites::FavoriteWork;
+pub use series::SeriesSync;
 pub mod transfers;
 use media_hub_library::{Entry, Item};
 use media_hub_providers::stalker::{
-    catalog_id, field, video_id, Config, Kind, Playback, SeriesEntry, Stalker,
+    catalog_id, field, video_id, ArchiveProgram, CatalogPages, Config, Kind, Playback, SeriesEntry, SeriesPages, Stalker,
 };
 use serde_json::Value;
 use std::future::Future;
@@ -56,6 +60,11 @@ pub enum Command {
         profile: i64,
     },
     Categories(String, Kind, Reply<Vec<(String, String)>>),
+    CategoryStep {
+        account: String, kind: Kind, id: String, refresh_live: bool,
+        pages: Box<CatalogPages>,
+        reply: Reply<Result<Vec<Item>, Box<CatalogPages>>>,
+    },
     CategoryItems {
         account: String,
         kind: Kind,
@@ -64,14 +73,23 @@ pub enum Command {
         reply: Reply<Vec<Item>>,
     },
     SeriesEntries(i64, String, Option<String>, Reply<Vec<SeriesEntry>>),
+    SeriesListPage {
+        profile: i64,
+        movie: String,
+        season: Option<String>,
+        pages: Box<SeriesPages>,
+        reply: Reply<Result<usize, Box<SeriesPages>>>,
+    },
     Play(
         i64,
         Selection,
+        Option<ArchiveProgram>,
         Reply<(PlaybackSession, oneshot::Sender<()>)>,
     ),
-    ArchiveGuide {
+    ArchivePage {
         profile: i64, channel: String, date: String,
-        reply: Reply<Vec<media_hub_providers::stalker::ArchiveProgram>>,
+        pages: media_hub_providers::stalker::ArchivePages,
+        reply: Reply<media_hub_providers::stalker::ArchivePages>,
     },
     ArchiveProbe {
         profile: i64, channel: String, date: String, page: usize,
@@ -85,6 +103,7 @@ pub enum Command {
     Details(i64, Entry),
     DetailsReply(i64, Entry, Reply<String>),
     SyncSeries(i64, String, Reply<usize>),
+    SeriesStep(i64, String, Box<SeriesSync>, Reply<Result<usize, Box<SeriesSync>>>),
     SeriesDownload {
         account: String,
         movie: String,
@@ -94,9 +113,10 @@ pub enum Command {
     },
     ReconcileFavorites {
         account: String,
-        default_profile: i64,
+        default_profile: Option<i64>,
         kind: Kind,
-        reply: Reply<bool>,
+        work: Box<FavoriteWork>,
+        reply: Reply<Result<(usize,bool),Box<FavoriteWork>>>,
     },
     PortalFavorites {
         account: String,
@@ -171,18 +191,18 @@ pub fn worker_with_store(
             let _trace = diagnostics::Span::new(match &command {
                 Command::Connect { .. } => "worker.connect",
                 Command::Categories(..) => "worker.categories",
-                Command::CategoryItems { .. } => "worker.catalog",
-                Command::SeriesEntries(..) => "worker.series_entries",
+                Command::CategoryStep { .. } | Command::CategoryItems { .. } => "worker.catalog",
+                Command::SeriesEntries(..) | Command::SeriesListPage { .. } => "worker.series_entries",
                 Command::Play(..) => "worker.play",
                 Command::Capture { .. } => "worker.capture",
                 Command::Details(..) | Command::DetailsReply(..) => "worker.details",
-                Command::SyncSeries(..) => "worker.series_sync",
+                Command::SeriesStep(..) | Command::SyncSeries(..) => "worker.series_sync",
                 Command::SeriesDownload { .. } => "worker.series_download",
                 Command::ReconcileFavorites { .. } => "worker.reconcile_favorites",
                 Command::PortalFavorites { .. } => "worker.portal_favorites",
                 Command::Finish(..) => "worker.finish",
                 Command::Epg { .. } => "worker.epg",
-                Command::ArchiveGuide { .. } => "worker.archive_guide",
+                Command::ArchivePage { .. } => "worker.archive_guide",
                 Command::ArchiveProbe { .. } => "worker.archive_probe",
                 Command::Disconnect => "worker.disconnect",
                 Command::Shutdown(..) => "worker.shutdown",
@@ -195,7 +215,8 @@ pub fn worker_with_store(
                 } => {
                     let connection: Result<_, media_hub_providers::stalker::Error> = async {
                         let mut pending = Stalker::new(config)?;
-                        pending.authenticate().await?;
+                        tokio::time::timeout(UNIT_TIMEOUT, pending.authenticate()).await
+                            .map_err(|_| media_hub_providers::stalker::Error::Timeout)??;
                         Ok(pending)
                     }
                     .await;
@@ -218,7 +239,7 @@ pub fn worker_with_store(
                     }
                 }
                 Command::Categories(account, kind, reply) => {
-                    respond(reply, async {
+                    respond_unit(reply, async {
                         if active_account.as_deref() != Some(&account) {
                             return Err("Connect first".into());
                         }
@@ -244,6 +265,18 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
+                Command::CategoryStep {account,kind,id,refresh_live,mut pages,reply} => {
+                    respond_unit(reply, async {
+                        let portal = portal.as_mut().filter(|_|active_account.as_deref()==Some(&account))
+                            .ok_or("Connect to this catalog's portal first")?;
+                        if refresh_live { portal.refresh_live_catalog().await; }
+                        Ok(match portal.catalog_step(kind,&id,&mut pages).await.map_err(|e|e.to_string())? {
+                            Some(rows) => Ok(rows.into_iter().filter_map(|row|catalog_item(row,kind)).collect()),
+                            None => Err(pages),
+                        })
+                    }).await;
+                    continue;
+                }
                 Command::CategoryItems {
                     account,
                     kind,
@@ -264,6 +297,20 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
+                Command::SeriesListPage { profile, movie, season, mut pages, reply } => {
+                    respond_unit(reply, async {
+                        let store = store.as_ref().ok_or("Library unavailable")?;
+                        let account = store.run(move |db| db.profile_account(profile)).await?;
+                        let portal = portal.as_mut().filter(|_| active_account.as_deref() == Some(&account))
+                            .ok_or("Connect to this series' portal first")?;
+                        let Some(entries) = pages.advance(portal, &movie, season.as_deref()).await
+                            .map_err(|error| error.to_string())? else { return Ok(Err(pages)); };
+                        let count = entries.len();
+                        series::cache_list(store, account, movie, season, &entries).await?;
+                        Ok(Ok(count))
+                    }).await;
+                    continue;
+                }
                 Command::SeriesEntries(profile, movie, season, reply) => {
                     respond(reply, async {
                         let store = store.as_ref().ok_or("Library unavailable")?;
@@ -274,24 +321,7 @@ pub fn worker_with_store(
                         {
                             match portal.series_entries(&movie, season.as_deref()).await {
                                 Ok(entries) => {
-                                    let nodes: Vec<_> = entries
-                                        .iter()
-                                        .map(|e| media_hub_library::SeriesNode {
-                                            id: e.id.clone(),
-                                            title: e.title.clone(),
-                                            number: e.number.clone(),
-                                        })
-                                        .collect();
-                                    store
-                                        .run(move |db| {
-                                            db.cache_series_nodes(
-                                                &account,
-                                                &movie,
-                                                season.as_deref(),
-                                                &nodes,
-                                            )
-                                        })
-                                        .await?;
+                                    series::cache_list(store, account, movie, season, &entries).await?;
                                     return Ok(entries);
                                 }
                                 Err(error) => error.to_string(),
@@ -327,61 +357,28 @@ pub fn worker_with_store(
                             .as_mut()
                             .filter(|_| active_account.as_deref() == Some(&account))
                             .ok_or("Connect to this series' portal first")?;
-                        let (a, m) = (account.clone(), movie.clone());
-                        store
-                            .run(move |db| db.merge_series(&a, &m, &[], false))
-                            .await?;
-                        let seasons = portal
-                            .series_entries(&movie, None)
-                            .await
-                            .map_err(|e| e.to_string())?;
-                        let mut records = Vec::new();
-                        let season_nodes: Vec<_> = seasons
-                            .iter()
-                            .map(|s| media_hub_library::SeriesNode {
-                                id: s.id.clone(),
-                                title: s.title.clone(),
-                                number: s.number.clone(),
-                            })
-                            .collect();
-                        let (a, m) = (account.clone(), movie.clone());
-                        store
-                            .run(move |db| db.cache_series_nodes(&a, &m, None, &season_nodes))
-                            .await?;
-                        for (si, season) in seasons.iter().enumerate() {
-                            let entries = portal
-                                .series_entries(&movie, Some(&season.id))
-                                .await
-                                .map_err(|e| e.to_string())?;
-                            let nodes: Vec<_> = entries
-                                .iter()
-                                .map(|e| media_hub_library::SeriesNode {
-                                    id: e.id.clone(),
-                                    title: e.title.clone(),
-                                    number: e.number.clone(),
-                                })
-                                .collect();
-                            for (ei, e) in entries.into_iter().enumerate() {
-                                records.push(media_hub_library::EpisodeRecord {
-                                    watch_id: serde_json::json!([movie, season.id, e.id])
-                                        .to_string(),
-                                    season: season.id.clone(),
-                                    id: e.id,
-                                    title: e.title,
-                                    season_order: si as i64,
-                                    episode_order: ei as i64,
-                                });
+                        let mut sync = SeriesSync::default();
+                        loop {
+                            if let Some(count) = sync.advance(store,portal,account.clone(),movie.clone()).await? {
+                                return Ok(count);
                             }
-                            let (a, m, id) = (account.clone(), movie.clone(), season.id.clone());
-                            store
-                                .run(move |db| db.cache_series_nodes(&a, &m, Some(&id), &nodes))
-                                .await?;
                         }
-                        let count = records.len();
-                        store
-                            .run(move |db| db.merge_series(&account, &movie, &records, true))
-                            .await?;
-                        Ok(count)
+                    })
+                    .await;
+                    continue;
+                }
+                Command::SeriesStep(profile, movie, mut sync, reply) => {
+                    respond_unit(reply, async {
+                        let store = store.as_ref().ok_or("Library unavailable")?;
+                        let account = store.run(move |db| db.profile_account(profile)).await?;
+                        let portal = portal
+                            .as_mut()
+                            .filter(|_| active_account.as_deref() == Some(&account))
+                            .ok_or("Connect to this series' portal first")?;
+                        Ok(match sync.advance(store,portal,account,movie).await? {
+                            Some(count) => Ok(count),
+                            None => Err(sync),
+                        })
                     })
                     .await;
                     continue;
@@ -437,39 +434,15 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
-                Command::ReconcileFavorites { account, default_profile, kind, reply } => {
-                    respond(reply, async {
-                        if active_account.as_deref() != Some(&account) {
-                            return Err("Connect to this catalog's portal first".into());
-                        }
-                        let portal = portal.as_mut().ok_or("Connect first")?;
+                Command::ReconcileFavorites { account, default_profile, kind, mut work, reply } => {
+                    respond_unit(reply, async {
+                        let portal = portal.as_mut().filter(|_|active_account.as_deref()==Some(&account))
+                            .ok_or("Connect to this catalog's portal first")?;
                         let store = store.as_ref().ok_or("Library unavailable")?;
-                        let vod = kind != Kind::Live;
-                        let key = account.clone();
-                        if store.run(move |db| db.needs_favorite_import(&key,vod)).await? {
-                            let (ids, rows) = portal.favorite_catalog(kind).await.map_err(|e| e.to_string())?;
-                            let entries: Vec<_> = rows.into_iter().filter_map(|(kind,row)| {
-                                let field_name = if kind == Kind::Live { "tv_genre_id" } else { "category_id" };
-                                let categories = field(&row,&[field_name]).unwrap_or_default();
-                                let categories = categories.split(',').map(str::trim)
-                                    .filter(|id| !matches!(*id, "" | "*" | "0")).map(str::to_owned).collect();
-                                Some((catalog_item(row,kind)?,categories))
-                            }).collect();
-                            let ids: Vec<_> = ids.into_iter().collect();
-                            let key=account.clone();
-                            let imported=store.run(move |db| {
-                                db.cache_portal_favorites(&key,vod,&ids,&entries)?;
-                                db.import_portal_favorites(&key,default_profile,vod)
-                            }).await?;
-                            if !imported { return Err("Provider favorites contain unresolved titles; retry without removing them".into()); }
-                        }
-                        let key=account.clone();
-                        let desired=store.run(move |db| db.desired_portal_favorites(&key,vod)).await?
-                            .ok_or("Favorite titles missing from the catalog")?;
-                        let (actual, complete)=portal.reconcile_favorites(kind,&desired).await.map_err(|e| e.to_string())?;
-                        let ids: Vec<_>=actual.into_iter().collect();
-                        store.run(move |db| db.replace_portal_favorites(&account,vod,&ids)).await?;
-                        Ok(complete)
+                        Ok(match work.advance(portal,store,account,kind,default_profile).await? {
+                            Some(done) => Ok(done),
+                            None => Err(work),
+                        })
                     }).await;
                     continue;
                 }
@@ -523,7 +496,7 @@ pub fn worker_with_store(
                     force,
                     reply,
                 } => {
-                    respond(reply, async {
+                    respond_unit(reply, async {
                         let store = store.as_ref().ok_or("Library unavailable")?;
                         let (a, c) = (account.clone(), channel.clone());
                         let cached = store.run(move |db| db.guide(&a, &c)).await?;
@@ -534,7 +507,7 @@ pub fn worker_with_store(
                         if active_account.as_deref() != Some(&account) {
                             return cached
                                 .map(|mut guide| {
-                                    guide.refresh_failed = true;
+                                    guide.refresh_error = Some("Connect to this channel's portal first".into());
                                     guide
                                 })
                                 .ok_or_else(|| "Connect to this channel's portal first".into());
@@ -544,8 +517,9 @@ pub fn worker_with_store(
                             let raw = portal
                                 .short_epg(&channel)
                                 .await
-                                .map_err(|_| "EPG request failed")?;
-                            let programs = epg::normalize(&raw)?;
+                                .map_err(|e| e.to_string())?;
+                            let programs = epg::normalize(&raw)
+                                .map_err(|_| "unexpected portal response: invalid guide")?;
                             let (a, c) = (account.clone(), channel.clone());
                             store
                                 .run(move |db| db.replace_guide(&a, &c, now, &programs))
@@ -560,7 +534,7 @@ pub fn worker_with_store(
                             Ok(g) => Ok(g),
                             Err(e) => cached
                                 .map(|mut g| {
-                                    g.refresh_failed = true;
+                                    g.refresh_error = Some(e.clone());
                                     g
                                 })
                                 .ok_or(e),
@@ -569,7 +543,7 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
-                Command::Play(profile, selection, reply) => {
+                Command::Play(profile, selection, archive, reply) => {
                     if reply.is_closed() {
                         continue;
                     }
@@ -585,7 +559,7 @@ pub fn worker_with_store(
                         let _ = reply.send(Err("Connect to this title's portal first".into()));
                         continue;
                     };
-                    match resolve_playback(owner, &selection).await {
+                    match resolve_playback(owner, &selection, archive.as_ref()).await {
                         Ok(link) => {
                             // Keep cleanup with the resolving portal if the caller stops
                             // after receiving the reply but before taking ownership.
@@ -612,18 +586,20 @@ pub fn worker_with_store(
                         store.run(move |db| db.profile_account(profile)).await.ok()
                     } else { active_account.clone() };
                     let result = match portal.as_mut().filter(|_| account.is_some() && account == active_account) {
-                        Some(owner) => owner.archive_probe(&channel,&date,page).await.map_err(|e|e.to_string()),
+                        Some(owner) => tokio::time::timeout(UNIT_TIMEOUT,owner.archive_probe(&channel,&date,page)).await
+                            .unwrap_or(Err(media_hub_providers::stalker::Error::Timeout)).map_err(|e| e.to_string()),
                         None => Err("Connect to this channel's portal first".into()),
                     };
                     let _ = reply.send(result);
                     continue;
                 }
-                Command::ArchiveGuide { profile, channel, date, reply } => {
+                Command::ArchivePage { profile, channel, date, pages, reply } => {
                     let account = if let Some(store) = &store {
                         store.run(move |db| db.profile_account(profile)).await.ok()
                     } else { active_account.clone() };
                     let result = match portal.as_mut().filter(|_| account.is_some() && account == active_account) {
-                        Some(owner) => owner.archive_programs(&channel,&date).await.map_err(|e| e.to_string()),
+                        Some(owner) => tokio::time::timeout(UNIT_TIMEOUT,owner.archive_page(&channel,&date,pages)).await
+                            .unwrap_or(Err(media_hub_providers::stalker::Error::Timeout)).map_err(|e| e.to_string()),
                         None => Err("Connect to this channel's portal first".into()),
                     };
                     let _ = reply.send(result);
@@ -682,7 +658,7 @@ pub fn worker_with_store(
                         .map_or_else(Event::Error, Event::Details)
                 }
                 Command::DetailsReply(profile, entry, reply) => {
-                    respond(reply, async {
+                    respond_unit(reply, async {
                         let account = if let Some(store) = &store {
                             store.run(move |db| db.profile_account(profile)).await.ok()
                         } else {
@@ -702,6 +678,17 @@ pub fn worker_with_store(
             }
         }
     });
+}
+
+// Bound work inside the worker so a caller timeout cannot leave an HTTP
+// request occupying the sole provider session past the admission deadline.
+const UNIT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+async fn respond_unit<T>(reply: Reply<T>, request: impl Future<Output = Result<T, String>>) {
+    respond(reply, async {
+        tokio::time::timeout(UNIT_TIMEOUT,request).await
+            .map_err(|_| media_hub_providers::stalker::Error::Timeout.to_string())?
+    }).await;
 }
 
 async fn respond<T>(mut reply: Reply<T>, request: impl Future<Output = Result<T, String>>) {
@@ -742,6 +729,7 @@ fn catalog_item(row: Value, kind: Kind) -> Option<Item> {
 async fn resolve_playback(
     portal: &mut Stalker,
     selection: &Selection,
+    archive: Option<&ArchiveProgram>,
 ) -> Result<Playback, String> {
     if let Some(episode) = &selection.episode {
         return portal
@@ -762,7 +750,11 @@ async fn resolve_playback(
         "catchup" => {
             let date = raw["date"].as_str().ok_or("Missing archive date")?;
             let program = raw["program"].as_str().ok_or("Missing archive program")?;
-            portal.resolve_archive(&item.id,date,program).await
+            match archive {
+                Some(listed) if listed.id == program => portal.resolve_listed_archive(listed).await,
+                Some(_) => return Err("Archive programme does not match the selection".into()),
+                None => portal.resolve_archive(&item.id,date,program).await,
+            }
         }
         "live" => {
             portal
@@ -820,7 +812,7 @@ async fn details(
         match portal {
             Some(portal) => match portal.movie_details(&id).await {
                 Ok(value) => value,
-                Err(_) => cached.unwrap_or(raw),
+                Err(error) => return cached.map(|value| format_details(&value)).ok_or_else(|| error.to_string()),
             },
             None => cached.unwrap_or(raw),
         }
@@ -906,7 +898,7 @@ mod tests {
         })
         .unwrap();
         let guide = result.await.unwrap().unwrap();
-        assert!(guide.refresh_failed);
+        assert!(guide.refresh_error.is_some());
         assert_eq!(guide.programs[0].title, "Cached program");
         drop(tx);
         handle.join().unwrap();

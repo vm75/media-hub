@@ -50,7 +50,7 @@ if run "Web UI dependencies" npm --prefix apps/web-ui ci; then
         skip "Production Chromium" "server or browser build failed"
         skip "Production Firefox" "server or browser build failed"
     fi
-    run "Android debug APK and lint" apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+    run "Android debug APK and lint" apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 else
     skip "Browser production build" "npm ci failed"
     skip "Shared UI Playwright" "npm ci failed"

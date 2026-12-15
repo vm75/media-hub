@@ -6,6 +6,8 @@ type BrowserVideo = HTMLVideoElement & { audioTracks?: ArrayLike<AudioTrack> & E
 export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdapter {
   let notify: Parameters<PlayerAdapter['subscribe']>[0] | undefined;
   let active = 0;
+  let attempt = 0;
+  let localConversion = false;
   let cleanup: (() => void) | undefined;
   let aspect: Aspect = 'fit';
   let status: PlayerState['status'] = 'loading';
@@ -19,7 +21,7 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
       startMs: seconds(seekable.start(0)), endMs: seconds(seekable.end(seekable.length - 1)),
     } : undefined;
     notify?.(active, {
-      status, error, playWhenReady, aspect, seekableRange, seekable: !!seekableRange,
+      status, error, localConversion, playWhenReady, aspect, seekableRange, seekable: !!seekableRange,
       positionMs: seconds(video.currentTime), durationMs: seconds(video.duration),
       bufferedMs: buffered.length ? seconds(buffered.end(buffered.length - 1)) : 0,
       muted: video.muted, rate: video.playbackRate,
@@ -38,13 +40,15 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     status = 'error';
     error = message;
     emit(video);
+    if (localConversion) cleanup?.();
   }
 
   function play(video: BrowserVideo, allowMutedFallback = false) {
     const generation = active;
+    const current = attempt;
     playWhenReady = true;
     void video.play().catch((failure: DOMException) => {
-      if (active !== generation || status === 'error' || failure.name === 'AbortError') return;
+      if (current !== attempt || active !== generation || status === 'error' || failure.name === 'AbortError') return;
       if (failure.name !== 'NotAllowedError') {
         fail(video, 'The browser could not play this stream. Check its format, provider access, and HTTPS compatibility.');
       } else if (allowMutedFallback && !video.muted) {
@@ -58,15 +62,28 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     });
   }
 
-  function load(video: BrowserVideo, media: MediaDescriptor) {
+  function load(video: BrowserVideo, media: MediaDescriptor, compatibility = false) {
+    attempt++;
+    localConversion = compatibility;
     const listeners = new AbortController();
+    let closeWorker: (() => void) | undefined;
+    let hls: import('hls.js').default | undefined;
+    const retryDecode = () => {
+      if (import.meta.env.MODE !== 'browser' || compatibility || media.kind !== 'hls' ||
+          media.onDemand !== false || !media.serverLease || !hls || listeners.signal.aborted) return false;
+      cleanup?.();
+      load(video, media, true);
+      return true;
+    };
     const options = { signal: listeners.signal };
     status = 'loading';
     error = undefined;
     playWhenReady = true;
-    video.muted = false;
-    video.style.objectFit = 'contain';
-    aspect = 'fit';
+    if (!compatibility) {
+      video.muted = false;
+      video.style.objectFit = 'contain';
+      aspect = 'fit';
+    }
 
     const update = (next: PlayerState['status']) => () => {
       if (status === 'error') return;
@@ -85,6 +102,7 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
       emit(video);
     }, options);
     video.addEventListener('error', () => {
+      if (video.error?.code === MediaError.MEDIA_ERR_DECODE && retryDecode()) return;
       fail(video, video.error?.code === MediaError.MEDIA_ERR_DECODE
         ? 'The browser received the stream but could not decode it.'
         : 'The browser could not play this stream. Check its format, provider access, and HTTPS compatibility.');
@@ -94,9 +112,10 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     }
     video.textTracks.addEventListener('change', () => emit(video), options);
     video.audioTracks?.addEventListener('change', () => emit(video), options);
-    let hls: import('hls.js').default | undefined;
     cleanup = () => {
+      if (listeners.signal.aborted) return;
       listeners.abort();
+      closeWorker?.();
       hls?.destroy();
       video.pause();
       video.removeAttribute('src');
@@ -104,7 +123,7 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
     };
     emit(video);
     if (media.kind === 'hls') {
-      void import('hls.js').then(({ default: Hls }) => {
+      void import('hls.js').then(async ({ default: Hls, ErrorDetails }) => {
         if (listeners.signal.aborted) return;
         // Prefer MSE playback: Chromium's native HLS demuxer can stall on
         // otherwise playable IPTV streams even when canPlayType reports support.
@@ -114,9 +133,21 @@ export function browserPlayer(target: () => HTMLVideoElement | null): PlayerAdap
           play(video, !media.onDemand);
           return;
         }
-        hls = new Hls({ enableWorker: false });
+        let loader;
+        if (import.meta.env.MODE === 'browser' && compatibility) {
+          const { liveCompatibility } = await import('./live-compat');
+          if (listeners.signal.aborted) return;
+          const worker = liveCompatibility(() => {
+            if (!listeners.signal.aborted) fail(video, 'Local playback conversion failed. Try another channel or browser.');
+          });
+          loader = worker.loader;
+          closeWorker = worker.close;
+        }
+        hls = new Hls({ enableWorker: false, ...(loader && { loader, maxBufferLength: 12 }) });
         hls.on(Hls.Events.ERROR, (_, failure) => {
           if (!failure.fatal || listeners.signal.aborted) return;
+          if ((failure.details === ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR ||
+               video.error?.code === MediaError.MEDIA_ERR_DECODE) && retryDecode()) return;
           fail(video, 'The browser could not play this HLS stream (' + failure.details + ').');
         });
         hls.on(Hls.Events.MANIFEST_PARSED, () => play(video, !media.onDemand));

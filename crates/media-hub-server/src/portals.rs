@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
 };
-use tokio::sync::{mpsc, oneshot, Mutex, MutexGuard, Semaphore};
+use tokio::sync::{mpsc, oneshot, Mutex, Semaphore};
 
 const MAX_PORTALS_PER_ACCOUNT: usize = 16;
 
@@ -103,6 +103,10 @@ struct PortalRuntime {
 
 pub struct Portal {
     pub key: String,
+    pub(crate) metadata: crate::scheduler::Flights<(String,String,String),axum::Json<Value>>,
+    pub(crate) epg: crate::scheduler::Flights<(String,String,bool),axum::Json<Value>>,
+    pub(crate) guides: crate::scheduler::Flights<(String,String,String),Value>,
+    pub(crate) series: crate::scheduler::Flights<(String,String,crate::media::SeriesRead),usize>,
     pub(crate) archive_sync: Arc<Semaphore>,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
@@ -112,7 +116,7 @@ pub struct Portal {
     pub favorite_sync: tokio::sync::Notify,
     connected: AtomicBool,
     connecting: AtomicBool,
-    state: Mutex<Connection>,
+    state: Arc<crate::scheduler::Scheduler<Connection>>,
 }
 
 pub struct Connection {
@@ -376,6 +380,10 @@ impl Portal {
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
             key,
+            metadata: Default::default(),
+            epg: Default::default(),
+            guides: crate::scheduler::Flights::new(),
+            series: crate::scheduler::Flights::new(),
             archive_sync: Arc::new(Semaphore::new(1)),
             runtime: RwLock::new(runtime),
             commands,
@@ -385,12 +393,12 @@ impl Portal {
             favorite_sync: tokio::sync::Notify::new(),
             connected: AtomicBool::new(false),
             connecting: AtomicBool::new(false),
-            state: Mutex::new(Connection { connected: false, events: incoming }),
+            state: crate::scheduler::Scheduler::new(Connection { connected: false, events: incoming }),
         }
     }
 
-    pub fn try_lock(&self) -> Option<MutexGuard<'_, Connection>> {
-        let lock=self.state.try_lock().ok();
+    pub fn try_lock(&self) -> Option<crate::scheduler::Guard<Connection>> {
+        let lock=self.state.try_lock();
         if lock.is_none() { media_hub_core::diagnostics::log(format_args!("portal lock busy")); }
         lock
     }
@@ -508,9 +516,25 @@ impl Portal {
         }))
     }
 
-    pub async fn lock(&self) -> MutexGuard<'_, Connection> {
-        let _trace = media_hub_core::diagnostics::Span::new("portal.lock_wait");
-        self.state.lock().await
+    pub(crate) fn try_background_lock(&self) -> Option<crate::scheduler::Guard<Connection>> {
+        self.state.try_lock()
+    }
+
+    pub(crate) async fn background_lock(&self) -> crate::scheduler::Guard<Connection> {
+        loop {
+            if let Some(guard) = self.state.acquire(crate::scheduler::Priority::Background).await {
+                return guard;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    }
+
+    pub async fn lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state.acquire(crate::scheduler::Priority::Read).await.ok_or_else(crate::api::Error::busy)
+    }
+
+    pub async fn playback_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state.acquire(crate::scheduler::Priority::Playback).await.ok_or_else(crate::api::Error::busy)
     }
 
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
@@ -535,6 +559,7 @@ impl Portal {
                 self.connected.store(true, Ordering::Release);
                 Ok(())
             }
+            Some(Event::ConnectFailed(reason)) => Err(reason),
             _ => Err("Portal connection failed".into()),
         }
     }

@@ -1,4 +1,5 @@
 <resources>
+    <string name="back_again_to_exit">Press Back again to exit</string>
     <string name="app_name">Media Hub</string>
     <string name="webview_update_required">Update Android System WebView to run Media Hub.</string>
     <string name="webview_stopped">The app interface stopped. Select Retry to reopen Media Hub.</string>

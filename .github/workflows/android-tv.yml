@@ -43,7 +43,7 @@ jobs:
           npm --prefix apps/web-ui ci
           npm --prefix mockup ci
       - name: Assemble and lint debug APK
-        run: bash scripts/gradle-ci.sh :app:assembleDebug :app:lintDebug
+        run: bash scripts/gradle-ci.sh :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
       - name: Verify release signing with an ephemeral key
         run: |
           bash scripts/gradle-ci.sh :app:assembleRelease

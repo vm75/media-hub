@@ -28,27 +28,43 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
-    let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
-    let cached = app.reads.run(move |db| db.fresh_metadata(&account, &kind, &id))
-        .await.map_err(|_| Error::internal())?;
+    let scope = portal.archive_scope();
+    let key = (scope.clone(),row.item.kind.clone(),row.item.id.clone());
+    portal.metadata.run(key, load_details(app,grant,row,scope)).await
+}
+
+async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> Result<Json<Value>> {
+    let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
-    if let Some(raw) = cached {
-        if let Ok(data) = serde_json::from_str::<Value>(&raw) {
-            let artwork = api::entry_artwork(&raw, &artwork_base)
-                .or_else(|| api::entry_artwork(&row.item.raw, &artwork_base));
-            return Ok(Json(json!({"details": media_hub_core::format_details(&data), "artwork": artwork})));
+    let mut acquired = None;
+    let mut connection = loop {
+        let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
+        let cached = app.reads.run(move |db| db.cached_metadata(&account, &kind, &id))
+            .await.map_err(|_| Error::internal())?;
+        if let Some(raw) = cached {
+            if let Ok(data) = serde_json::from_str::<Value>(&raw) {
+                let artwork = api::entry_artwork(&raw, &artwork_base)
+                    .or_else(|| api::entry_artwork(&row.item.raw, &artwork_base));
+                media_hub_core::diagnostics::log(format_args!("details cache hit deduplicated={}", acquired.is_some()));
+                return Ok(Json(json!({"details": media_hub_core::format_details(&data), "artwork": artwork})));
+            }
         }
-    }
+
+        if let Some(guard) = acquired { break guard; }
+        media_hub_core::diagnostics::log(format_args!("details cache miss"));
+        acquired = Some(portal.lock().await?);
+        if scope != portal.archive_scope() { return Err(Error::missing()); }
+    };
     tokio::spawn(async move {
         let kind = row.item.kind.clone();
         let id = row.item.id.clone();
         let catalog_artwork = api::entry_artwork(&row.item.raw, &artwork_base);
-        let mut connection = portal.try_lock().ok_or_else(Error::busy)?;
-        // Existing worker can serve cached metadata even after connection failure.
-        let _ = portal.connect(&mut connection, grant.profile).await;
+
+        // The persistent metadata cache was checked above. Report actual connection errors.
+        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::DetailsReply(grant.profile, row, reply)).map_err(|_| Error::portal())?;
-        let text = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        let text = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         drop(connection);
         let account = portal.key.clone();
         let cached = app.store.run(move |db| db.cached_metadata(&account, &kind, &id))
@@ -65,18 +81,34 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     let grant = api::auth(&app, &headers).await?;
     visible(&app, &grant, "live", &q.id).await?;
     let portal = app.portal(&grant);
-    if !q.force {
-        let (account, channel) = (portal.key.clone(), q.id.clone());
-        let cached = app.reads.run(move |db| db.guide(&account, &channel))
-            .await.map_err(|_| Error::internal())?;
-        if let Some(g) = cached.filter(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
-            return Ok(Json(guide_json(g)));
-        }
+    let (account, channel) = (portal.key.clone(), q.id.clone());
+    let cached = app.reads.run(move |db| db.guide(&account, &channel))
+        .await.map_err(|_| Error::internal())?;
+    if !q.force && cached.as_ref().is_some_and(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
+        return Ok(Json(guide_json(cached.expect("fresh guide"))));
     }
-    let app_for_task = app.clone();
+    let scope = portal.archive_scope();
+    let result = portal.epg.run((scope.clone(),q.id.clone(),q.force),
+        refresh_epg(app,grant,q,scope.clone())).await;
+    match result {
+        Err(error) if error.guide_fallback() && scope == portal.archive_scope() => {
+            let Some(guide) = cached else { return Err(error); };
+            let mut value = guide_json(guide);
+            value["refresh_failed"] = json!(true);
+            value["refresh_message"] = json!(error.message());
+            Ok(Json(value))
+        }
+        other => other,
+    }
+}
+
+async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: String) -> Result<Json<Value>> {
+    let portal = app_for_task.portal(&grant);
+    // Tuning often owns the session when the guide opens. Queue behind it,
+    // including explicit retries, and let navigation cancel the pending ticket.
+    let mut connection = portal.lock().await?;
+    if scope != portal.archive_scope() { return Err(Error::missing()); }
     tokio::spawn(async move {
-        let mut connection = tokio::time::timeout(std::time::Duration::from_secs(8), portal.lock())
-            .await.map_err(|_| Error::busy())?;
         if !q.force {
             let (account, channel) = (portal.key.clone(), q.id.clone());
             let cached = app_for_task.reads.run(move |db| db.guide(&account, &channel))
@@ -85,30 +117,100 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
                 return Ok(Json(guide_json(g)));
             }
         }
-        let _ = portal.connect(&mut connection, grant.profile).await;
+        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
         portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
-        let g = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
+        let g = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         Ok(Json(guide_json(g)))
     }).await.map_err(|_| Error::internal())?
 }
 
 fn guide_json(g: media_hub_library::Guide) -> Value {
-    json!({"fetched":g.fetched, "refresh_failed":g.refresh_failed,
-        "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() })
+    let mut value = json!({"fetched":g.fetched, "refresh_failed":g.refresh_error.is_some(),
+        "programs":g.programs.into_iter().map(|p| json!({"start":p.start,"end":p.end,"title":p.title,"description":p.description})).collect::<Vec<_>>() });
+    if let Some(reason) = g.refresh_error {
+        value["refresh_message"] = json!(Error::provider_failure(reason).message());
+    }
+    value
 }
 
 #[derive(Deserialize)]
-pub struct ArchiveQuery { id: String, date: String }
+pub struct ArchiveQuery { id: String, date: String, #[serde(default)] force: bool }
+
+async fn cached_archive(app: &Shared, scope: &str, q: &ArchiveQuery) -> Result<Option<(Value,bool)>> {
+    let (scope,id,date)=(scope.to_owned(),q.id.clone(),q.date.clone());
+    let row=app.reads.run(move |db|db.cached_archive_guide(&scope,&id,&date))
+        .await.map_err(|_|Error::internal())?;
+    Ok(row.and_then(|(raw,fresh)|serde_json::from_str(&raw).ok().map(|value|(value,fresh))))
+}
 
 pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ArchiveQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     archive_channel(&app, &grant, &q.id).await?;
     let portal = app.portal(&grant);
-    let mut connection = tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock()).await.map_err(|_|Error::busy())?;
-    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-    let rows = archive_guide(&portal, grant.profile, q.id, q.date).await?;
-    Ok(Json(json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>() })))
+    let scope = portal.archive_scope();
+    let key = (scope.clone(), q.id.clone(), q.date.clone());
+    let cached=cached_archive(&app,&scope,&q).await?;
+    if !q.force {
+        if let Some((mut value,fresh))=cached {
+            media_hub_core::diagnostics::log(format_args!("archive cache {}",if fresh {"hit"} else {"stale"}));
+            if !fresh {
+                value["stale"]=json!(true);
+                tokio::spawn(async move {
+                    // Publish even when programs are unchanged: freshness changed.
+                    if portal.guides.run(key, async {
+                        let connection = portal.try_background_lock().ok_or_else(Error::busy)?;
+                        refresh_archive(&app,&grant,&scope,q,true,connection).await
+                    }).await.is_ok() {
+                        app.events.publish(grant.account,None,"archive-guide");
+                    }
+                });
+            }
+            return Ok(Json(value));
+        }
+    }
+    media_hub_core::diagnostics::log(format_args!("archive cache miss or forced refresh"));
+    portal.guides.run(key, async {
+        let connection = portal.lock().await?;
+        refresh_archive(&app,&grant,&scope,q,false,connection).await
+    }).await.map(Json)
+}
+
+async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQuery, background: bool,
+    mut connection: crate::scheduler::Guard<crate::portals::Connection>) -> Result<Value> {
+    let portal=app.portal(grant);
+    if portal.archive_scope()!=scope { return Err(Error::missing()); }
+    if !q.force {
+        if let Some((value,true))=cached_archive(app,scope,&q).await? {return Ok(value);}
+    }
+    let mut pages = Default::default();
+    let profile = grant.profile;
+    let rows = loop {
+        let worker = portal.clone();
+        let (channel, date) = (q.id.clone(), q.date.clone());
+        let (guard, page) = crate::scheduler::run_page(async move {
+            worker.connect(&mut connection,profile).await.map_err(Error::provider_failure)?;
+            let (reply, done) = oneshot::channel();
+            worker.commands.send(Command::ArchivePage { profile, channel, date, pages, reply })
+                .map_err(|_| Error::portal())?;
+            let page = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
+            Ok((connection, page))
+        }).await?;
+        connection = guard;
+        pages = match page.finish() {
+            Ok(rows) => break rows,
+            Err(next) => next,
+        };
+        drop(connection);
+        connection = if background { portal.background_lock().await } else { portal.lock().await? };
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+    };
+    let value=json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>()});
+    let (scope,id,date,payload)=(scope.to_owned(),q.id,q.date,value.to_string());
+    app.store.run(move |db|db.save_archive_guide(&scope,&id,&date,&payload))
+        .await.map_err(|_|Error::internal())?;
+    drop(connection);
+    Ok(value)
 }
 
 pub(crate) async fn archive_channel(app: &Shared, grant: &Grant, id: &str) -> Result<Entry> {
@@ -118,16 +220,103 @@ pub(crate) async fn archive_channel(app: &Shared, grant: &Grant, id: &str) -> Re
     Ok(row)
 }
 
-pub(crate) async fn archive_guide(
-    portal: &crate::portals::Portal, profile: i64, channel: String, date: String,
-) -> Result<Vec<media_hub_providers::stalker::ArchiveProgram>> {
-    let (reply, done) = oneshot::channel();
-    portal.commands.send(Command::ArchiveGuide { profile, channel, date, reply }).map_err(|_|Error::portal())?;
-    done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())
+/// Look up an action target in a fresh snapshot for the selected channel
+/// and date. Playback and download never accept a provider command from a client.
+pub(crate) async fn archive_program(
+    app: &Shared, grant: &Grant, scope: &str, channel: &str, date: &str, program: &str,
+) -> Result<media_hub_providers::stalker::ArchiveProgram> {
+    let portal = app.portal(grant);
+    let query = ArchiveQuery { id: channel.to_owned(), date: date.to_owned(), force: false };
+    let value = match cached_archive(app, scope, &query).await? {
+        Some((value, true)) => value,
+        _ => {
+            let key = (scope.to_owned(), query.id.clone(), query.date.clone());
+            portal.guides.run(key, async {
+                let connection = portal.lock().await?;
+                refresh_archive(app, grant, scope, query, false, connection).await
+            }).await?
+        }
+    };
+    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    let item = value["items"].as_array().and_then(|items| items.iter().find(|item| item["id"] == program))
+        .ok_or_else(Error::missing)?;
+    Ok(media_hub_providers::stalker::ArchiveProgram {
+        id: program.to_owned(),
+        title: item["title"].as_str().ok_or_else(Error::internal)?.to_owned(),
+        start: item["start"].as_i64().ok_or_else(Error::internal)?,
+        end: item["end"].as_i64().ok_or_else(Error::internal)?,
+    })
 }
 
 #[derive(Deserialize)]
 pub struct SeriesQuery { id: String }
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) enum SeriesRead {
+    Hierarchy,
+    Seasons,
+    Episodes(String),
+}
+
+async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Option<&str>) -> Result<Option<Vec<media_hub_library::SeriesNode>>> {
+    let (account, movie, season) = (account.to_owned(), movie.to_owned(), season.map(str::to_owned));
+    app.reads.run(move |db| db.cached_series_nodes(&account, &movie, season.as_deref()))
+        .await.map_err(|_| Error::internal())
+}
+
+async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>) -> Result<Vec<media_hub_library::SeriesNode>> {
+    let portal = app.portal(grant);
+    let scope = portal.archive_scope();
+    if let Some(list) = cached_series_list(app, &portal.key, movie, season).await? {
+        return Ok(list);
+    }
+    let read = season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned()));
+    portal.series.run((scope.clone(), movie.to_owned(), read), async {
+        let mut pages = Box::default();
+        loop {
+            let mut connection = portal.lock().await?;
+            if portal.archive_scope() != scope { return Err(Error::missing()); }
+            if let Some(list) = cached_series_list(app, &portal.key, movie, season).await? {
+                return Ok(list.len());
+            }
+            let worker = portal.clone();
+            let profile = grant.profile;
+            let movie = movie.to_owned();
+            let season = season.map(str::to_owned);
+            let step = crate::scheduler::run_page(async move {
+                worker.connect(&mut connection, profile).await.map_err(Error::provider_failure)?;
+                let (reply, done) = oneshot::channel();
+                worker.commands.send(Command::SeriesListPage { profile, movie, season, pages, reply })
+                    .map_err(|_| Error::portal())?;
+                done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)
+            }).await?;
+            match step {
+                Ok(count) => return Ok(count),
+                Err(next) => pages = next,
+            }
+        }
+    }).await?;
+    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    cached_series_list(app, &portal.key, movie, season).await?.ok_or_else(Error::missing)
+}
+
+pub(crate) async fn playback_episode(app: &Shared, grant: &Grant, movie: String, season: String, id: String) -> Result<(media_hub_core::Episode, String)> {
+    let portal = app.portal(grant);
+    let scope = portal.archive_scope();
+    let (account, m, s, e) = (portal.key.clone(), movie.clone(), season.clone(), id.clone());
+    let cached = app.reads.run(move |db| db.cached_series_episode(&account, &m, &s, &e))
+        .await.map_err(|_| Error::internal())?;
+    let node = if let Some(node) = cached {
+        node
+    } else {
+        let seasons = ensure_series_list(app, grant, &movie, None).await?;
+        if !seasons.iter().any(|entry| entry.id == season) { return Err(Error::missing()); }
+        ensure_series_list(app, grant, &movie, Some(&season)).await?
+            .into_iter().find(|entry| entry.id == id).ok_or_else(Error::missing)?
+    };
+    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    Ok((media_hub_core::Episode { movie, season, id, number: node.number }, node.title))
+}
 
 async fn series_status(app: &Shared, profile: i64, id: &str) -> Result<media_hub_library::SeriesStatus> {
     let id = id.to_owned();
@@ -139,7 +328,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
     let mut status = series_status(&app, grant.profile, &id).await?;
-    if status.episodes.is_empty() {
+    if status.episodes.is_empty() && !status.complete {
         // A cold catalog entry is not an empty show. Fetch on demand using
         // the same server-side worker and persistence as explicit refresh.
         refresh_series(app.clone(), grant.clone(), id.clone(), true).await?;
@@ -151,28 +340,50 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
         "favorite":e.favorite})).collect::<Vec<_>>() })))
 }
 
-async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
+pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
     let portal = app.portal(&grant);
-    tokio::spawn(async move {
-        // Wait for a current catalog or metadata operation, but bound queueing.
-        let mut connection = tokio::time::timeout(std::time::Duration::from_secs(10), portal.lock())
-            .await.map_err(|_| Error::busy())?;
-        if only_if_empty {
-            // Another client may have populated the hierarchy while we waited.
-            let status = series_status(&app, grant.profile, &id).await?;
-            if !status.episodes.is_empty() { return Ok(status.episodes.len()); }
-        }
-        portal.connect(&mut connection, grant.profile).await.map_err(|_| Error::portal())?;
-        let (reply, done) = oneshot::channel();
-        portal.commands.send(Command::SyncSeries(grant.profile, id, reply)).map_err(|_| Error::portal())?;
-        let count = done.await.map_err(|_| Error::portal())?.map_err(|_| Error::portal())?;
-        // A legitimately empty provider result must not trigger an endless
-        // GET /series -> invalidation -> GET /series cycle.
-        if !only_if_empty || count > 0 {
-            app.events.publish(grant.account, None, "series");
-        }
-        Ok(count)
-    }).await.map_err(|_| Error::internal())?
+    let scope = portal.archive_scope();
+    portal.series.run((scope.clone(), id.clone(), SeriesRead::Hierarchy), async {
+        let connection = portal.lock().await?;
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        sync_hierarchy(app, grant, id, only_if_empty, connection).await
+    }).await
+}
+
+async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_empty: bool,
+    mut connection: crate::scheduler::Guard<crate::portals::Connection>) -> Result<usize> {
+    let portal = app.portal(&grant);
+    if only_if_empty {
+        // Another client may have populated the hierarchy while we waited.
+        let status = series_status(&app, grant.profile, &id).await?;
+        if status.complete || !status.episodes.is_empty() { return Ok(status.episodes.len()); }
+    }
+    let scope = portal.archive_scope();
+    let profile = grant.profile;
+    let mut sync = Box::default();
+    loop {
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        let worker = portal.clone();
+        let series = id.clone();
+        let events = app.events.clone();
+        let account = grant.account.clone();
+        let step = crate::scheduler::run_page(async move {
+            worker.connect(&mut connection, profile).await.map_err(Error::provider_failure)?;
+            let (reply, done) = oneshot::channel();
+            worker.commands.send(Command::SeriesStep(profile, series, sync, reply)).map_err(|_| Error::portal())?;
+            let step = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
+            // Publish a final commit even if the initiating client disconnected.
+            if let Ok(count) = &step {
+                if !only_if_empty || *count > 0 { events.publish(account, None, "series"); }
+            }
+            Ok(step)
+        }).await?;
+        sync = match step {
+            Ok(count) => return Ok(count),
+            Err(next) => next,
+        };
+        connection = portal.lock().await?;
+    }
 }
 
 pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
@@ -253,7 +464,7 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
     let changed = app.store.run(move |db| {
         if db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&q.id))?.is_none(){return Ok(false);}
         db.favorite(grant.profile,kind,&q.id,q.value)?;
-        events.publish(grant.account,Some(grant.profile),"favorites");
+        events.publish_item(grant.account, grant.profile, "favorites", kind, q.id);
         Ok::<_,rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
     if !changed {return Err(Error::missing());}
@@ -284,52 +495,48 @@ pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap
         let events=app.events.clone();
         app.store.run(move |db| {
             db.favorite(grant.profile,kind_name(kind),&id,!row.favorite)?;
-            events.publish(grant.account,Some(grant.profile),"favorites");
+            events.publish_item(grant.account, grant.profile, "favorites", kind_name(kind), id);
             Ok::<_,rusqlite::Error>(())
         }).await.map_err(|_|Error::internal())?;
         portal.favorite_sync.notify_one();
         return Ok(Json(json!({"scheduled":true})));
     }
-    let count = fetch_portal_favorites(app, grant, kind, None, false).await?;
+    let count = favorite_work(&app, &grant, kind, false).await?.0;
     Ok(Json(json!({"count":count})))
 }
 
-async fn fetch_portal_favorites(app: Shared, grant: Grant, kind: media_hub_providers::stalker::Kind,
-                                toggle: Option<String>, only_stale: bool) -> Result<usize> {
-    let portal=app.portal(&grant);
-    tokio::spawn(async move {
-        let mut connection=tokio::time::timeout(std::time::Duration::from_secs(10), portal.lock())
-            .await.map_err(|_|Error::busy())?;
-        if only_stale {
-            let account=portal.key.clone();
-            let vod=kind!=media_hub_providers::stalker::Kind::Live;
-            if app.store.run(move |db| db.portal_favorites_fresh(&account,vod))
-                .await.map_err(|_|Error::internal())? == Some(true) { return Ok(0); }
-        }
-        portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-        let (reply,done)=oneshot::channel();
-        portal.commands.send(Command::PortalFavorites{account:portal.key.clone(),kind,toggle,reply})
-            .map_err(|_|Error::portal())?;
-        let count=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal())?;
-        Ok(count)
-    }).await.map_err(|_|Error::internal())?
+async fn favorite_work(app: &Shared, grant: &Grant, kind: media_hub_providers::stalker::Kind, background: bool) -> Result<(usize,bool)> {
+    let portal = app.portal(grant);
+    let scope = portal.archive_scope();
+    let mut work = Box::default();
+    let mut first = true;
+    loop {
+        let mut connection = if !background { portal.lock().await? }
+            else if first { portal.try_background_lock().ok_or_else(Error::busy)? }
+            else { portal.background_lock().await };
+        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        first = false;
+        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
+        let (reply,done) = oneshot::channel();
+        portal.commands.send(Command::ReconcileFavorites {
+            account: portal.key.clone(), default_profile: background.then_some(grant.base_profile), kind, work, reply,
+        }).map_err(|_| Error::portal())?;
+        work = match done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
+            Ok(done) => return Ok(done),
+            Err(next) => next,
+        };
+    }
 }
 
 pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: media_hub_providers::stalker::Kind) -> Result<bool> {
     let _trace=media_hub_core::diagnostics::Span::new("favorites.reconcile");
     media_hub_core::diagnostics::log(format_args!("favorites reconcile kind={}",kind_name(kind)));
     let portal=app.portal(grant);
-    let mut connection=tokio::time::timeout(std::time::Duration::from_secs(10),portal.lock())
-        .await.map_err(|_|Error::busy())?;
     let account=portal.key.clone();
     let vod=kind!=media_hub_providers::stalker::Kind::Live;
     let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))
         .await.map_err(|_|Error::internal())?;
-    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-    let (reply,done)=oneshot::channel();
-    portal.commands.send(Command::ReconcileFavorites{account:portal.key.clone(),
-        default_profile:grant.base_profile,kind,reply}).map_err(|_|Error::portal())?;
-    let result=done.await.map_err(|_|Error::portal())?.map_err(|_|Error::portal());
+    let result = favorite_work(app,grant,kind,true).await.map(|(_,complete)|complete);
     if importing {
         let account=portal.key.clone();
         if app.reads.run(move |db| db.needs_favorite_import(&account,vod)).await == Ok(false) {
@@ -358,10 +565,12 @@ pub async fn maintain_favorites(app: Shared, grant: Grant) {
             if *shutdown.borrow() { return; }
             match reconcile_once(&app,&grant,kind).await {
                 Ok(done)=>complete &= done,
-                Err(_)=>{ complete=false; eprintln!("portal favorites sync deferred"); }
+                Err(_)=>{ complete=false; media_hub_core::diagnostics::log(format_args!("portal favorites sync deferred")); }
             }
         }
-        delay=std::time::Duration::from_secs(if complete {300} else {30});
+        delay=if complete {std::time::Duration::from_secs(300)} else {
+            (delay * 2).max(std::time::Duration::from_secs(30)).min(std::time::Duration::from_secs(300))
+        };
     }
 }
 

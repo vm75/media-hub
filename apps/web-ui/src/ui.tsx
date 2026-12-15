@@ -3,7 +3,10 @@ import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv,
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, selectOnFocus, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; selectOnFocus?: boolean; ref?: Ref<HTMLButtonElement> }) {
-  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} onClick={event => {
+    if (props['aria-disabled'] === true || props['aria-disabled'] === 'true') { event.preventDefault(); return; }
+    props.onClick?.(event);
+  }} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
@@ -64,7 +67,8 @@ export function Meter({ value }: { value: number }) {
 
 export function Artwork({ item, progress, badge, watched }: { item: Media; progress?: number; badge?: boolean; watched?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
-    <Thumbnail src={item.artwork} />
+    <span className="artwork-placeholder" aria-hidden="true">{item.kind === 'Live TV' ? <Tv /> : item.kind === 'TV Series' ? <Clapperboard /> : item.kind === 'YouTube' ? <Play /> : <Film />}</span>
+    <Thumbnail src={item.artwork} fallback={item.fallbackArtwork} />
     {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span>{item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}</>}
     {watched && <span className="watched-badge">Watched</span>}
     {progress !== undefined && <Meter value={progress} />}
@@ -250,10 +254,11 @@ export function RowArtwork({ src, fallback, kind }: { src?: string; fallback?: s
   </span>;
 }
 
-export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId }: { selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
+export function useHoldAction(open?: (event: MouseEvent<HTMLButtonElement>) => void, onHold?: () => void) {
   const timer = useRef<number | undefined>(undefined);
   const held = useRef(false);
   const clear = () => { window.clearTimeout(timer.current); timer.current = undefined; };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
   const startHold = () => {
     if (!onHold) return;
     held.current = false;
@@ -287,8 +292,13 @@ export function Row({ title, detail, open, trailing, leading, onFocus, onHold, s
     if (held.current) { event.preventDefault(); held.current = false; return; }
     open?.(event);
   };
+  return { ...holdHandlers, onClick: activate };
+}
+
+export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId }: { selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
+  const handlers = useHoldAction(open, onHold);
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...holdHandlers} onClick={activate} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row">{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...handlers} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
 export function Dialog({ title, children, close, className = '', initialFocus }: {

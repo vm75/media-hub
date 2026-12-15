@@ -331,6 +331,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
   const [options, setOptions] = useState(false);
   const [speed, setSpeed] = useState(1);
   const frame = useRef<HTMLDivElement>(null);
+  const initialPosition = useRef(position);
   const update = useRef(updateProfile);
   const isTv = isTvLayout();
   const browserFullscreen = useFullscreenState();
@@ -346,6 +347,8 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
     update.current(current => ({
       ...current,
       progress: { ...current.progress, [key]: position / duration },
+      dismissedContinue: !catchup && position !== initialPosition.current
+        ? (current.dismissedContinue ?? []).filter(id => id !== item.id) : current.dismissedContinue,
       history: catchup ? current.history : [item.id, ...current.history.filter(id => id !== item.id)],
     }));
   }, [position, duration, key, item.id, catchup]);

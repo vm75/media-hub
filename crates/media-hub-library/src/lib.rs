@@ -62,6 +62,31 @@ pub enum BrowseSort {
     ChannelNumber,
     ChannelNumberDescending,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct BrowseOrder {
+    pub fallback: BrowseSort,
+    pub recent: bool,
+}
+impl From<BrowseSort> for BrowseOrder {
+    fn from(fallback: BrowseSort) -> Self { Self { fallback, recent: false } }
+}
+impl BrowseOrder {
+    // Session IDs break ties even when two plays start in the same second.
+    // Aggregate once per profile before limiting either group of titles.
+    fn recency(self, kind: Option<&str>, profile: &str) -> Result<(String, String, &'static str)> {
+        if !self.recent { return Ok((String::new(), String::new(), "NULL")); }
+        let (key, source, session_kind, target) = match kind {
+            Some("live") => ("s.media_id", "", "live", "m.id"),
+            Some("series") => ("i.series", "JOIN episode_identity i ON i.account=?1 AND i.watch_id=s.media_id", "episode", SERIES_ID),
+            _ => return Err(rusqlite::Error::InvalidQuery),
+        };
+        Ok((format!("played AS MATERIALIZED (
+            SELECT {key} AS media_key, MAX(s.id) AS last_session FROM watch_sessions s {source}
+            WHERE s.profile={profile} AND s.kind='{session_kind}' AND (s.played>0 OR s.finished=1)
+            GROUP BY {key}),"),
+            format!("LEFT JOIN played ON played.media_key={target}"), "played.last_session"))
+    }
+}
 impl BrowseSort {
     pub fn order(self, alias: &str, updated: &str, number: &str, missing: &str) -> String {
         match self {
@@ -345,7 +370,10 @@ impl Library {
         Ok(())
     }
     pub fn mark(&self, profile: i64, kind: &str, id: &str, watched: bool) -> Result<()> {
-        self.db.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,?2,?3,0,0,?4) ON CONFLICT(profile,kind,id) DO UPDATE SET watched=excluded.watched,position=CASE WHEN excluded.watched=0 THEN 0 ELSE watch.position END",params![profile,kind,id,watched])?;
+        let tx=self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM watch_delivery WHERE profile=?1 AND kind=?2 AND id=?3",params![profile,kind,id])?;
+        tx.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,?2,?3,0,0,?4) ON CONFLICT(profile,kind,id) DO UPDATE SET watched=excluded.watched,position=CASE WHEN excluded.watched=0 THEN 0 ELSE watch.position END",params![profile,kind,id,watched])?;
+        tx.commit()?;
         Ok(())
     }
     pub fn watch_state(&self, profile: i64, kind: &str, id: &str) -> Result<Option<(i64, bool)>> {
@@ -479,8 +507,11 @@ impl Library {
     /// Browse ordered IDs first, then hydrate only the requested page. In
     /// particular, do not calculate series watch completion for the full catalog.
     pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
-                          limit:u32, offset:u32, sort:BrowseSort, pin_favorites:bool) -> Result<Vec<Entry>> {
+                          limit:u32, offset:u32, order:impl Into<BrowseOrder>, pin_favorites:bool) -> Result<Vec<Entry>> {
         let account=self.profile_account(profile)?;
+        let order=order.into();
+        let sort=order.fallback;
+        let (played,join,recency)=order.recency(Some(kind),"?4")?;
         let visible_membership = visible_membership("?4");
         let category_match = if category.is_some() { "AND c.category=?3" } else { "" };
         let channel_constraint=if sort.is_channel_number() {
@@ -503,31 +534,32 @@ impl Library {
         let media_order=sort.order("m.",BROWSE_UPDATED,number,&missing);
         let page_order=sort.order("","updated","channel_number","number_missing");
         let outer_order=sort.order("m.",BROWSE_UPDATED,"page.channel_number","page.number_missing");
+        let recent=if order.recent {"last_play DESC,"}else{""};
         let (prefix, page_source, priority_order, exclude_favorites) = if pin_favorites {
             (format!("preferred AS MATERIALIZED (
-                SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,1 AS priority FROM favorites f
+                SELECT {recency} AS last_play,m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,1 AS priority FROM favorites f
                 CROSS JOIN media m ON m.account=?1 AND m.kind=f.kind AND m.id=f.id
-                WHERE f.profile=?4 AND f.kind=?2 AND {matches}
-                ORDER BY {media_order} LIMIT (?6+?7)),"),
+                {join} WHERE f.profile=?4 AND f.kind=?2 AND {matches}
+                ORDER BY {recent}{media_order} LIMIT (?6+?7)),"),
              "SELECT * FROM preferred UNION ALL SELECT * FROM regular", "priority DESC,",
              "AND NOT EXISTS(SELECT 1 FROM favorites f WHERE f.profile=?4 AND f.kind=m.kind AND f.id=m.id)")
         } else {
             (String::new(), "SELECT * FROM regular", "", "")
         };
         let outer_priority=if pin_favorites {"page.priority DESC,"}else{""};
-        let sql=format!("WITH {prefix}
+        let sql=format!("WITH {played}{prefix}
           regular AS MATERIALIZED (
-            SELECT m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,0 AS priority FROM {regular_source}
+            SELECT {recency} AS last_play,m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,0 AS priority FROM {regular_source} {join}
             WHERE {matches} {category_constraint} {exclude_favorites}
-            ORDER BY {media_order} LIMIT (?6+?7)),
+            ORDER BY {recent}{media_order} LIMIT (?6+?7)),
           page AS MATERIALIZED (
-            {page_source} ORDER BY {priority_order}{page_order} LIMIT ?6 OFFSET ?7)
+            {page_source} ORDER BY {priority_order}{recent}{page_order} LIMIT ?6 OFFSET ?7)
             SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),
               CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
             FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
             LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
             LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
-            ORDER BY {outer_priority}{outer_order}",series_watched_sql("?4"));
+            ORDER BY {outer_priority}{recent}{outer_order}",series_watched_sql("?4"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
@@ -675,6 +707,18 @@ mod tests {
             }
         }
         db.favorite(p,"live","b",true).unwrap();
+        let recent=BrowseOrder{recent:true,fallback:BrowseSort::ChannelNumberDescending};
+        for id in ["b","e","d"] {
+            let session=db.begin_session(p,"live",id,id).unwrap();
+            db.checkpoint_session(session,0,0,5,false,true).unwrap();
+        }
+        db.begin_session(p,"live","a","unplayed").unwrap();
+        for (pin,expected) in [(true,["b","a","d","e","c"]),(false,["d","e","b","a","c"])] {
+            for (offset,id) in expected.iter().enumerate() {
+                assert_eq!(&db.server_catalog(p,"live",Some("news"),"",1,offset as u32,recent,pin).unwrap()[0].item.id,id);
+            }
+        }
+        assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,recent).unwrap()[0].item.id,"b");
         assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,BrowseSort::ChannelNumber).unwrap()[0].item.id,"b");
         assert_eq!(db.server_favorite_entries_sorted(p,Some("live"),false,1,0,BrowseSort::ChannelNumberDescending).unwrap()[0].item.id,"a");
     }
@@ -717,6 +761,15 @@ mod tests {
             db.favorite(a,kind,"a",true).unwrap();
             assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::NameDescending).unwrap()[0].item.id,"z");
             assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::Updated).unwrap()[0].item.id,"z");
+            if kind=="series" {
+                db.db.execute("INSERT INTO episode_identity VALUES('portal','a','1','2','episode-a')",[]).unwrap();
+                let session=db.begin_session(a,"episode","episode-a","Episode 2").unwrap();
+                db.checkpoint_session(session,5,60,5,false,true).unwrap();
+                let recent=BrowseOrder{recent:true,fallback:BrowseSort::Updated};
+                let rows=db.server_catalog(a,kind,None,"",3,0,recent,false).unwrap();
+                assert_eq!(rows.iter().map(|r|r.item.id.as_str()).collect::<Vec<_>>(),["a","b","z"]);
+                assert_eq!(db.server_catalog(b,kind,Some("visible"),"",1,0,recent,false).unwrap()[0].item.id,"b");
+            }
             // Refreshing identical records must not reorder them. A changed record does.
             db.merge_category("portal",kind,"visible",&items,true).unwrap();
             assert_eq!(db.server_catalog(a,kind,None,"",1,0,BrowseSort::Updated,false).unwrap()[0].item.id,"b");

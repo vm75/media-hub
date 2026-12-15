@@ -2,7 +2,7 @@ use super::*;
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Program {pub start:i64,pub end:i64,pub title:String,pub description:String}
 #[derive(Clone,Debug)]
-pub struct Guide {pub fetched:i64,pub programs:Vec<Program>,pub refresh_failed:bool}
+pub struct Guide {pub fetched:i64,pub programs:Vec<Program>,pub refresh_error:Option<String>}
 impl Guide{
     pub fn is_fresh(&self,now:i64)->bool{now>=self.fetched&&now-self.fetched<300}
     pub fn now_next(&self,now:i64)->(Option<&Program>,Option<&Program>){
@@ -23,7 +23,7 @@ impl Library{
         let Some(fetched)=self.db.query_row("SELECT fetched FROM epg_refresh WHERE account=?1 AND channel=?2",params![account,channel],|r|r.get(0)).optional()? else{return Ok(None);};
         let mut s=self.db.prepare("SELECT start,end,title,description FROM epg_programs WHERE account=?1 AND channel=?2 ORDER BY start,end,title")?;
         let programs=s.query_map(params![account,channel],|r|Ok(Program{start:r.get(0)?,end:r.get(1)?,title:r.get(2)?,description:r.get(3)?}))?.collect::<Result<Vec<_>>>()?;
-        Ok(Some(Guide{fetched,programs,refresh_failed:false}))
+        Ok(Some(Guide{fetched,programs,refresh_error:None}))
     }
 }
 #[cfg(test)]mod tests{

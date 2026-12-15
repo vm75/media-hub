@@ -1,5 +1,8 @@
+import { traceUi } from './diagnostics';
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
-export type BrowseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
+export type BaseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
+export type BrowseSort = BaseSort | 'recent';
+export type BrowseOrder = BaseSort | `recent_${BaseSort}`;
 export type ServerKind = 'live' | 'movie' | 'series';
 export type ServerItem = {
   id: string; kind: ServerKind | 'episode'; parent: string | null; title: string;
@@ -75,19 +78,20 @@ export type PortalInput = {
 };
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
-export type Guide = { fetched: number; refresh_failed: boolean; programs: { start: number; end: number; title: string; description: string }[] };
+export type Guide = { fetched: number; refresh_failed: boolean; refresh_message?: string; programs: { start: number; end: number; title: string; description: string }[] };
 export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
+export type ArchiveGuide = { items: ArchiveProgram[]; stale?: boolean };
 export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode' | 'catchup'; archive?: { channel: string; channel_title: string; start: number }; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
 export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string } | Extract<Selection, { kind: 'catchup' }>;
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean; allow_http_media?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
-export type ServerEvent = { topic: string; account?: string; profile?: number; revision?: number };
+export type ServerEvent = { topic: string; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
-export type YouTubeChannel = { id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
-export type YouTubeVideo = { id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
+export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
+export type YouTubeVideo = { played_at?: number | null; channel_played_at?: number | null; channel_favorite?: boolean; id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -96,42 +100,75 @@ export interface Transport {
   getAdultSession?: () => string | undefined;
   setAdultSession?: (value?: string) => void;
   artwork?: (path: string, signal: AbortSignal) => Promise<Blob>;
-  request(method: Method, path: string, body?: object, idempotencyKey?: string): Promise<{ status: number; data: unknown }>;
+  request(method: Method, path: string, body?: object, idempotencyKey?: string, signal?: AbortSignal): Promise<{ status: number; data: unknown }>;
 }
 
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean, message?: string) {
     super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_client_token' && message ? message : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? message || 'This portal account already has an active stream.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+      code === 'portal_busy' ? 'The IPTV portal is handling another request. Retry shortly.' :
+      code === 'portal_timeout' ? 'The IPTV portal did not respond in time. Retry when ready.' :
+      code === 'portal_unreachable' ? 'Media Hub could not reach the IPTV portal. Check the provider connection.' :
+      code === 'portal_authentication' ? 'The IPTV portal rejected its credentials. Check Portal Management settings.' :
+      code === 'portal_invalid_response' ? 'The IPTV portal returned an invalid response. Retry shortly.' :
+      code === 'portal_http_error' ? (message && /^The IPTV portal returned HTTP [1-5][0-9]{2}\.$/.test(message) ? message : 'The IPTV portal returned an HTTP error.') :
+      code === 'portal_error' ? 'The upstream service could not complete this request. Retry shortly.' :
+      code === 'storage_error' ? 'Media Hub could not read or update its library. Retry; check server logs if this persists.' :
       status === 429 ? 'Portal is busy; try again' : status === 404 ? 'Item or session no longer available' :
-      'Server request failed');
+      status === 504 ? 'The upstream service timed out. Retry shortly.' :
+      status === 502 || status === 503 ? 'The upstream service is unavailable. Retry shortly.' :
+      status === 400 ? 'The server rejected this request.' :
+      status === 409 ? 'This operation conflicts with the current server state.' :
+      'Media Hub request failed (HTTP ' + status + ').');
   }
 }
 
 const endpoint = (path: string, query?: Record<string, string | number | boolean>) =>
   '/api/v1/' + path + (query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '');
 
+const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name') =>
+  endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) });
+const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true) =>
+  endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) });
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
-const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']);
-const endpointName = (path: string) => path.split('?')[0].split('/').pop() ?? '';
+const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch', 'catchup', 'catchup/channels', 'youtube/queue']);
+const endpointName = (path: string) => {
+  const name = path.split('?')[0];
+  for (const scoped of ['catchup/channels', 'youtube/queue']) if (name.endsWith('/' + scoped)) return scoped;
+  return name.split('/').pop() ?? '';
+};
+
+type CachedRead = { forced?: boolean; expires: number; promise: Promise<unknown>; controller?: AbortController; users?: number };
 
 export class ServerApi {
+  private hits = 0;
+  private misses = 0;
   // In-memory, bounded and scoped to this authenticated grant. Never cache leases.
-  private readonly reads = new Map<string, { expires: number; promise: Promise<unknown> }>();
+  private readonly reads = new Map<string, CachedRead>();
 
-  invalidate(topic = 'resync') {
-    if (topic === 'youtube' || topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
-    const affected = topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history']
+  invalidate(topic = 'resync', item?: ServerEvent['item']) {
+    if (topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
+    const affected = topic === 'youtube' ? ['youtube/queue']
+      : topic === 'archive-guide' ? ['catchup']
+      : topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history', 'catchup/channels', 'series']
       : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
-      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch']
-      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series']
-      : topic === 'portals' ? ['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch']
+      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch', 'catchup/channels']
+      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series', 'catchup/channels']
+      : topic === 'portals' ? [...cacheable]
       : [...cacheable];
     for (const path of [...this.reads.keys()]) {
       const name = endpointName(path);
       if (!affected.includes(name)) continue;
-      if ((topic === 'watch' || topic === 'series') && name === 'catalog' && path.includes('kind=live')) continue;
+      if (item && (topic === 'watch' || topic === 'favorites' || topic === 'series')) {
+        const query = new URLSearchParams(path.split('?')[1]);
+        const kind = name === 'series' ? 'series' : query.get('kind');
+        if (kind && kind !== item.kind) continue;
+        if ((name === 'watch' || name === 'series') && query.get('id') !== item.id) continue;
+        if (name === 'catchup/channels' && item.kind !== 'live') continue;
+      }
+      if ((topic === 'series' || (topic === 'watch' && !path.includes('sort=recent_'))) && name === 'catalog' && path.includes('kind=live')) continue;
       if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
       if (topic === 'catchup' && name === 'catalog' && !path.includes('kind=live')) continue;
       this.reads.delete(path);
@@ -140,29 +177,59 @@ export class ServerApi {
 
   constructor(private readonly transport: Transport) {}
 
-  private call<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
+  private call<T>(method: Method, path: string, body?: object, key?: string, signal?: AbortSignal): Promise<T> {
     const name = endpointName(path);
     if (method !== 'GET' || !cacheable.has(name) || (path.includes('force=true'))) {
-      return this.request<T>(method, path, body, key);
+      return this.request<T>(method, path, body, key, signal);
     }
+    return this.read<T>(path, signal);
+  }
+
+  private read<T>(path: string, signal?: AbortSignal, refreshPath?: string): Promise<T> {
+    const name = endpointName(path);
     const existing = this.reads.get(path);
-    if (existing && existing.expires > Date.now()) return existing.promise as Promise<T>;
-    const entry = { expires: Infinity, promise: Promise.resolve() as Promise<unknown> };
-    entry.promise = this.request<T>(method, path).then(value => {
-      entry.expires = Date.now() + (name === 'details' ? 300_000 : 60_000);
+    if (existing && existing.expires > Date.now() && (!refreshPath || existing.forced)) {
+      if (traceUi) console.debug('media-hub cache hit', name, ++this.hits, this.misses);
+      return this.observe<T>(path, existing, signal);
+    }
+    if (traceUi) console.debug('media-hub cache miss', name, this.hits, ++this.misses);
+    const entry: CachedRead = { forced: !!refreshPath, expires: Infinity, promise: Promise.resolve(), controller: signal ? new AbortController() : undefined };
+    entry.promise = this.request<T>('GET', refreshPath ?? path, undefined, undefined, entry.controller?.signal).then(value => {
+      entry.forced = false;
+      entry.controller = undefined;
+      const failedGuide = name === 'epg' && (value as Guide).refresh_failed;
+      entry.expires = Date.now() + (failedGuide ? 5_000 : name === 'details' ? 300_000 : 60_000);
       return value;
     }, error => {
-      if (this.reads.get(path) === entry) this.reads.delete(path);
+      if (this.reads.get(path) === entry) {
+        if (refreshPath && existing && Number.isFinite(existing.expires)) this.reads.set(path, existing);
+        else this.reads.delete(path);
+      }
       throw error;
     });
     this.reads.delete(path);
     this.reads.set(path, entry);
-    if (this.reads.size > 128) this.reads.delete(this.reads.keys().next().value!);
-    return entry.promise as Promise<T>;
+    if (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value!);
+    return this.observe<T>(path, entry, signal);
   }
 
-  private async request<T>(method: Method, path: string, body?: object, key?: string): Promise<T> {
-    const { status, data } = await this.transport.request(method, path, body, key);
+  private observe<T>(path: string, entry: CachedRead, signal?: AbortSignal): Promise<T> {
+    const promise = entry.promise as Promise<T>;
+    if (!entry.controller) return promise;
+    entry.users = (entry.users ?? 0) + 1;
+    if (!signal) return promise;
+    const release = () => {
+      if (--entry.users! || !entry.controller) return;
+      if (this.reads.get(path) === entry) this.reads.delete(path);
+      entry.controller.abort();
+    };
+    if (signal.aborted) release();
+    else signal.addEventListener('abort', release, { once: true });
+    return promise.finally(() => signal.removeEventListener('abort', release));
+  }
+
+  private async request<T>(method: Method, path: string, body?: object, key?: string, signal?: AbortSignal): Promise<T> {
+    const { status, data } = await this.transport.request(method, path, body, key, signal);
     if (status < 200 || status >= 300) {
       const envelope = data as { error?: { code?: string; message?: string; retryable?: boolean } } | null;
       throw new ServerError(status, envelope?.error?.code ?? 'request_failed', envelope?.error?.retryable ?? false, envelope?.error?.message);
@@ -173,15 +240,15 @@ export class ServerApi {
   youtubeStatus() { return this.call<YouTubeStatus>('GET', endpoint('youtube/status')); }
   youtubeConnect() { return this.call<{ url: string; user_code: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
   youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
-  youtubeSubscriptions(page?: string) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page ? { page } : undefined)); }
-  youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false) {
-    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
+  youtubeSubscriptions(page?: string, force = false) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page || force ? { ...(page ? { page } : {}), ...(force ? { force } : {}) } : undefined)); }
+  youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false, force = false) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(force ? { force } : {}), ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
   changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
-  setYouTubeWatched(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value }); }
+  setYouTubeWatched(id: string, value: boolean, launch?: YouTubeVideo) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value, ...(launch && { launched: true, channel: launch.channel_id }) }); }
   setYouTubeChannelFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }
   parentalStatus() { return this.call<ParentalStatus>('GET', endpoint('parental')); }
   async setParentalPin(pin: string, token: string) {
@@ -224,24 +291,31 @@ export class ServerApi {
   refresh(kind: ServerKind, category?: string) {
     return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
   }
-  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseSort = 'name', pinFavorites = true) {
-    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) }));
+  hasBrowsePage(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, offset: number, limit: number) {
+    const path = category === 'favorites' ? favoritesPath(kind, offset, false, sort)
+      : catalogPath(kind, offset, category || undefined, '', limit, sort, pinFavorites);
+    return (this.reads.get(path)?.expires ?? 0) > Date.now();
+  }
+  catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true) {
+    return this.call<{ items: ServerItem[]; limit: number }>('GET', catalogPath(kind, offset, category, q, limit, sort, pinFavorites));
   }
   search(q: string, offset = 0, limit = 100) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
   }
-  details(kind: ServerKind, id: string) { return this.call<{ details: string; artwork?: string | null }>('GET', endpoint('details', { kind, id })); }
-  epg(id: string, force = false) { return this.call<Guide>('GET', endpoint('epg', { id, force })); }
-  series(id: string) { return this.call<Series>('GET', endpoint('series', { id })); }
+  details(kind: ServerKind, id: string, signal?: AbortSignal) { return this.call<{ details: string; artwork?: string | null }>('GET', endpoint('details', { kind, id }), undefined, undefined, signal); }
+  epg(id: string, force = false, signal?: AbortSignal) {
+    return this.guide<Guide>('epg', { id }, force, signal);
+  }
+  series(id: string, signal?: AbortSignal) { return this.call<Series>('GET', endpoint('series', { id }), undefined, undefined, signal); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
-  adjacentLiveChannel(id: string, category: string, sort: BrowseSort, pinFavorites: boolean, filter: string, previous: boolean) {
+  adjacentLiveChannel(id: string, category: string, sort: BrowseOrder, pinFavorites: boolean, filter: string, previous: boolean) {
     return this.call<ServerItem | null>('GET', endpoint('live/adjacent', {
       id, sort, pin_favorites: String(pinFavorites), previous: String(previous),
       ...(category && { category }), ...(filter && { filter }),
     }));
   }
-  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseSort = 'name') {
-    return this.call<ServerItem[]>('GET', endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) }));
+  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name') {
+    return this.call<ServerItem[]>('GET', favoritesPath(kind, offset, force, sort));
   }
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
@@ -250,6 +324,13 @@ export class ServerApi {
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest' | 'add') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
+  startFrom(id: string, season: string, episode: string) {
+    return this.call('PUT', endpoint('watch'), { kind: 'startfrom', id, season, episode });
+  }
+  dismissResume(row: HistoryRow) {
+    const target = row.episode ? { id: row.catalog_id, season: row.episode[1], episode: row.episode[2] } : { id: row.item.id };
+    return this.call('PUT', endpoint('watch'), { kind: 'dismiss', ...target });
+  }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
   }
@@ -259,7 +340,14 @@ export class ServerApi {
   markSeries(id: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'series', id, watched });
   }
-  archive(id: string, date: string) { return this.call<{items: ArchiveProgram[]}>('GET', endpoint('catchup', { id, date })); }
+  archive(id: string, date: string, force = false, signal?: AbortSignal) {
+    return this.guide<ArchiveGuide>('catchup', { id, date }, force, signal);
+  }
+
+  private async guide<T>(name: 'epg' | 'catchup', query: Record<string, string>, force: boolean, signal?: AbortSignal) {
+    const path = endpoint(name, name === 'epg' ? { ...query, force: false } : query);
+    return this.read<T>(path, signal, force ? endpoint(name, { ...query, force: true }) : undefined);
+  }
   catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
   catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }
   refreshCatchup() { return this.call<{running: boolean}>('POST', endpoint('catchup/refresh'), {}); }
@@ -268,6 +356,6 @@ export class ServerApi {
   changeTransfer(id: number, action: 'stop' | 'retry') { return this.call<{updated: boolean}>('PUT', endpoint('transfers/' + id), { action }); }
   removeTransfer(id: number) { return this.call<{updated: boolean}>('DELETE', endpoint('transfers/' + id)); }
   start(selection: Selection, key: string, browser = false) { return this.call<Lease>('POST', endpoint(browser ? 'browser/playback' : 'playback'), selection, key); }
-  checkpoint(id: number, progress: Checkpoint) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress); }
+  checkpoint(id: number, progress: Checkpoint, key?: string) { return this.call<{ updated: boolean }>('PUT', endpoint('playback/' + id), progress, key); }
   stop(id: number) { return this.call<{ closed: boolean }>('DELETE', endpoint('playback/' + id)); }
 }

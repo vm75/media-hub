@@ -4,6 +4,20 @@ Base: `36a6684` (A0, A1 and A2 accepted). Implementation: [PR #3](https://github
 
 **Status: A3 completed and accepted for A4.** On December 8, 2026, the owner confirmed both Chromecast test passes below and approved merging A3. Carry the unchecked items into Android TV release qualification. They remain open in this record.
 
+## GitHub update checks for future releases
+
+On a test TV with a release-signed build that includes the [updater](ANDROID-TV.md#upgrade-from-github), verify the following before accepting an in-place upgrade.
+
+- Check from Settings and from the disconnected connection screen. Confirm that directional focus alone starts no download. Test offline Retry and Back during download.
+- Confirm the current version reports up to date. With a newer stable release, deny installation permission, retry, grant permission and cancel in the installer. Confirm the old build still opens.
+- Confirm installation, reopen the app, check the new version and verify saved connections and profile preferences. Confirm another check offers no downgrade.
+
+## Watch-state checks for future releases
+
+- Play a movie and an episode for at least 30 seconds each. Pause, background the app and return Home. Compare positions with a browser on the same profile. Repeat during a network interruption and verify recovery on reconnect.
+- Replay a previously completed movie. Remove it from Continue Watching and verify its history and position remain available.
+- With newest first selected, long-press an episode in a later season. Cancel the reset first, then confirm. Check watched flags across seasons, playback from zero and [shelf transitions](ANDROID-TV.md#continue-watching-and-watch-next). Verify another profile is unchanged.
+
 ## Build and setup
 
 Use the prerequisites and ADB instructions in [Android TV](ANDROID-TV.md).
@@ -206,4 +220,17 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
 
 ### Catalog ordering
 
+- [ ] From Home, verify the first Back shows the exit toast. Wait over two seconds and press Back again to confirm it prompts again. Press Back during the prompt to exit. Verify Back still dismisses dialogs and leaves fullscreen normally.
+- [ ] In Live TV, TV Shows and YouTube, verify Recently played is initially selected. Play two titles, switch to another sort and back, then reopen the screen. Check newest play first and the chosen fallback for unplayed titles within pinned favorites and the remaining titles. Repeat with pinning off. Verify manual watched changes leave playback order intact.
 - [ ] In Live TV, Movies and TV Series, test All, a regular category and Favorites using A–Z and Z–A. Test Last update in Movies and TV Series; in Live TV test channel number ascending and descending, with unnumbered channels last within each group. Confirm Sort and Pin favorites appear in the top toolbar alongside Refresh and List view. With favorites pinned, verify both groups follow the selected sort; uncheck Pin favorites and verify favorite badges remain while all titles sort together. Load additional pages and check for duplicates or ordering jumps. Check remote navigation and Back focus. Confirm no catalog latency or CPU regression. Last update tracks changes observed by the server, with added/first-seen fallback.
+
+## Live TV compatibility verification
+
+A local Android emulator played a synthetic interlaced H.264 and AC-3 HLS stream through libVLC after a deliberately delayed Media3 request. The local server observed both engines using the same requested URL and User-Agent. The player reported more than one second of progress and an audio track. On the connected Chromecast, the manual option opened channel 198 in libVLC. The first capture stayed black. A subsequent diagnostic build captured visible video on the Chromecast. libVLC counted 762 decoded video frames, 122 displayed pictures, 228 lost pictures and 723 audio buffers in that session. Smooth sustained playback and audible output still require verification.
+
+
+- [ ] On a physical Chromecast, open a normally playable channel and verify picture and sound.
+- [ ] Play channel 198 on the authorized portal. When Media3 fails to decode or buffers continuously for eight seconds, verify the compatibility message appears once. Check video, audio sync and stability for at least two minutes while the source playlist advances.
+- [ ] Switch channels while compatibility playback is opening and while it is playing. Verify Media3 opens the next channel and the old audio stops. Repeat after backgrounding and returning to the app.
+- [ ] When testing a black screen, leave the channel and read the libVLC session counters with `adb -s "$DEVICE_SERIAL" logcat -d -s MediaHubPlayback`. Record decoded and displayed pictures separately. A player output count cannot confirm what appeared on the TV.
+- [ ] Verify a portal with unencrypted media disabled does not start the fallback. Check the release APK remains within the updater download limit.

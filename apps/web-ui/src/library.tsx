@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { BrowseOrderControls } from './browse-order';
-import type { BrowseSort } from './server-api';
+import type { BaseSort, BrowseSort } from './server-api';
 import { useViewState } from './navigation';
 import { Check, Grid2X2, Heart, List, MoreHorizontal, Play, Settings } from 'lucide-react';
 import { channels, episodes, getMedia, groups, media, movies, recentChannels, series, type Media, type Section } from './catalog';
@@ -58,30 +58,35 @@ export function useBrowse(section: Section) {
   const [category, setCategory] = useViewState('category', groups[section].all);
   const [query, setQuery] = useViewState('filter', '');
   const [list, setList] = useViewState('list', false);
-  const [sort, setSort] = useViewState<BrowseSort>('browse-sort', 'name');
+  const [sort, setSort] = useViewState<BrowseSort>('browse-sort', section === 'Movies' ? 'name' : 'recent');
+  const [fallback, setFallback] = useViewState<BaseSort>('browse-fallback', 'name');
+  const order = sort === 'recent' ? fallback : sort;
   const [pinFavorites, setPinFavorites] = useViewState('browse-pin', true);
   const { profile, visible } = useSession();
   const selected = profile.excluded[section].includes(category) ? groups[section].all : category;
   const includes = (item: Media) => visible(item) && matches(item.title, query) &&
     (selected === groups[section].all || (selected === 'Favorites' ? profile.favorites.includes(item.id) : selected === item.category));
   const source = section === 'Live TV' ? channels : section === 'Movies' ? movies : series;
+  const played = section === 'Live TV' ? profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []) : profile.history;
+  const rank = (id: string) => played.includes(id) ? played.indexOf(id) : played.length;
   const items = source.filter(includes).sort((a,b) => {
     if (pinFavorites) {
       const pinned = Number(profile.favorites.includes(b.id)) - Number(profile.favorites.includes(a.id));
       if (pinned) return pinned;
     }
-    if (sort === 'channel_number' || sort === 'channel_number_desc')
-      return (source.indexOf(a) - source.indexOf(b)) * (sort === 'channel_number' ? 1 : -1);
+    if (sort === 'recent' && rank(a.id) !== rank(b.id)) return rank(a.id) - rank(b.id);
+    if (order === 'channel_number' || order === 'channel_number_desc')
+      return (source.indexOf(a) - source.indexOf(b)) * (order === 'channel_number' ? 1 : -1);
     // The fixture has no update timestamps; its supplied order stands in for newest-first.
-    if (sort === 'updated') return source.indexOf(a) - source.indexOf(b);
-    return a.title.localeCompare(b.title) * (sort === 'name_desc' ? -1 : 1);
+    if (order === 'updated') return source.indexOf(a) - source.indexOf(b);
+    return a.title.localeCompare(b.title) * (order === 'name_desc' ? -1 : 1);
   });
   const tools = <><Filter label={`Filter ${section === 'Live TV' ? 'channels' : section.toLowerCase()}...`} value={query} change={setQuery} />
     <div className="browse-actions" role="group" aria-label="Browse actions"><IconButton label="List view" aria-pressed={list} onClick={() => setList(true)}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><Grid2X2 /></IconButton>
     <BrowseOrderControls kind={section === 'Live TV' ? 'live' : section === 'Movies' ? 'movie' : 'series'}
       sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favorites'}
-      changeSort={setSort} changePin={setPinFavorites} /></div></>;
+      changeSort={value => { if (value !== 'recent') setFallback(value); setSort(value); }} changePin={setPinFavorites} /></div></>;
   return { category: selected, setCategory, includes, items, list, tools };
 }
 

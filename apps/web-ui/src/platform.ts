@@ -18,6 +18,10 @@ const bridge = window.mediaHubTv;
 export const isTv = !!bridge;
 if (isTv) document.querySelector('meta[name="viewport"]')?.setAttribute('content', 'width=1440');
 
+export function checkForUpdates() {
+  bridge?.postMessage(JSON.stringify({ type: 'checkForUpdates' }));
+}
+
 export function showTvKeyboard() {
   bridge?.postMessage(JSON.stringify({ type: 'showKeyboard' }));
 }
@@ -61,13 +65,38 @@ export function usePlayback(
     const abort = new AbortController();
     setState(initial);
     let opened: MediaDescriptor | undefined;
+    function closeFailedPlayback() {
+      abort.abort();
+      if (session.current === generation) {
+        session.current = 0;
+        adapter?.send(generation, { type: 'dispose' });
+      }
+      const failed = opened;
+      opened = undefined;
+      if (failed) void source?.close(failed).catch(() => {});
+    }
+    // A player can keep reporting buffering indefinitely without reporting an error.
+    let deadline: number | undefined;
+    function watchProgress(value: PlayerState) {
+      if (!source || !adapter) return;
+      if (value.status !== 'loading' && value.status !== 'buffering') {
+        window.clearTimeout(deadline);
+        deadline = undefined;
+      } else if (deadline === undefined) {
+        deadline = window.setTimeout(() => {
+          closeFailedPlayback();
+          setState({ ...value, playWhenReady: false, status: 'error',
+            error: 'Playback stalled. Check your connection and retry.' });
+        }, 30_000);
+      }
+    }
+    watchProgress(initial);
     const unsubscribe = adapter.subscribe((id, value) => {
       if (id !== generation || abort.signal.aborted) return;
+      watchProgress(value);
       setState(value);
       if (opened && source && value.status === 'error') {
-        const failed = opened;
-        opened = undefined;
-        void source.close(failed).catch(() => {});
+        closeFailedPlayback();
       } else if (opened) source?.sample(opened, value);
       callbacks.current.onState?.(value);
     });
@@ -95,6 +124,7 @@ export function usePlayback(
       if (callbacks.current.fullscreen) adapter.send(generation, { type: 'setFullscreen', value: true });
       update();
     }).catch(error => {
+      window.clearTimeout(deadline);
       if (!abort.signal.aborted) setState({ ...initial, status: 'error', error: source && error instanceof Error
         ? error.message : 'Unable to open the stream. Check the connection and retry.' });
     });
@@ -107,6 +137,7 @@ export function usePlayback(
     window.visualViewport?.addEventListener('scroll', update);
     sync.current = () => { last = ''; update(); };
     return () => {
+      window.clearTimeout(deadline);
       abort.abort();
       cancelAnimationFrame(raf);
       observer?.disconnect();

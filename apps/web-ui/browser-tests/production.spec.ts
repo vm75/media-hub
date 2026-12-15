@@ -100,17 +100,34 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('link', { name: 'TV Shows' }).click();
   await page.getByRole('button', { name: 'Series', exact: true }).click();
   await page.getByRole('button', { name: 'Episode 7', exact: true }).click();
-  // A positive stored position makes the episode eligible for Continue Watching.
+  // Exercise real periodic saves and the actual-playing-time threshold.
+  test.setTimeout(90_000);
+  const qualified = page.waitForResponse(response => response.request().method() === 'PUT' &&
+    /\/api\/v1\/playback\/\d+$/.test(response.url()) && response.request().postDataJSON().played >= 30,
+    { timeout: 50_000 });
   await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(1.2);
+  const saved = await qualified;
+  expect(saved.ok()).toBe(true);
+  expect(saved.request().postDataJSON().position).toBeGreaterThan(25);
+  const history = await request.get('/api/v1/history?view=resume', { headers: { Authorization: 'Bearer ' + 'b'.repeat(64) } });
+  expect(await history.json()).toContainEqual(expect.objectContaining({ item: expect.objectContaining({ kind: 'episode' }) }));
   const episodeReleased = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
-  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await page.goBack();
   expect((await episodeReleased).ok()).toBe(true);
   await page.getByRole('link', { name: 'Home' }).click();
-  for (const shelf of ['Continue Watching', 'Watch Next']) {
-    const episode = page.getByRole('region', { name: shelf }).getByRole('button', { name: /Episode 7/ });
-    await episode.scrollIntoViewIfNeeded();
-    await expect.poll(() => episode.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
-  }
+  const episodeCard = (shelf: string) => page.getByRole('region', { name: shelf }).getByRole('button', { name: /Episode 7/ });
+  const resume = episodeCard('Continue Watching');
+  const next = episodeCard('Watch Next');
+  await expect(resume).toBeVisible();
+  await resume.scrollIntoViewIfNeeded();
+  await expect.poll(() => resume.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+  await expect(next).toHaveCount(0);
+  await resume.click({ button: 'right' });
+  await page.getByRole('button', { name: 'Remove from Continue Watching' }).click();
+  await expect(resume).toHaveCount(0);
+  await expect(next).toBeVisible();
+  await next.scrollIntoViewIfNeeded();
+  await expect.poll(() => next.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
 });
 
 test('browser Back and Forward restore routes and catalog state without adding entries', async ({page}) => {
@@ -739,3 +756,51 @@ test('browser category editor shows an inset row focus ring', async ({ page }) =
       rect.left >= bounds.left && rect.right <= bounds.right;
   })).toBe(true);
 });
+
+if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') {
+  test('live HLS retries incompatible codecs once in a local worker on the same lease', async ({page}) => {
+    const starts: string[] = [];
+    const downloads: string[] = [];
+    page.on('request', r => {
+      if (r.url().endsWith('/api/v1/browser/playback')) starts.push(r.url());
+      if (r.url().endsWith('.wasm')) downloads.push(r.url());
+    });
+    await page.route('**/api/v1/browser/stream/**', async route => {
+      if (route.request().url().includes('?part=')) return route.continue();
+      const response = await route.fetch();
+      const body = (await response.text()).replace('BANDWIDTH=800000', 'BANDWIDTH=800000,CODECS="avc1.64001e,unknown"');
+      await route.fulfill({ response, body });
+    });
+    await signIn(page, 'b'.repeat(64));
+    await expect(page.getByText('Server connected')).toBeVisible();
+    expect(downloads).toHaveLength(0);
+    await page.getByRole('link', { name: 'Live TV' }).click();
+    await expect.poll(() => page.locator('video').evaluate(v => v.currentTime), { timeout: 20000 }).toBeGreaterThan(1);
+    expect(downloads).toHaveLength(1);
+    expect(starts).toHaveLength(1);
+    const released = page.waitForResponse(r => r.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(r.url()));
+    await page.getByRole('link', { name: 'Home', exact: true }).click();
+    expect((await released).ok()).toBe(true);
+    await expect.poll(() => page.workers().length).toBe(0);
+  });
+
+  test('live HLS stops after one failed local decode retry', async ({page}) => {
+    let workers = 0;
+    await page.route('**/live-compat.worker-*.js', route => { workers++; return route.abort(); });
+    await signIn(page, 'b'.repeat(64));
+    await expect(page.getByText('Server connected')).toBeVisible();
+    await page.getByRole('link', { name: 'Live TV' }).click();
+    const video = page.locator('video');
+    await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0);
+    expect(workers).toBe(0);
+    const released = page.waitForResponse(r => r.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(r.url()));
+    await video.evaluate(v => {
+      Object.defineProperty(v, 'error', { configurable: true, value: { code: MediaError.MEDIA_ERR_DECODE } });
+      v.dispatchEvent(new Event('error'));
+      delete (v as { error?: unknown }).error;
+    });
+    await expect(page.getByRole('alert')).toContainText('Local playback conversion failed');
+    expect((await released).ok()).toBe(true);
+    expect(workers).toBe(1);
+  });
+}

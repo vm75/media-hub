@@ -9,6 +9,16 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        // GitHub-hosted runners can hit Maven Central rate limits on cold test caches.
+        maven {
+            url = uri("https://maven-central.storage-download.googleapis.com/maven2/")
+            content {
+                includeGroup "junit"
+                includeGroup "org.hamcrest"
+                includeGroup "org.json"
+                includeGroup "org.videolan.android"
+            }
+        }
         mavenCentral()
     }
 }

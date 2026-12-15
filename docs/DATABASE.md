@@ -13,7 +13,7 @@ Everything is a query over visible category membership, not a stored duplicate l
 
 ## Implemented schema v3
 The implemented names differ from the original planned names above. The library uses `profiles`, `media`, `categories`, `membership`, `sync_state`, `exclusions`, `favorites`, `watch`, `series_nodes`, `series_scopes`, `series_episodes`, `episode_identity`, `series_coverage`, `catalog_order`, and `metadata` from v1/v2. Schema v3 adds:
-- `watch_sessions`: session ID, profile, media kind/ID, title, start/end timestamps, last position, duration, accumulated actual playing seconds, completed flag. A 30-second minimum applies to recent views; short sessions may still update resume state. Legacy `watch.last_played` contributes to recent VOD history.
+- `watch_sessions`: session ID, profile, media kind/ID, title, start/end timestamps, last position, duration, accumulated actual playing seconds, completed flag. The Recently played browse order uses the newest session ID per profile and channel or show with positive playing time or a completed session. Episodes map to shows through `episode_identity`. A 30-second minimum applies to recent history views; short sessions may still update resume state. Legacy `watch.last_played` contributes to recent VOD history.
 - `profile_preferences`: key/value settings scoped by profile; catalog sort is the first exposed preference.
 - `portal_favorites`: account/channel IDs, independent of local favorites.
 - `collection_items.rank`: deterministic ordering; existing entries retain membership on migration.
@@ -74,3 +74,19 @@ Two partial expression indexes on live media support channel-number ascending an
 The migration drops the obsolete `adult_overrides` table. Existing manual classification rules are discarded; the global parental PIN, profiles and category exclusions are unchanged.
 
 Schema v19 adds `archive_availability` (portal identity, channel ID, last verified availability) and `archive_scan` (portal identity, last daily scan date). Only channels in a real category enabled in at least one account profile are scanned. Failed provider requests preserve previous results. Neither table contains stream URLs or credentials.
+
+### YouTube playback order
+
+The profile preference `youtube_played_at` maps video and channel IDs to their most recent external launch time in Unix milliseconds. Manual watched changes leave these times intact. No schema migration is needed.
+
+### YouTube subscription feed cache
+
+The server stores one expiring upload snapshot per profile in `profile_preferences` under `youtube.feed.v1`. The value contains the expiration time and normalized feed encrypted with AES-256-GCM using the configured YouTube key. Authenticated data binds the ciphertext to the profile, cache version and current refresh-token digest. The token and its digest are never written into the preference. Expired, unreadable or mismatched values are cache misses. Disconnecting or authorizing clears the value. The lifetime starts at 15 minutes and increases with subscription count to limit API use. Watched, hidden and favorite flags are applied separately on read.
+
+## Schema v21 — playback delivery
+
+The additive migration preserves existing watch state, history and shelf entries. The server uses one `watch_delivery` row per profile, media kind and ID. The row identifies the latest playback session and records Continue Watching eligibility separately from the resume position. New titles qualify after 30 seconds of actual playback. A dismissed item keeps its position and history. A qualifying replay can clear an earlier completion. Live TV keeps its separate history rules.
+
+A client can retry a lost checkpoint after lease closure using the same authenticated client, profile, session number and playback start idempotency key. The server checks the current delivery row and rejects regressions in elapsed playing time. Starting another session for this item, dismissing it or explicitly changing its watched state supersedes the old receipt. This mechanism grants no stream access. The shared UI stores pending session numbers, request IDs and counters locally, without playback URLs. If local storage is unavailable, retries are limited to the running client.
+
+The episode reset requires complete cached coverage. One SQLite transaction clears positions, assigns watched state by canonical episode order, invalidates affected delivery receipts, clears the hidden and caught-up markers and explicitly tracks the series. Playback starts after commit. A failed playback start leaves the chosen episode available in Watch Next.

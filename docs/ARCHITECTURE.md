@@ -27,7 +27,7 @@ Security: store credentials in platform secret storage; redact device IDs, token
 
 ## A2 server foundation
 
-The `media-hub-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
+The `media-hub-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Profile events for movie and series mutations can include an optional `item` with `kind` and `id`. Clients fall back to topic-wide invalidation for older events and live channels, whose IDs may be hidden by parental controls. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
 
 ## A3 Android TV integration
 
@@ -35,7 +35,7 @@ The Android host exposes a second origin-scoped message bridge for REST and WebS
 
 ## A4 browser foundation (accepted)
 
-The standalone Rust server can serve the production browser build. Both clients use the shared React screens, typed API and server-owned profile, catalog and lease state. The browser uses same-origin Fetch and an origin-checked WebSocket. Its HTML video adapter uses the same lease checkpoints as Android TV. The server can relay configured provider artwork and media to the browser over the application’s HTTPS origin. Android TV uses the native REST/Events bridge and Media3. Browser credential storage, setup and platform limits are in [A4 verification](A4-VERIFICATION.md).
+The standalone Rust server can serve the production browser build. Both clients use the shared React screens, typed API and server-owned profile, catalog and lease state. The browser uses same-origin Fetch and an origin-checked WebSocket. Its HTML video adapter uses the same lease checkpoints as Android TV. A [browser worker](A4-VERIFICATION.md#browser-compatibility-fallback) can convert incompatible live HLS segments locally on the same lease after a codec failure. The server can relay configured provider artwork and media to the browser over the application’s HTTPS origin. Android TV uses the native REST/Events bridge and Media3, with a [libVLC fallback for Live TV](ANDROID-TV.md#live-tv-compatibility-playback). Browser credential storage, setup and platform limits are in [A4 verification](A4-VERIFICATION.md).
 
 ## A5.1 YouTube external playback (accepted)
 

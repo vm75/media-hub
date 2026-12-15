@@ -100,24 +100,25 @@ export class BrowserServer implements ServerBridge {
         if (!response.ok) throw new Error('Artwork unavailable');
         return response.blob();
       },
-      async request(method, path, body, idempotencyKey) {
+      async request(method, path, body, idempotencyKey, signal) {
         const headers = authorizedHeaders();
         if (idempotencyKey) headers.set('Idempotency-Key', idempotencyKey);
         if (body) headers.set('Content-Type', 'application/json');
         let response: Response;
         try {
           response = await fetch(path, {
-            method, headers, keepalive: method === 'DELETE', body: body ? JSON.stringify(body) : undefined,
+            method, headers, keepalive: method === 'DELETE' || (method === 'PUT' && path.startsWith('/api/v1/playback/')), body: body ? JSON.stringify(body) : undefined,
             mode: 'same-origin', credentials, redirect: 'error', cache: 'no-store',
             // Firefox follows the document's no-referrer policy by sending
             // Origin: null on same-origin writes. Auth endpoints reject that.
             // Override only these same-origin requests; never forward referrers
             // to external sites or relax the server's origin validation.
             referrerPolicy: 'same-origin',
-            signal: AbortSignal.timeout(120_000),
+            signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
           });
-        } catch {
-          throw new Error('Server unavailable. Check the connection and retry.');
+        } catch (error) {
+          if (error instanceof DOMException && error.name === 'TimeoutError') throw new Error('Media Hub server did not respond in time. Retry shortly.');
+          throw new Error('Cannot reach the Media Hub server. Check the connection and retry.');
         }
         return { status: response.status, data: await response.json().catch(() => undefined) };
       },

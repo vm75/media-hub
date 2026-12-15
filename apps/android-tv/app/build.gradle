@@ -13,31 +13,37 @@ if (emulatorAbi != null) {
 }
 
 android {
-    namespace 'top.aalay.mediahub'
+    namespace = 'top.aalay.mediahub'
     compileSdk 36
 
     defaultConfig {
         applicationId 'top.aalay.mediahub'
         minSdk 26
         targetSdk 36
-        versionCode 2
-        versionName '0.1.1'
+        versionCode 3
+        versionName '0.1.2'
         if (emulatorAbi != null) {
             ndk { abiFilters emulatorAbi }
         }
     }
+    // Compress the native VLC libraries in the universal APK so it fits the
+    // in-app updater's download limit. Android extracts the device ABI at install.
+    packaging.jniLibs.useLegacyPackaging = true
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/tv-assets')
 }
 
 kotlin { jvmToolchain(17) }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     implementation 'androidx.activity:activity:1.11.0'
     implementation 'androidx.webkit:webkit:1.14.0'
     implementation 'androidx.media3:media3-exoplayer:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
     implementation 'androidx.media3:media3-ui:1.8.0'
+    implementation 'org.videolan.android:libvlc-all:3.7.8'
 }
 
 def web = layout.projectDirectory.dir('../../web-ui')

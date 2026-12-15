@@ -2,13 +2,25 @@
 
 Media Hub packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
 
+## Upgrade from GitHub
+
+Select **Check for app updates** on the connection screen or under **Settings**. Checking works without a Media Hub server connection. The TV contacts [GitHub Releases](https://github.com/vm75/media-hub/releases/latest) only when requested. No portal credentials or server tokens are sent to GitHub.
+
+1. Review the installed and available versions. Choose **Download** for a newer stable version. Back cancels a pending check or download.
+2. If prompted, open Android settings and allow Media Hub to install apps from this source. Return to Media Hub. Device policy may restrict this permission.
+3. Confirm the update in Android’s package installer. Reopen Media Hub and check the installed version. You can disable the installation permission again.
+
+The updater requires the exact [release APK name](RELEASE.md), GitHub asset size and SHA-256 digest, matching package and signer, and a higher Android version code. The download uses the app’s private cache. Only the verified APK is shared with the installer through a temporary read grant. An APK signed with the debug key cannot be upgraded in place with the production key.
+
+Versions without this button, including v0.1.1, need a one-time manual installation of the first release that includes it. Use the same signing key to retain app data.
+
 ## Build and install
 
 From the repository root, use JDK 17, Android SDK Platform 36, the SDK Platform Tools, Node.js 22.12+ and npm, and FFmpeg with `libx264` and `libx265`. Set `ANDROID_HOME` to the Android SDK directory. The checked-in wrapper can download Gradle and resolves the Android dependencies on the first build.
 
 ```sh
 npm --prefix apps/web-ui ci
-apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:lintDebug
+apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
 ```
 
 Alternatively, use `make apk-dev` to build and `DEVICE_SERIAL=TV_IP:5555 make apk-install` to install. If `DEVICE_SERIAL` is unset, ADB uses its default device selection.
@@ -50,6 +62,8 @@ In Settings → Profile Management, add named profiles to the saved connection, 
 
 Use the pencil beside **Categories** in Live TV, Movies or TV Series to hide or show categories for the current profile. A filled heart marks a shared server or provider favorite. Grid and Home shelf hearts are indicators, not focus targets: hold the D-pad center button on a title to add or remove a shared server favorite. Left and Right move within the content or toolbar. Use Up and Down to move between them, including on series screens. Favorite toggles in lists and details also skip directional and Tab focus. The category editor lists all categories without a filter. Opening Favorites fetches the provider list if it has never been cached, then serves indexed results by media kind. A cached portal list is refreshed in the background after five minutes; Movies and TV Series share the VOD snapshot. Refresh favorites explicitly reloads the provider list. The app caches downloaded provider artwork on the device. Live TV uses the portal logo first and requests a cached iptv-org match from the server when the portal image is missing or unavailable.
 
+**Recently played** is the default in Live TV, TV Shows and YouTube. Play an episode to move its show up. Choose another order, then return to Recently played to keep that order for unplayed entries. For example, choose Last update and then Recently played to put played shows first and order the rest by their latest update. The app remembers this choice per screen and profile on the device. An existing sort becomes the initial fallback, otherwise the fallback is A–Z. Pinned favorites come first and each group follows the same rule. Movies keep their existing sort.
+
 Every Live TV, Movies and TV Series category (including All and Favorites) has **Sort** and **Pin favorites** controls in the top toolbar on the same non-wrapping action row as Refresh and List/Grid view. At narrower widths the filter or title can wrap, but the action controls stay together. The fixture preview uses the same controls; its channel numbers and update order follow the supplied fixture catalog. Movies and TV Series support Alphabetical (A–Z), Reverse alphabetical (Z–A), and Last update (newest first). Live TV supports both alphabetical directions and channel number ascending or descending instead of Last update. Channel numbers use the provider's numeric `number` field. Missing or invalid numbers sort last within each group. **Pin favorites** defaults to checked and moves the selected profile's favorites ahead of other titles, keeping the chosen sort within each group. Uncheck it to sort the whole category together. It is disabled inside Favorites, where every title is already a favorite. Both controls apply across server pages and are retained when navigating back to the browse view. Last update means the server's last observed change to the title's catalog record; for unchanged existing records it falls back to the provider's numeric added timestamp or the local first-seen time. It does not represent the time of an unchanged cache refresh.
 
 Across screens, reverse direction retraces the most recent crossing between navigation regions, restoring the originating control and scroll position. Moving within a toolbar does not erase its origin. If an origin is no longer available, use the normal navigation default (media results, selected live channel, episodes via the season menu, movie Play/Resume, or catch-up recordings). Memory is local to the current screen, not a history of individual key presses.
@@ -62,7 +76,17 @@ When a saved connection opens, the server fills missing or stale Live TV, Movies
 
 Live TV, Movies and TV Series show cached title counts beside each visible category, including All and Favorites. Series details show the number of seasons and episodes in the loaded hierarchy and the episode count for each season.
 
-### Movie and series details actions
+### Continue Watching and Watch Next
+
+These controls work in Android TV and the browser with the updated Media Hub server. Update the server before the clients. The v0.1.1 server lacks the new watch actions and closed-session checkpoint recovery.
+
+- A movie or episode enters Continue Watching after 30 seconds of playback. On-demand progress is saved every ten seconds and on pause, backgrounding, completion and exit. An interrupted save retries during playback or when the client reconnects or reopens the same profile. Replaying a completed title starts at zero.
+- Hold OK or right-click a Continue Watching card and select **Remove from Continue Watching** to hide it without losing the saved position, deleting history or marking it watched. Watching again for 30 seconds brings it back.
+- While an episode is in Continue Watching, its series stays tracked but is suppressed in Watch Next. Finishing it exposes the next eligible episode. A fully watched series waits for new episodes.
+- To jump to a specific episode, hold OK or right-click its title in series details. Choose **Start watching from here** and confirm **Start watching**. Every earlier episode across seasons becomes watched. The selected episode and later episodes become unwatched. The series' resume positions are cleared and Watch Next tracking is enabled, even for a previously hidden show. The selected episode plays from the beginning. Reversing display order does not change which episodes are earlier. Refresh episodes first if the hierarchy is incomplete.
+- **Play from beginning** resets only the selected episode. A short press still plays normally.
+
+## Movie and series details actions
 
 Use icon-only controls for the title actions. Size any remaining text buttons to their labels instead of giving them a shared fixed width. Every icon control must have an accessible name and show its action name on focus or hover; use a visible focus state and a generous target for remote control. Favorites use a heart outline when off and a filled heart when on.
 
@@ -70,7 +94,7 @@ Movie details provide Play or Resume, Watched, Download, and Favorite. Resume co
 
 When movie details open, focus Play or Resume. Up from the title action toolbar moves to Back; Down from Back returns to the toolbar. Left from the toolbar moves to Movies in the sidebar. Left from Back does not move focus.
 
-Series details provide Resume, Watched, Download series, Add to Watch Next, and Favorite. Hide Add to Watch Next once the series is already tracked; removal is available from Watch Next. Resume chooses the last incomplete episode in season and episode order, including its saved position when present. If there is no incomplete episode, choose the next unwatched episode. If every episode is watched, restart the first episode. For watched-state controls, a series or season is unwatched if at least one of its episodes is unwatched. Activating the control marks every episode at that level watched when any are unwatched; otherwise it marks every episode unwatched. Keep the same toggle at series, season, and episode levels. Disable series and season watched toggles until the episode list is complete, so an incomplete catalog is not mistaken for a fully watched series or season.
+Series details provide Resume, Watched, Download series, Add to Watch Next, and Favorite. The Watch Next button toggles tracking. Removal is also available from Watch Next. Resume chooses the last incomplete episode in season and episode order, including its saved position when present. If there is no incomplete episode, choose the next unwatched episode. If every episode is watched, restart the first episode. For watched-state controls, a series or season is unwatched if at least one of its episodes is unwatched. Activating the control marks every episode at that level watched when any are unwatched; otherwise it marks every episode unwatched. Keep the same toggle at series, season, and episode levels. Disable series and season watched toggles until the episode list is complete, so an incomplete catalog is not mistaken for a fully watched series or season.
 
 Provide downloads at series, season, and episode levels. Series and season download controls queue the corresponding scope; episode controls queue that episode. Confirm before queuing a whole series or season, and allow an episode download to queue directly. Always show the Refresh episodes icon at the top right of the Seasons panel. While a refresh is running, indicate progress and prevent duplicate requests; on failure, expose Retry.
 
@@ -84,9 +108,11 @@ Live TV shows the provider channel number and logo in each row. List view hides 
 
 If the media server rejects a stream request, the preview displays the HTTP status when Media3 reports it and releases the failed playback session. **Retry** requests a fresh stream.
 
-Both clients defer the preview's guide request until playback starts or reaches a paused, ended, or failed state.
+Both clients defer the preview's guide request until playback starts or reaches a paused, ended, or failed state. Live guide refreshes and **Retry guide** wait for the shared portal session. If the wait expires or the provider fails, the last saved programmes remain visible with a reason. Retry bypasses the cache. The client reuses a failed guide response for at most five seconds.
 
 Use **Previous channel** and **Next channel** or press Up and Down in fullscreen Live TV to cycle through the current category or Favorites in the saved Live TV sort order. See [simultaneous stream settings](A4-VERIFICATION.md#browser-playback-and-input) for accounts with provider limits.
+
+At Home with no overlay open, press Back once for the Android toast “Press Back again to exit”. Press Back again within two seconds to exit. Another remote key or leaving the app cancels the prompt.
 
 Opening a channel, movie or episode from Home starts playback. Press Back from the player to return to the Home card you opened.
 
@@ -103,6 +129,14 @@ MEDIA_HUB_TRACE=1 cargo run --release --locked -p media-hub-server -- ~/.config/
 Wait until readiness, open the affected TV page, reproduce the stall, and record the time. Capture the log from server startup through the stall, including unfinished `start` and `queued` lines. If CPU is high, run `top -H -p "$(pgrep -n -x media-hub-server)"` in a separate terminal (or `pidstat -t -p "$(pgrep -n -x media-hub-server)" 1` if installed). Named threads identify browse/history/writer and portal work.
 
 Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `MEDIA_HUB_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
+
+### Live TV compatibility playback
+
+Live TV opens in Media3. After a decoder error, eight seconds of continuous buffering or eight seconds without a first frame while a video track is playing, the app can retry once with libVLC software decoding on the current lease. The player shows **Opening with Android compatibility playback…** during the handoff. Switching channels starts a new Media3 session. To try libVLC manually, open a channel in fullscreen and select **Use compatibility playback** in **Playback settings**.
+
+This fallback applies to portals with **Allow unencrypted provider media and artwork** enabled because libVLC follows redirects and playlist links internally. libVLC deinterlaces and decodes on the TV device. The server continues to issue the playback lease. The fallback supports live playback, volume, aspect and audio selection. Subtitles and seeking are unavailable in this mode.
+
+The release includes [libVLC 3.7.8](https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.7.8/) under LGPL 2.1. Build and install with `make apk-dev` and `make apk-install` to try it on an existing connection.
 
 ## Historical A1 playback fixtures
 
@@ -153,10 +187,12 @@ Live TV uses a red record circle for Start recording. In Downloads, a running li
 
 ### YouTube browsing
 
-All subscriptions and Favorites show the latest available upload from each applicable channel, newest first. Unwatched only hides watched latest uploads without substituting older videos. Individual channels retain full paged uploads; aggregate search filters latest uploads locally, while global Search can still search YouTube. Favorites are channel-level only; legacy video favorites are ignored and removed on the next channel favorite update. Watch history and Watch Next behavior are independent.
+All subscriptions and Favorites show the latest available upload from each applicable channel. Recently played orders these rows and the subscriptions list by the last successful YouTube launch for each channel. Within a channel it orders videos by their own launches. Ordering applies to loaded results as pages arrive. Use Last update for newest uploads first. Launch tracking starts with this update because older watched flags also include manual changes. Unwatched only hides watched latest uploads without substituting older videos. Individual channels retain full paged uploads; aggregate search filters latest uploads locally, while global Search can still search YouTube. Favorites are channel-level only; legacy video favorites are ignored and removed on the next channel favorite update. Watch history and Watch Next behavior are independent.
 
 ### Catch-up verification
 
 The server checks yesterday's archive for advertised catch-up channels in categories enabled by at least one profile daily at 04:00 server-local time (configure `MEDIA_HUB_CATCHUP_REFRESH_TIME=HH:MM` in .env; set the container's TZ if needed). A missed daily scan is started after startup once the configured time has passed and cached channels exist. Results persist in SQLite per portal and channel. An empty successful response hides the Catch-up badge and list entry; errors preserve the last result. Unknown channels retain the provider flag. Use the refresh icon in Catch-up channels to start the same scan immediately. Scans are deduplicated, yield the portal lock between pages, stop as soon as a recording is found, and wait at least one second between archive page requests per account. Browsing a day no longer triggers verification of other days.
 
 Catch-up headers remain fixed above independently scrolling channel rows. When focused entries are removed, keyboard focus follows the next surviving entry, the previous entry at the end, or the parent controls if the collection is empty.
+
+For bridge cancellation, playback timeouts and the on-device hardening checklist, see [A5.7 qualification](A5.7-HARDENING.md#qualification-procedure).

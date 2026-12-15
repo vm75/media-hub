@@ -51,21 +51,33 @@ export class NativeServerBridge implements ServerBridge {
     };
   }
 
-  private call<T>(message: object): Promise<T> {
+  private call<T>(message: object, signal?: AbortSignal): Promise<T> {
     const requestId = String(++this.sequence);
+    const cancel = () => {
+      const pending = this.pending.get(requestId);
+      if (!pending) return;
+      this.pending.delete(requestId);
+      window.clearTimeout(pending.timer);
+      pending.reject(new DOMException('Read cancelled', 'AbortError'));
+      this.bridge.postMessage(JSON.stringify({ type: 'cancelRead', requestId }));
+    };
     return new Promise<T>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.pending.delete(requestId);
         reject(new Error('Server request timed out'));
       }, 120_000);
       this.pending.set(requestId, { resolve: value => resolve(value as T), reject, timer });
-      try { this.bridge.postMessage(JSON.stringify({ ...message, requestId })); }
+      try {
+        this.bridge.postMessage(JSON.stringify({ ...message, requestId }));
+        if (signal?.aborted) cancel();
+        else signal?.addEventListener('abort', cancel, { once: true });
+      }
       catch {
         this.pending.delete(requestId);
         window.clearTimeout(timer);
         reject(new Error('Server bridge unavailable'));
       }
-    });
+    }).finally(() => signal?.removeEventListener('abort', cancel));
   }
 
   openExternal(grantId: string, url: string) { return this.call<void>({ type: 'openExternal', grantId, url }); }
@@ -89,8 +101,8 @@ export class NativeServerBridge implements ServerBridge {
         if (!response.ok) throw new Error('Artwork unavailable');
         return response.blob();
       },
-      request: (method: Method, path: string, body?: object, idempotencyKey?: string) =>
-        this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey, adultSession: session.getAdultSession() }),
+      request: (method: Method, path: string, body?: object, idempotencyKey?: string, signal?: AbortSignal) =>
+        this.call({ type: 'request', grantId, profileId, method, path, body, idempotencyKey, adultSession: session.getAdultSession() }, signal),
     };
   }
   connectEvents(grantId: string, profileId?: number) { return this.call<object>({ type: 'events', grantId, profileId }); }

@@ -4,6 +4,8 @@ import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.widget.Toast
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -41,6 +43,7 @@ private const val PAGE = "$ORIGIN/assets/ui/index.html"
 
 @UnstableApi
 class TvActivity : ComponentActivity() {
+    private val updates = TvUpdates(this)
     private var web: WebView? = null
     private lateinit var player: TvPlayer
     private lateinit var server: TvServer
@@ -77,7 +80,7 @@ class TvActivity : ComponentActivity() {
             })
             .build()
 
-        val view = RemoteWebView(this).apply {
+        val view = RemoteWebView(this, ::resetExitPrompt).apply {
             setBackgroundColor(Color.TRANSPARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -158,7 +161,9 @@ class TvActivity : ComponentActivity() {
         } catch (_: JSONException) {
             return
         }
-        if (command.optString("type") == "showKeyboard") {
+        if (command.optString("type") == "checkForUpdates") {
+            updates.check()
+        } else if (command.optString("type") == "showKeyboard") {
             // Let WebView finish processing the DOM key event and its input connection.
             view.post {
                 if (web === view && view.hasFocus()) {
@@ -203,6 +208,15 @@ class TvActivity : ComponentActivity() {
         finishAndRemoveTask()
     }
 
+    private var exitDeadline = 0L
+    private var exitToast: Toast? = null
+
+    private fun resetExitPrompt() {
+        exitDeadline = 0L
+        exitToast?.cancel()
+        exitToast = null
+    }
+
     private fun goBack() {
         val view = web
         if (view == null) {
@@ -211,10 +225,20 @@ class TvActivity : ComponentActivity() {
         }
         if (handlingBack) return
         handlingBack = true
-        view.evaluateJavascript("window.mediaHubBack ? window.mediaHubBack() : false") { handled ->
+        view.evaluateJavascript("window.mediaHubBack ? window.mediaHubBack() : null") { handled ->
             if (web === view) {
                 handlingBack = false
-                if (handled != "true") exitApp()
+                val now = SystemClock.elapsedRealtime()
+                val confirmed = now < exitDeadline
+                resetExitPrompt()
+                when {
+                    handled == "true" -> return@evaluateJavascript
+                    handled != "false" || confirmed -> exitApp()
+                    else -> {
+                        exitDeadline = now + 2_000L
+                        exitToast = Toast.makeText(this, R.string.back_again_to_exit, Toast.LENGTH_SHORT).also { it.show() }
+                    }
+                }
             }
         }
     }
@@ -240,11 +264,13 @@ class TvActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        updates.resume()
         web?.onResume()
         if (::player.isInitialized) player.foreground()
     }
 
     override fun onPause() {
+        resetExitPrompt()
         if (::player.isInitialized) player.background()
         web?.onPause()
         super.onPause()
@@ -254,12 +280,14 @@ class TvActivity : ComponentActivity() {
         if (::player.isInitialized) player.close()
         if (::server.isInitialized) server.close()
         destroyWebView()
+        updates.close()
         super.onDestroy()
     }
 }
 
-private class RemoteWebView(context: android.content.Context) : WebView(context) {
+private class RemoteWebView(context: android.content.Context, private val resetExitPrompt: () -> Unit) : WebView(context) {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) resetExitPrompt()
         // The focused WebView is the only owner of directional input and activation.
         val center = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER

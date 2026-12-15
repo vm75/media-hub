@@ -38,7 +38,7 @@ pub(crate) async fn resolve_capture(
     if reply.is_closed() {
         return;
     }
-    match resolve_playback(&mut portal, &selection).await {
+    match resolve_playback(&mut portal, &selection, None).await {
         Ok(playback) => {
             let (release, released) = oneshot::channel();
             let (done, finished) = oneshot::channel();

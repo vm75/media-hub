@@ -576,3 +576,27 @@ async fn live_favorite_replacement_preserves_provider_order() {
     assert_eq!(portal.toggle_favorite(Kind::Live,"7").await.unwrap().len(),3);
     fixture.finish();
 }
+
+#[tokio::test]
+async fn favorite_sync_yields_between_pages_writes_and_verification() {
+    let fixture = Fixture::start(vec![
+        handshake("handshake"),
+        profile("profile"),
+        ordered("vod", 2, 1, json!([{"id":"9","fav":1}])),
+        Step::api("itv", "get_fav_ids", json!(["33"])),
+        ordered("vod", 2, 1, json!([{"id":"10","fav":1}])).check(|r| r.query(&[("p", "2")])),
+        Step::api("vod", "set_fav", json!(true)).check(|r| r.query(&[("video_id", "11")])),
+        Step::api("vod", "del_fav", json!(true)).check(|r| r.query(&[("video_id", "10")])),
+        ordered("vod", 2, 2, json!([{"id":"9","fav":1},{"id":"11","fav":1}])),
+    ]);
+    let mut portal = fixture.portal(Device::Generic);
+    let mut sync = media_hub_providers::stalker::FavoriteSync::default();
+    let desired = ["9".to_owned(), "11".to_owned()].into_iter().collect();
+    assert!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap().is_none());
+    assert!(portal.favorite_ids(Kind::Live).await.unwrap().contains("33"));
+    for _ in 0..3 {
+        assert!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap().is_none());
+    }
+    assert_eq!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap(), Some((desired, true)));
+    fixture.finish();
+}

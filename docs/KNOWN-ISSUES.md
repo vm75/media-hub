@@ -4,7 +4,7 @@ A4 is accepted for progression on December 9, 2026. The owner reported most work
 
 | ID | Observation | Follow-up |
 | --- | --- | --- |
-| A4-K01 | Some channels fail in the browser but play on Android TV. | A5.7 hardening: investigate codec/container, HLS, relay and decoder behavior; record representative failures and supported browser/media combinations. Consider a desktop wrapper only if necessary after investigation. |
+| A4-K01 | Browser codec failures and intermittent Live TV stalls. See the [channel 198 and 265 investigation](A4-VERIFICATION.md#live-channel-compatibility-investigation-december-14-2026). | Verify sustained [browser-local conversion](A4-VERIFICATION.md#browser-compatibility-fallback) on affected channels and verify the [Android libVLC fallback](ANDROID-TV.md#live-tv-compatibility-playback) on a physical Chromecast. Provider-side stalls may still prevent playback. |
 | A4-K02 | Android TV and browser screens do not always match the mockup. | A5.3 UI fixes: inventory discrepancies and align with the mockup. |
 | A4-K03 | Navigation needs fixing on most screens in both clients. | A5.3 UI fixes: inventory navigation/focus/Back and scroll restoration problems; correct shared behavior and platform-specific input as needed. |
 | A4-K04 | Some movies and shows have missing thumbnails. For the cases checked, both the cached portal catalog and detail records lack artwork, so the clients have no image URL to fetch. | A5.7 hardening: assess fallback artwork for titles without a source. Investigate relay, cache, and rendering failures for titles with a supplied URL. |

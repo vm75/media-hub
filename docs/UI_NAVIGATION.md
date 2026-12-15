@@ -8,7 +8,7 @@ The shared React UI separates directional selection from explicit activation. Th
 | Home | None | Media cards, play/resume, context menus, favorites, watched, Watch Next |
 | Live TV | All Channels, favorites and categories; delayed channel preview | Fullscreen, Catch-up shortcut, recording, favorites, parental rules, category editor |
 | Catch-up | Channels and date choices | Previous/next day, watch/download recording, favorites, Go live |
-| Movies/TV Shows | Categories and seasons | Details, episodes, play/resume, synopsis, downloads, favorites, watched, reverse order, Watch Next |
+| Movies/TV Shows | Categories and seasons | Details, episodes, play/resume, synopsis, downloads, favorites, watched, reverse order, Watch Next, [episode long-press actions](ANDROID-TV.md#continue-watching-and-watch-next) |
 | YouTube | All/favorite/individual subscriptions | Open video, external playback, channel menu, account, refresh, watched and queue mutations |
 | Search/Favorites/History | Media type tabs; local text filtering as edited | Media rows, external YouTube search submission, pagination, mutations |
 | Downloads | Status tabs | Play, cancel, retry, stop recording, delete |
@@ -16,7 +16,7 @@ The shared React UI separates directional selection from explicit activation. Th
 | Common | Content tabs | Sort, list/grid, pin favorites, refresh, retry, checkbox/switch, dialog actions, submit, Back |
 | Player | None | Play/pause, mute, skips, tracks, speed, fullscreen and settings; focused seek bar adjusts with Left/Right |
 
-Local selectors update synchronously. Catalog, catch-up archive and YouTube feed requests wait 200 ms; stale responses are ignored using the existing load-generation guards. Entering a loading results pane flushes its pending read and restores the intended focus once results exist, unless another key or pointer action cancels that intent. Live channel preview waits 350 ms after directional focus and cancels pending changes on blur. Directional sidebar entry alone does not start playback.
+Local selectors update synchronously. Matching cached catalog pages display immediately. New catalog, catch-up archive and YouTube feed requests wait 200 ms; stale responses are ignored using the existing load-generation guards. Entering a loading results pane flushes its pending read and restores the intended focus once results exist, unless another key or pointer action cancels that intent. Live channel preview waits 350 ms after directional focus and cancels pending changes on blur. Directional sidebar entry alone does not start playback.
 
 Opt in using `selectOnFocus` on shared Button/Row or `data-navigation="select-on-focus"` on a navigation link. Supply selected state through aria-pressed/aria-current; do not add automatic selection to mutation or playback buttons. The directional engine activates only the explicitly marked target when reached by an arrow key. Ordinary Tab, mouse hover and restoration are not selection events. Existing click/Enter handlers remain the authoritative selection path.
 
