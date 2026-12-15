@@ -130,6 +130,14 @@ Wait until readiness, open the affected TV page, reproduce the stall, and record
 
 Trace lines include epoch milliseconds, operation IDs, request method and route template, SQLite source locations, queue and execution times, catalog kind/page sizes/result counts, provider operation/page timings, portal lock waits, playback resolution, startup and invalidation events. IDs pair start/end within each subsystem; provider IDs are separate. Pending API requests log every five seconds. No raw URLs, tokens, query strings, titles, credentials or request bodies are included in these trace messages. Review any other output before sharing. Disable `MEDIA_HUB_TRACE` after collecting diagnostics to avoid verbose logging. Server diagnostics do not measure Media3 buffering or the TV rendering time after the API responds.
 
+### Live TV compatibility playback
+
+Live TV opens in Media3. After a decoder error, eight seconds of continuous buffering or eight seconds without a first frame while a video track is playing, the app can retry once with libVLC software decoding on the current lease. The player shows **Opening with Android compatibility playback…** during the handoff. Switching channels starts a new Media3 session. To try libVLC manually, open a channel in fullscreen and select **Use compatibility playback** in **Playback settings**.
+
+This fallback applies to portals with **Allow unencrypted provider media and artwork** enabled because libVLC follows redirects and playlist links internally. libVLC deinterlaces and decodes on the TV device. The server continues to issue the playback lease. The fallback supports live playback, volume, aspect and audio selection. Subtitles and seeking are unavailable in this mode.
+
+The release includes [libVLC 3.7.8](https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.7.8/) under LGPL 2.1. Build and install with `make apk-dev` and `make apk-install` to try it on an existing connection.
+
 ## Historical A1 playback fixtures
 
 | Action | Media |

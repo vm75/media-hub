@@ -26,6 +26,9 @@ android {
             ndk { abiFilters emulatorAbi }
         }
     }
+    // Compress the native VLC libraries in the universal APK so it fits the
+    // in-app updater's download limit. Android extracts the device ABI at install.
+    packaging.jniLibs.useLegacyPackaging = true
     sourceSets.main.assets.srcDir layout.buildDirectory.dir('generated/tv-assets')
 }
 
@@ -40,6 +43,7 @@ dependencies {
     implementation 'androidx.media3:media3-exoplayer:1.8.0'
     implementation 'androidx.media3:media3-exoplayer-hls:1.8.0'
     implementation 'androidx.media3:media3-ui:1.8.0'
+    implementation 'org.videolan.android:libvlc-all:3.7.8'
 }
 
 def web = layout.projectDirectory.dir('../../web-ui')

@@ -16,6 +16,7 @@ dependencyResolutionManagement {
                 includeGroup "junit"
                 includeGroup "org.hamcrest"
                 includeGroup "org.json"
+                includeGroup "org.videolan.android"
             }
         }
         mavenCentral()

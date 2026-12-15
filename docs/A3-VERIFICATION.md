@@ -223,3 +223,13 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
 - [ ] From Home, verify the first Back shows the exit toast. Wait over two seconds and press Back again to confirm it prompts again. Press Back during the prompt to exit. Verify Back still dismisses dialogs and leaves fullscreen normally.
 - [ ] In Live TV, TV Shows and YouTube, verify Recently played is initially selected. Play two titles, switch to another sort and back, then reopen the screen. Check newest play first and the chosen fallback for unplayed titles within pinned favorites and the remaining titles. Repeat with pinning off. Verify manual watched changes leave playback order intact.
 - [ ] In Live TV, Movies and TV Series, test All, a regular category and Favorites using A–Z and Z–A. Test Last update in Movies and TV Series; in Live TV test channel number ascending and descending, with unnumbered channels last within each group. Confirm Sort and Pin favorites appear in the top toolbar alongside Refresh and List view. With favorites pinned, verify both groups follow the selected sort; uncheck Pin favorites and verify favorite badges remain while all titles sort together. Load additional pages and check for duplicates or ordering jumps. Check remote navigation and Back focus. Confirm no catalog latency or CPU regression. Last update tracks changes observed by the server, with added/first-seen fallback.
+
+## Live TV compatibility verification
+
+A local Android emulator played a synthetic interlaced H.264 and AC-3 HLS stream through libVLC after a deliberately delayed Media3 request. The local server observed both engines using the same requested URL and User-Agent. The player reported more than one second of progress and an audio track. On the connected Chromecast, the manual option opened channel 198 in libVLC. Logs confirmed MPEG-TS and an AAC track, while the screen capture stayed black. Picture, audible output and sustained playback still require verification.
+
+
+- [ ] On a physical Chromecast, open a normally playable channel and verify picture and sound.
+- [ ] Play channel 198 on the authorized portal. When Media3 fails to decode or buffers continuously for eight seconds, verify the compatibility message appears once. Check video, audio sync and stability for at least two minutes while the source playlist advances.
+- [ ] Switch channels while compatibility playback is opening and while it is playing. Verify Media3 opens the next channel and the old audio stops. Repeat after backgrounding and returning to the app.
+- [ ] Verify a portal with unencrypted media disabled does not start the fallback. Check the release APK remains within the updater download limit.

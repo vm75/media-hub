@@ -2439,7 +2439,7 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
 
   const retryButton = <Button onClick={() => send?.({ type: 'retry' })}>Retry</Button>;
   const status = failed ? <div className="tv-status" role="alert">{state?.error ?? 'Playback unavailable'} {(!live || full) && retryButton}</div>
-    : busyStatus ? <div className="tv-status" role="status">{state.localConversion
+    : busyStatus ? <div className="tv-status" role="status">{state.androidCompatibility ? 'Opening with Android compatibility playback…' : state.localConversion
       ? (slowPlayback ? 'Converting on this device is taking longer than usual. You can change channels.' : 'Converting on this device…')
       : slowPlayback ? (state.status === 'loading' ? 'Still waiting to open the stream. You can go back or change channels.' : 'The stream is taking longer than usual to buffer. You can go back or change channels.') : state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div> : null;
 
@@ -2469,6 +2469,10 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
         onKeyDown={event => { if (['ArrowLeft', 'ArrowRight'].includes(event.key)) { event.preventDefault(); send?.({ type: 'seekBy', value: event.key === 'ArrowLeft' ? -5000 : 5000 }); } }}
         onChange={event => send?.({ type: 'seekTo', value: Number(event.target.value) })} />}
       {options && state && <div className="player-options" role="group" aria-label="Playback options">
+        {state.canUseAndroidCompatibility && <Button onClick={() => {
+          setOptions(false);
+          send?.({ type: 'useAndroidCompatibility' });
+        }}>Use compatibility playback</Button>}
         <label>Audio<select aria-label="Audio track" value={state.audio.find(track => track.selected)?.id ?? ''}
           onChange={event => send?.({ type: 'selectAudioTrack', id: event.target.value || null })}>
           <option value="">Auto</option>{state.audio.map(track => <option key={track.id} value={track.id}>{track.label}</option>)}

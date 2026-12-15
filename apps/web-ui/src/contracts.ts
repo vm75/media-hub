@@ -48,6 +48,7 @@ export type PlayerCommand =
   | { type: 'seekTo' | 'seekBy' | 'setRate' | 'setVolume'; value: number }
   | { type: 'setMute' | 'setFullscreen'; value: boolean }
   | { type: 'selectAudioTrack' | 'selectSubtitleTrack'; id: string | null }
+  | { type: 'useAndroidCompatibility' }
   | { type: 'setAspect'; value: Aspect }
   | { type: 'setVideoBounds'; bounds: VideoBounds | null };
 
@@ -59,6 +60,8 @@ export interface Track {
 
 export interface PlayerState {
   localConversion?: boolean;
+  androidCompatibility?: boolean;
+  canUseAndroidCompatibility?: boolean;
   status: 'loading' | 'ready' | 'playing' | 'paused' | 'buffering' | 'ended' | 'error' | 'released';
   positionMs: number;
   durationMs: number;
