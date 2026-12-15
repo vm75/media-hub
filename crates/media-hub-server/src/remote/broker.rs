@@ -61,7 +61,6 @@ pub(crate) struct Target {
 
 struct Record {
     agent:String,
-    key:String,
     intent:String,
     target:Target,
     action:Action,
@@ -154,7 +153,7 @@ impl Broker {
         if d.scope!=target.scope {return Err("profile_changed")}
         if !d.ready || d.queue.len()+usize::from(d.active.is_some())>=QUEUE_LIMIT {return Err("device_busy")}
         let deadline=now+action.lifetime();
-        let r=Record {agent:agent.into(),key:key.into(),intent:intent.into(),target,action,
+        let r=Record {agent:agent.into(),intent:intent.into(),target,action,
             phase:Phase::Accepted,reason:None,deadline,ack_deadline:None,terminal_at:None};
         let receipt=r.receipt(&id,now);
         d.queue.push_back(id.clone());
@@ -206,11 +205,6 @@ impl Broker {
         Some(r.deadline.saturating_duration_since(now).as_millis() as u64)
     }
 
-    pub fn result(&mut self,target:&Target,id:&str,succeeded:bool,now:Instant) -> bool {
-        self.finish_result(target,id,if succeeded {Phase::Succeeded} else {Phase::Failed},
-            if succeeded {None} else {Some("playback_error")},now)
-    }
-
     pub fn finish_result(&mut self,target:&Target,id:&str,phase:Phase,reason:Option<&'static str>,now:Instant)->bool {
         self.reap(now);
         let Some(d)=self.devices.get_mut(&target.device) else{return false};
@@ -248,14 +242,6 @@ impl Broker {
         self.reap(now);
         let r=self.records.get(id)?;
         (r.agent==agent).then(||r.receipt(id,now))
-    }
-
-    pub fn revoke_agent(&mut self,agent:&str,now:Instant) {
-        for r in self.records.values_mut().filter(|r|r.agent==agent) {
-            if r.phase==Phase::Executing {r.finish(Phase::Unknown,Some("outcome_unknown"),now)}
-            else {r.finish(Phase::Cancelled,Some("forbidden"),now)}
-        }
-        self.clean_devices();
     }
 
     fn clean_devices(&mut self) {
@@ -303,13 +289,13 @@ mod tests {
     fn ack_is_single_use_and_result_is_owned() {
         let n=Instant::now(); let (mut b,t)=setup(n);
         add(&mut b,&t,"one",n);
-        assert!(!b.result(&t,"one",true,n));
+        assert!(!b.finish_result(&t,"one",Phase::Succeeded,None,n));
         assert_eq!(b.next(&t,n).unwrap().0,"one");
         assert!(b.dispatch(&t,"one",true,n).is_some());
         assert_eq!(b.ack(&t,"one",true,true,n),Some(5000));
         assert_eq!(b.ack(&t,"one",true,true,n),None);
-        assert!(b.result(&t,"one",true,n));
-        assert!(!b.result(&t,"one",false,n));
+        assert!(b.finish_result(&t,"one",Phase::Succeeded,None,n));
+        assert!(!b.finish_result(&t,"one",Phase::Failed,Some("playback_error"),n));
         assert!(b.status("other","one",n).is_none());
         assert_eq!(b.status("agent","one",n).unwrap().state,Phase::Succeeded);
         assert_eq!(b.retry("agent","one","one",n).unwrap().unwrap().state,Phase::Succeeded);
@@ -326,7 +312,7 @@ mod tests {
         b.dispatch(&t,"two",true,later).unwrap();
         assert!(b.ack(&t,"two",true,true,later).is_some());
         let expired=n+Duration::from_secs(5);
-        assert!(!b.result(&t,"two",true,expired));
+        assert!(!b.finish_result(&t,"two",Phase::Succeeded,None,expired));
         assert_eq!(b.status("agent","two",expired).unwrap().state,Phase::Unknown);
         assert!(b.next(&t,expired).is_none());
         assert!(b.ready(&t));
@@ -342,8 +328,14 @@ mod tests {
         assert_eq!(b.status("agent","1",n).unwrap().state,Phase::Cancelled);
         b.disconnect(&t,n);
         assert!(b.ready(&replacement)); add(&mut b,&replacement,"new",n);
-        b.revoke_agent("agent",n);
+        // Operator revocation updates the database in a separate process.
+        // The transport supplies current authorization at dispatch and ACK.
+        assert!(b.dispatch(&replacement,"new",false,n).is_none());
         assert!(b.next(&replacement,n).is_none());
         assert_eq!(b.status("agent","new",n).unwrap().state,Phase::Cancelled);
+        add(&mut b,&replacement,"revoked-before-ack",n);
+        assert!(b.dispatch(&replacement,"revoked-before-ack",true,n).is_some());
+        assert_eq!(b.ack(&replacement,"revoked-before-ack",true,false,n),None);
+        assert_eq!(b.status("agent","revoked-before-ack",n).unwrap().state,Phase::Cancelled);
     }
 }
