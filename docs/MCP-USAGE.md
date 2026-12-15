@@ -225,3 +225,53 @@ printf '%s\n' '{"action":"revoke_agent","agent":"AGENT_ID"}' |
 Rotation invalidates the previous token; update the assistant and reconnect. Revocation is an alternative to rotation when removing access entirely (do not run both unless intended). Keep all credential files owner-only and delete temporary copies after secure import. Use `remove_grant` to withdraw a particular device/profile permission.
 
 See [verification](A5.6-VERIFICATION.md) for the full qualification procedure.
+
+
+## 6. HTTPS reverse proxy troubleshooting
+
+The TV and MCP share the same TLS endpoint, but only the TV socket at `/api/v1/remote/ws` uses a WebSocket upgrade. MCP at `/mcp` is normal HTTP POST (JSON response in the current stateless adapter), not WebSocket. Do not rewrite it to a different path or force an Upgrade header. Forward the original public Host authority exactly once (including any non-default port), Authorization, Content-Type, Accept and MCP-Protocol-Version; do not synthesize Origin or strip a client-supplied Origin to bypass the server's rejection. The backend must not be directly exposed to the internet. Never log Authorization, request bodies or response bodies.
+
+Illustrative NGINX locations inside an **existing TLS virtual host** (not a complete deployment; keep certificate and other security settings). The upstream address assumes NGINX runs in the same network namespace as the native backend; use the correct private upstream for a containerized proxy.
+
+```nginx
+location = /mcp {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_read_timeout 60s;
+}
+location = /api/v1/remote/ws {
+    proxy_pass http://127.0.0.1:8080;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header Authorization $http_authorization;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection "upgrade";
+    proxy_read_timeout 120s;
+}
+```
+
+The normal API proxy must also preserve Host and Authorization for enrollment, rename, rotate and DELETE revocation on `/api/v1/remote/devices`. Keep the existing streaming and Range configuration. See [NGINX proxy headers](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header) and [WebSocket proxying](https://nginx.org/en/docs/http/websocket.html). The public client can negotiate HTTP/2 while the private upstream uses HTTP/1.1.
+
+If direct backend calls work but public requests reset (including both HTTP/2 and HTTP/1.1), isolate proxy routing and upstream connection errors before modifying MCP. Run these probes **without a token**, on the backend machine for the loopback check and from the affected client for HTTPS. Substitute your configured host.
+
+```bash
+HOST=media.example.net
+BODY='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+probe() {
+  curl --silent --show-error --max-time 15 -o /dev/null \
+    -w 'HTTP %{http_code}\n' \
+    -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    -H 'MCP-Protocol-Version: 2025-11-25' \
+    --data-binary "$BODY" "$@"
+}
+probe -H "Host: $HOST" http://127.0.0.1:8080/mcp
+probe --http1.1 "https://$HOST/mcp"
+probe --http2 "https://$HOST/mcp"
+```
+
+With MCP enabled and the correct host, all three should return HTTP 401 without authentication. A 403 suggests the Host/Origin policy; a 404 suggests routing or feature configuration; HTTP 000/reset or HTTP/2 PROTOCOL_ERROR indicates no usable HTTP response and requires inspecting the TLS terminator, proxy/WAF logs, upstream reachability and path/method routing. Compare with a working health endpoint. If using NGINX, validate with `nginx -t` before reloading; check the error log for the matching request time. Do not disable TLS verification or authentication to diagnose. Once unauthenticated probes agree, repeat the authenticated initialization and tool discovery in section 3. A real client must still be tested through the proxy. Exact cause and deployment fix for the reported reset remain unverified until proxy configuration and logs are inspected.
