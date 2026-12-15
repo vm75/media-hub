@@ -91,7 +91,9 @@ class RemoteService : Service() {
         }
         saved.optString("pendingRevocation").takeIf(RemoteProtocol.secret::matches)?.let { pendingRevocations.add(it) }
         config = try { store.load() } catch (_: Exception) {
-            store.clear(); error = "Remote credential unavailable; enroll again"; null
+            store.clear()
+            saved.optString("deviceId").takeIf(RemoteProtocol.secret::matches)?.let { pendingRevocations.add(it) }
+            error = "Remote credential unavailable; enroll again"; null
         }
     }
 
