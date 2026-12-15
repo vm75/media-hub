@@ -21,6 +21,7 @@ from urllib.error import HTTPError, URLError
 import httpx2
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
+from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
 from a2_server_integration import Portal
 
@@ -411,8 +412,9 @@ class RemoteIntegration(unittest.TestCase):
                     with ws(tv) as revoked_socket:
                         register(revoked_socket, tv)
                         admin("revoke_device",device=tv["client_id"])
-                        with self.assertRaises(Exception): revoked_socket.recv(timeout=7)
-                    with self.assertRaises(Exception): ws(tv).close()
+                        with self.assertRaises(ConnectionClosed): revoked_socket.recv(timeout=7)
+                    with self.assertRaises(InvalidStatus) as denied: ws(tv).close()
+                    self.assertEqual(denied.exception.response.status_code, 401)
                 finally:
                     for client in sdk_clients.values(): client.close()
                     process.terminate()
