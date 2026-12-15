@@ -33,6 +33,7 @@ internal class RemoteHost(private val activity: Activity) {
     private var ui: JavaScriptReplyProxy? = null
     private var publicStatus = JSONObject().put("enabled", false)
     private var enrolling = false
+    private var disabling: String? = null
     private var queuedEnrollment: Enrollment? = null
     private val requests = mutableMapOf<String, (JSONObject?, String?) -> Unit>()
     @Volatile private var approval: Approval? = null
@@ -56,7 +57,7 @@ internal class RemoteHost(private val activity: Activity) {
                     val id = msg.data.getString("id").orEmpty()
                     val deadline = msg.data.getLong("expires")
                     val current = binding
-                    if (!resumed || current == null || !RemoteProtocol.secret.matches(id) ||
+                    if (disabling != null || !resumed || current == null || !RemoteProtocol.secret.matches(id) ||
                         deadline <= SystemClock.elapsedRealtime() || current.grant != msg.data.getString("grantRef") ||
                         current.profile != msg.data.getLong("profile") || ui == null) {
                         sendResult(id, "failed", "profile_changed"); return@Handler true
@@ -94,7 +95,7 @@ internal class RemoteHost(private val activity: Activity) {
                 })) fail(enrollment.id, "Listener unavailable")
             } else hello()
         }
-        override fun onServiceDisconnected(name: ComponentName) { disconnected() }
+        override fun onServiceDisconnected(name: ComponentName) { disconnected(); unbind() }
         override fun onBindingDied(name: ComponentName) { disconnected(); unbind() }
         override fun onNullBinding(name: ComponentName) { disconnected(); unbind() }
     }
@@ -103,8 +104,8 @@ internal class RemoteHost(private val activity: Activity) {
         val old = approval; approval = null
         if (old != null) postUi(JSONObject().put("remoteCancel", old.id))
         update(RemoteStore.status(activity))
-        val pending = requests.values.toList(); requests.clear()
-        pending.forEach { it(null, "Remote listener disconnected") }
+        val pending = requests.keys.filter { it != disabling }
+        pending.forEach { fail(it, "Remote listener disconnected") }
     }
     private fun bind(create: Boolean): Boolean {
         if (bound) return true
@@ -141,8 +142,10 @@ internal class RemoteHost(private val activity: Activity) {
     private fun update(value: JSONObject) {
         publicStatus = value
         postUi(JSONObject().put("remoteStatus", status()))
+        if (!value.optBoolean("enabled") && !enrolling && disabling == null) unbind()
     }
     private fun hello() {
+        if (disabling != null) return
         val c = binding
         send(RemoteIpc.HELLO, Bundle().apply {
             putString("grantRef", c?.grant); putLong("profile", c?.profile ?: 0)
@@ -159,7 +162,7 @@ internal class RemoteHost(private val activity: Activity) {
     fun resume() {
         resumed = true
         val saved = RemoteStore.status(activity)
-        if (saved.optBoolean("enabled") && !bound) {
+        if (saved.optBoolean("enabled") && !bound && disabling == null) {
             if (!bind(false)) {
                 // The opt-in is persisted; the user has now opened the visible app.
                 runCatching {
@@ -199,7 +202,7 @@ internal class RemoteHost(private val activity: Activity) {
     }
     fun beginEnrollment(command: JSONObject): Boolean {
         val c = binding
-        if (closed || !resumed || enrolling || status().optBoolean("enabled") ||
+        if (closed || !resumed || enrolling || disabling != null || status().optBoolean("enabled") || status().optBoolean("revoking") ||
             c == null || c.grant != command.optString("grantId") || c.profile != command.optLong("profileId")) return false
         enrolling = true
         return true
@@ -273,10 +276,34 @@ internal class RemoteHost(private val activity: Activity) {
                     respond(channel, id)
                 } catch (_: Exception) { respond(channel, id, error = "Background launch permission settings unavailable") }
             }
-            "remoteDisable", "remoteRename", "remoteRotate", "remoteBoot" -> {
-                if (!resumed || service == null || requests.size >= 8) { respond(channel, id, error = "Remote listener is unavailable"); return }
+            "remoteDisable" -> {
+                if (!resumed || enrolling || disabling != null) { respond(channel, id, error = "Remote operation in progress"); return }
+                disabling = id
+                val old = approval; approval = null
+                if (old != null) postUi(JSONObject().put("remoteCancel", old.id))
+                requests[id] = { value, reason ->
+                    disabling = null
+                    if (value != null && !value.optBoolean("enabled")) unbind()
+                    respond(channel, id, value, if (value == null) reason ?: "Disable failed" else null)
+                }
+                // A retained binding is not evidence of a running listener. Start a
+                // private disable action even when the process has been reclaimed.
+                try {
+                    activity.startForegroundService(Intent(activity, RemoteService::class.java).setAction("disable")
+                        .putExtra("requestId", id).putExtra("reply", reply))
+                } catch (_: Exception) { fail(id, "Cannot start listener to disable it") }
+                main.postDelayed({
+                    if (requests.containsKey(id)) {
+                        val saved = RemoteStore.status(activity)
+                        if (!saved.optBoolean("enabled")) {
+                            update(saved); requests.remove(id)?.invoke(saved, null)
+                        } else fail(id, "Disable timed out; retry")
+                    }
+                }, 20_000)
+            }
+            "remoteRename", "remoteRotate", "remoteBoot" -> {
+                if (!resumed || disabling != null || service == null || requests.size >= 8) { respond(channel, id, error = "Remote listener is unavailable"); return }
                 val what = when (command.getString("type")) {
-                    "remoteDisable" -> RemoteIpc.DISABLE
                     "remoteRename" -> RemoteIpc.RENAME
                     "remoteRotate" -> RemoteIpc.ROTATE
                     else -> RemoteIpc.BOOT
