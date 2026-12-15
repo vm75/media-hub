@@ -29,6 +29,23 @@ class RemoteProtocolTest {
         assertFalse(RemoteProtocol.claim(c, 1101))
         assertNull(RemoteProtocol.command(command(), "other", 1000))
     }
+    @Test fun missingCredentialRecoversDisabledStateAndPreservesRevocationId() {
+        val stale = JSONObject().put("enabled", true).put("connected", true)
+            .put("boot", true).put("deviceId", id)
+        val recovered = RemoteStore.reconcileStatus(stale, false)
+        assertFalse(recovered.getBoolean("enabled"))
+        assertFalse(recovered.getBoolean("connected"))
+        assertFalse(recovered.getBoolean("boot"))
+        assertEquals(id, recovered.getJSONArray("pendingRevocations").getString(0))
+        assertEquals(1, RemoteStore.reconcileStatus(recovered, false).getJSONArray("pendingRevocations").length())
+    }
+    @Test fun deadListenerWithCredentialRemainsOptedInButDisconnected() {
+        val stale = JSONObject().put("enabled", true).put("connected", true).put("revoking", true)
+        val recovered = RemoteStore.reconcileStatus(stale, true)
+        assertTrue(recovered.getBoolean("enabled"))
+        assertFalse(recovered.getBoolean("connected"))
+        assertFalse(recovered.getBoolean("revoking"))
+    }
     @Test fun invalidPayloadsDoNotCrossIpc() {
         assertNull(RemoteProtocol.command(command().put("url", "https://example.test"), scope, 0))
         assertNull(RemoteProtocol.command(command(payload=JSONObject("""{"kind":"movie","id":"7","start":"resume","url":"x"}""")), scope, 0))
