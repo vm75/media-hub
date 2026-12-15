@@ -4,6 +4,10 @@ Base: `36a6684` (A0, A1 and A2 accepted). Implementation: [PR #3](https://github
 
 **Status: A3 completed and accepted for A4.** On December 8, 2026, the owner confirmed both Chromecast test passes below and approved merging A3. Carry the unchecked items into Android TV release qualification. They remain open in this record.
 
+## v0.1.6 Downloads verification
+
+On a Chromecast running the isolated debug build, Android D-pad events entered Downloads from the sidebar and moved between Play, Delete, Stop recording and Retry using synthetic transfer rows. Down on the last row and Up on the status tabs kept focus inside Downloads. The sidebar reported v0.1.6. The shared UI suite also checked focus recovery when deleting a row and when focus is lost before the next keypress.
+
 ## GitHub update checks for future releases
 
 On a test TV with a release-signed build that includes the [updater](ANDROID-TV.md#upgrade-from-github), verify the following before accepting an in-place upgrade.

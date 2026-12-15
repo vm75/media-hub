@@ -79,7 +79,7 @@ export type PortalInput = {
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
 export type Guide = { fetched: number; refresh_failed: boolean; refresh_message?: string; programs: { start: number; end: number; title: string; description: string }[] };
-export type Series = { complete: boolean; caught_up: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
+export type Series = { complete: boolean; caught_up: boolean; refresh_failed?: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
 export type ArchiveGuide = { items: ArchiveProgram[]; stale?: boolean };
@@ -90,7 +90,7 @@ export type Checkpoint = { position: number; duration: number; played: number; f
 export type ServerEvent = { topic: string; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
-export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_hidden?: boolean; video_count?: number | null };
+export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_tracked?: boolean; video_count?: number | null };
 export type YouTubeVideo = { played_at?: number | null; channel_played_at?: number | null; channel_favorite?: boolean; id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
@@ -246,7 +246,11 @@ export class ServerApi {
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
-  changeYouTubeWatchNext(id: string, action: 'hide' | 'restore' | 'latest') { return this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action}); }
+  async changeYouTubeWatchNext(id: string, action: 'hide' | 'add') {
+    const result = await this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action});
+    this.invalidate('youtube');
+    return result;
+  }
   setYouTubeQueue(id: string, add: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/queue'), { id, add }); }
   setYouTubeWatched(id: string, value: boolean, launch?: YouTubeVideo) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/watched'), { id, value, ...(launch && { launched: true, channel: launch.channel_id }) }); }
   setYouTubeChannelFavorite(id: string, value: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('youtube/favorite'), { id, value }); }

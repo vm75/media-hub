@@ -190,7 +190,7 @@ function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) 
   function key(item: HTMLElement, query: string) {
     // Identity lookup does not measure every item in a long collection.
     const control = item.matches(selector) ? item : item.querySelector<HTMLElement>(query || selector) ?? item.querySelector<HTMLElement>(selector);
-    return control?.dataset.focusId ?? control?.getAttribute('aria-label') ?? control?.textContent?.trim() ?? item.textContent?.trim() ?? '';
+    return item.dataset.transferId ?? control?.dataset.focusId ?? control?.getAttribute('aria-label') ?? control?.textContent?.trim() ?? item.textContent?.trim() ?? '';
   }
   function capture(target: HTMLElement) {
     if (target.closest('dialog, .player-overlay, .tv-fullscreen, .fixture-fullscreen')) return;
@@ -202,7 +202,7 @@ function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) 
       const entries = [...scope.querySelectorAll<HTMLElement>(itemSelector)].filter(candidate => candidate.closest(scopeSelector) === scope);
       const index = entries.indexOf(item);
       if (index < 0) continue;
-      saved = {screen:navigationScreen(),route:location.hash,scope,pane:scope.closest('[data-browse-pane],.shelf,.settings-main'),
+      saved = {screen:navigationScreen(),route:location.hash,scope,pane:scope.closest('[data-browse-pane],.shelf,.settings-main,.downloads-page'),
         scopeSelector,itemSelector,primarySelector,item,active:target,index,entries,keys:entries.map(entry=>key(entry,primarySelector))};
       return;
     }
@@ -227,7 +227,10 @@ function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) 
     const targetAt=(index:number) => {
       const old=snapshot.entries[index], id=snapshot.keys[index];
       const entry=entries.includes(old) ? old : id ? entries.find(candidate=>key(candidate,snapshot.primarySelector)===id) : undefined;
-      return entry && primary(entry,snapshot.primarySelector);
+      if (!entry) return;
+      const action = snapshot.active.dataset.transferAction;
+      return (action && controls(entry).find(control => control.dataset.transferAction === action))
+        || primary(entry,snapshot.primarySelector);
     };
     let target=targetAt(snapshot.index);
     for(let i=snapshot.index+1;!target && i<snapshot.entries.length;i++) target=targetAt(i);
@@ -240,7 +243,9 @@ function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) 
     if(parent?.querySelector('[role="status"]') && /loading/i.test(parent.querySelector('[role="status"]')?.textContent ?? '')) return;
     const main=document.querySelector('main');
     const category=main?.querySelector('[data-browse-pane="categories"]');
-    const parentControl=(parent && controls(parent).find(control=>control.hasAttribute('data-list-config') || control.closest('header,[data-browse-toolbar]')))
+    const downloadTab = parent?.matches('.downloads-page')
+      ? controls(parent).find(control => control.matches('.tabs [aria-pressed="true"]')) : undefined;
+    const parentControl=downloadTab ?? (parent && controls(parent).find(control=>control.hasAttribute('data-list-config') || control.closest('header,[data-browse-toolbar]')))
       ?? (category && category!==parent ? controls(category).find(control=>control.matches('[aria-pressed="true"],.selected > button')) : undefined)
       ?? (main && controls(main).find(control=>control.closest('.library-tabs') && control.getAttribute('aria-pressed')==='true'))
       ?? (main && controls(main).find(control=>control.closest('.heading,[data-browse-toolbar="heading"],.library-tabs,.season-list')))
@@ -379,6 +384,35 @@ export function useDirectionalFocus() {
           event.preventDefault();
           if (!target) return;
           (axis ? focusForDirection : focus)(target, 'instant');
+        }
+
+        const downloads = active.closest('.downloads-page')
+          ?? (active === document.body && axis?.[1] ? main?.querySelector('.downloads-page') : null);
+        if (axis && downloads) {
+          const tabs = downloads.querySelector('.tabs');
+          const tabButtons = tabs ? controls(tabs) : [];
+          const activeTab = tabButtons.find(button => button.getAttribute('aria-pressed') === 'true');
+          const rows = [...downloads.querySelectorAll('.download-row')].filter(row => controls(row).length);
+          const row = active.closest('.download-row');
+          const retry = controls(downloads).find(button => button.closest('[role="alert"]'));
+          const [dx, dy] = axis;
+          if (tabs?.contains(active)) {
+            if (dx) return move(tabButtons[tabButtons.indexOf(active) + dx] ?? (dx < 0 ? sidebarEntry : undefined));
+            return move(dy > 0 ? (rows.length ? controls(rows[0])[0] : retry) : undefined);
+          }
+          if (row) {
+            const actions = controls(row);
+            if (dx) return move(actions[actions.indexOf(active) + dx] ?? (dx < 0 ? sidebarEntry : undefined));
+            const index = rows.indexOf(row);
+            const adjacent = rows[index + dy];
+            if (!adjacent) return move(dy < 0 ? activeTab : undefined);
+            const candidates = controls(adjacent);
+            return move(candidates.find(button => button.dataset.transferAction === active.dataset.transferAction) ?? candidates[0]);
+          }
+          if (active === retry) return move(dx < 0 ? sidebarEntry : dy < 0 ? activeTab : undefined);
+          // Extra or transient controls still belong to Downloads. Keep
+          // vertical navigation local even when the list has no usable rows.
+          if (dy) return move(activeTab ?? retry);
         }
 
         function enterPane(destination?: Element | null) {
@@ -829,7 +863,7 @@ export function useDirectionalFocus() {
       }
       // Catch-up owns its strict directional graph. Generic reverse-region
       // memory must not override a blocked edge or jump into the date strip.
-      if (active.closest('.catch-layout, .page-catch-up .heading, .page-catchup .heading')) {
+      if (active.closest('.catch-layout, .page-catch-up .heading, .page-catchup .heading, .downloads-page')) {
         navigate(event); return;
       }
       const screen = navigationScreen();
@@ -995,7 +1029,8 @@ export function focusSection() {
   const main = document.querySelector('main');
   if (!main) return;
   const candidates = controls(main);
-  const first = candidates.find(element => element.matches('.card-link, .row-main, .categories .selected, .channel-row.selected > button'))
+  const first = candidates.find(element => element.matches('.downloads-page .tabs [aria-pressed="true"]'))
+    ?? candidates.find(element => element.matches('.card-link, .row-main, .categories .selected, .channel-row.selected > button'))
     ?? candidates[0];
   if (first) focus(first);
 }

@@ -164,10 +164,15 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(marked["episodes"][0]["watched"], false);
     assert_eq!(marked["episodes"][1]["watched"], true);
     assert_eq!(request(&router, "GET", series, Some(B), None).await.1["episodes"][1]["watched"], false);
-    let next = request(&router, "GET", "/api/v1/history?view=next", Some(A), None).await.1;
-    assert_eq!(next[0]["item"]["kind"], "episode");
-    assert_eq!(next[0]["episode"][2], "one");
-    assert_eq!(next[0]["catalog_id"], "catalog-show");
+    let next_path = "/api/v1/history?view=next";
+    assert_eq!(request(&router, "GET", next_path, Some(A), None).await.1, json!([]));
+    assert_eq!(request(&router, "PUT", "/api/v1/watch-next", Some(A),
+        Some(json!({"id":"catalog-show","action":"add"}))).await.0, StatusCode::OK);
+    // The latest episode was watched, so the older gap stays out of Home.
+    assert_eq!(request(&router, "GET", next_path, Some(A), None).await.1, json!([]));
+    let tracking = "/api/v1/watch?kind=series&id=catalog-show";
+    assert_eq!(request(&router, "GET", tracking, Some(A), None).await.1["watch_next_tracked"], true);
+    assert_eq!(request(&router, "GET", tracking, Some(B), None).await.1["watch_next_tracked"], false);
     assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A),
         Some(json!({"kind":"season","id":"catalog-show","season":"season","watched":true}))).await.0, StatusCode::OK);
     assert_eq!(request(&router, "GET", series, Some(A), None).await.1["caught_up"], true);
@@ -175,6 +180,10 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
     assert_eq!(request(&router, "PUT", "/api/v1/watch", Some(A),
         Some(json!({"kind":"series","id":"catalog-show","watched":false}))).await.0, StatusCode::OK);
     assert_eq!(request(&router, "GET", series, Some(A), None).await.1["episodes"][1]["watched"], false);
+    let next = request(&router, "GET", next_path, Some(A), None).await.1;
+    assert_eq!(next[0]["item"]["kind"], "episode");
+    assert_eq!(next[0]["episode"][2], "one");
+    assert_eq!(next[0]["catalog_id"], "catalog-show");
     // Collection management is retired in the production API.
     assert_eq!(request(&router,"GET","/api/v1/collections",Some(A),None).await.0,StatusCode::NOT_FOUND);
     // A single connection may create additional profiles, without acquiring another
@@ -1150,7 +1159,7 @@ async fn details_falls_back_to_catalog_metadata_when_portal_declines_movie_detai
 }
 
 #[tokio::test]
-async fn watch_next_latest_syncs_incomplete_series_before_marking() {
+async fn opening_partial_series_completes_hierarchy_before_marking() {
     use axum::{extract::Query, routing::get, Json};
     use std::collections::HashMap;
     let fixture_router = Router::new().route("/stalker_portal/server/load.php", get(
@@ -1198,6 +1207,11 @@ async fn watch_next_latest_syncs_incomplete_series_before_marking() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(next.as_array().unwrap().len(), 1);
     assert_eq!(next[0]["catalog_id"], "show-1");
+
+    let (status, hierarchy) = request(&router, "GET", "/api/v1/series?id=show-1", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(hierarchy["complete"], true);
+    assert_eq!(hierarchy["episodes"].as_array().unwrap().len(), 2);
 
     let (status, body) = request(&router, "PUT", "/api/v1/watch-next", Some(A),
         Some(json!({"id": "show-1", "action": "latest"}))).await;

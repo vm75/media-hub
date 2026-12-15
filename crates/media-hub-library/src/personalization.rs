@@ -191,8 +191,8 @@ impl Library {
                 mark.execute(params![profile,row.episode.watch_id,i<index])?;
             }
         }
-        tx.execute("DELETE FROM profile_preferences WHERE profile=?1 AND key IN (?2,?3)",
-            params![profile,format!("watch_next_latest:{series}"),format!("watch_next_hidden:{series}")])?;
+        tx.execute("DELETE FROM profile_preferences WHERE profile=?1 AND key=?2",
+            params![profile,format!("watch_next_hidden:{series}")])?;
         tx.execute("INSERT OR REPLACE INTO profile_preferences VALUES(?1,?2,'1')",params![profile,format!("watch_next_added:{series}")])?;
         tx.commit()?;
         Ok(true)
@@ -511,18 +511,13 @@ impl Library {
         // Live and Watch Next return only catalog rows. Expanding the entire
         // episode hierarchy for these views wastes CPU and blocks the shared store.
         let catalog_only = matches!(view, PersonalView::LiveHistory | PersonalView::ContinueSeries);
-        // Drive Watch Next from the small set of played series. Look up their
-        // catalog entries through the provider-ID index, including movie aliases.
+        // Use explicit profile selections and the indexed provider ID, including movie aliases.
         let catalog_source = if matches!(view, PersonalView::ContinueSeries) {
-            format!("(SELECT i.account,i.series FROM watch k
-                CROSS JOIN profiles p ON p.id=k.profile
-                CROSS JOIN episode_identity i ON i.account=p.account AND i.watch_id=k.id
-                WHERE k.profile=?1 AND k.kind='episode' AND (k.last_played IS NOT NULL OR k.position>0 OR k.watched=1)
-                 UNION SELECT p.account,substr(x.key,length('watch_next_added:')+1) FROM profiles p
-                 JOIN profile_preferences x ON x.profile=p.id WHERE p.id=?1
-                 AND x.key GLOB 'watch_next_added:*' AND x.value='1') played
-                CROSS JOIN media m INDEXED BY media_provider_video ON m.account=played.account
-                AND m.kind IN ('movie','series') AND {SERIES_ID}=+played.series")
+            format!("(SELECT p.account,substr(x.key,length('watch_next_added:')+1) AS series
+                FROM profiles p JOIN profile_preferences x ON x.profile=p.id WHERE p.id=?1
+                AND x.key GLOB 'watch_next_added:*' AND x.value='1') tracked
+                CROSS JOIN media m INDEXED BY media_provider_video ON m.account=tracked.account
+                AND m.kind IN ('movie','series') AND {SERIES_ID}=+tracked.series")
         } else if candidates.is_some() {
             let kind = if matches!(view, PersonalView::LiveHistory) { "live" } else { "movie" };
             format!("candidates k CROSS JOIN profiles p ON p.id=?1
@@ -599,11 +594,7 @@ impl Library {
     }
     pub fn watch_next_tracked(&self,profile:i64,series:&str)->Result<bool> {
         if self.watch_next_hidden(profile,series)? {return Ok(false);}
-        if self.preference(profile,&format!("watch_next_added:{series}"))?.as_deref()==Some("1") {return Ok(true);}
-        self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN episode_identity i ON i.account=p.account
-            JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
-            WHERE p.id=?1 AND i.series=?2 AND (w.last_played IS NOT NULL OR w.position>0 OR w.watched=1))",
-            params![profile,series],|r|r.get(0))
+        Ok(self.preference(profile,&format!("watch_next_added:{series}"))?.as_deref()==Some("1"))
     }
     /// A persistent Watch Next opt-out is independent of playback and watched flags.
     pub fn watch_next_hidden(&self, profile:i64, series:&str)->Result<bool>{
@@ -612,8 +603,7 @@ impl Library {
     pub fn set_watch_next_hidden(&self,profile:i64,series:&str,hidden:bool)->Result<()> {
         self.set_preference(profile,&format!("watch_next_hidden:{series}"),if hidden {"1"} else {"0"})
     }
-    /// Mark just the latest known episode and remember its position in the
-    /// ordered series. Older unwatched episodes remain available in details.
+    /// Mark just the latest known episode. Older unwatched episodes remain available in details.
     pub fn catch_up_watch_next(&mut self,profile:i64,series:&str)->Result<bool>{
         let status=self.series_status(profile,series)?;
         if !status.complete {return Ok(false);}
@@ -622,21 +612,18 @@ impl Library {
         tx.execute("DELETE FROM watch_delivery WHERE profile=?1 AND kind='episode' AND id=?2",params![profile,last.episode.watch_id])?;
         tx.execute("INSERT INTO watch(profile,kind,id,position,duration,watched) VALUES(?1,'episode',?2,0,0,1)
             ON CONFLICT(profile,kind,id) DO UPDATE SET watched=1",params![profile,last.episode.watch_id])?;
-        tx.execute("INSERT INTO profile_preferences VALUES(?1,?2,?3) ON CONFLICT(profile,key) DO UPDATE SET value=excluded.value",
-            params![profile,format!("watch_next_latest:{series}"),last.episode.watch_id])?;
         tx.commit()?;
         Ok(true)
     }
     pub fn watch_next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
-        if self.watch_next_hidden(profile,series)? || !self.series_visible(profile,series)? {return Ok(None);}
+        if !self.watch_next_tracked(profile,series)? || !self.series_visible(profile,series)? {return Ok(None);}
         let status=self.series_status(profile,series)?;
         if self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN episode_identity i ON i.account=p.account
             JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id
             LEFT JOIN watch_delivery d ON d.profile=w.profile AND d.kind=w.kind AND d.id=w.id
             WHERE p.id=?1 AND i.series=?2 AND w.watched=0 AND w.position>0 AND COALESCE(d.eligible,1)=1)",
             params![profile,series], |r|r.get::<_,bool>(0))? {return Ok(None);}
-        let marker=self.preference(profile,&format!("watch_next_latest:{series}"))?;
-        let start=marker.as_ref().and_then(|id|status.episodes.iter().position(|e|&e.episode.watch_id==id && e.watched)).map_or(0,|i|i+1);
+        let start = status.episodes.iter().rposition(|e| e.watched).map_or(0, |i| i+1);
         let Some(e)=status.episodes.iter().skip(start).find(|e|!e.watched) else{return Ok(None);};
         self.episode_item(profile,series,e).map(Some)
     }
@@ -799,6 +786,7 @@ mod tests {
         let next=db.next_episode(a,"s").unwrap().unwrap();
         assert_eq!(next.episode,Some(("s".into(),"2".into(),"1".into(),Some("1".into()))));
         assert_eq!(db.next_episode(b,"s").unwrap().unwrap().episode.unwrap().1,"1");
+        db.add_watch_next(a,"s").unwrap();
         db.mark_series(a,"s",None,None,true).unwrap();
         assert!(db.series_status(a,"s").unwrap().caught_up());
         assert!(db.query(a,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);
@@ -845,6 +833,9 @@ mod tests {
         db.cache_series_nodes("portal","s",Some("1"),&[node("1","One"),node("2","Two")]).unwrap();
         let known:Vec<_>=db.series_status(a,"s").unwrap().episodes.into_iter().map(|e|e.episode).collect();
         db.merge_series("portal","s",&known,true).unwrap();
+        db.add_watch_next(a,"s").unwrap();
+        assert!(db.watch_next_episode(b,"s").unwrap().is_none());
+        db.add_watch_next(b,"s").unwrap();
         assert!(db.catch_up_watch_next(a,"s").unwrap());
         assert!(db.watch_next_episode(a,"s").unwrap().is_none());
         assert!(!db.series_status(a,"s").unwrap().episodes[0].watched);
@@ -995,6 +986,8 @@ mod tests {
             assert_eq!(rows[0].entry.item.title,"Provider series · Selected episode");
             assert!(db.personal_items(b,view,50).unwrap().is_empty());
         }
+        assert!(db.personal_items(a,PersonalView::ContinueSeries,50).unwrap().is_empty());
+        db.add_watch_next(a,"s").unwrap();
         assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,50).unwrap()[0].entry.item.id,"alias");
         assert!(db.personal_items(b,PersonalView::ContinueSeries,50).unwrap().is_empty());
         assert!(start.elapsed()<std::time::Duration::from_secs(5),"history queries exceeded five seconds: {:?}",start.elapsed());

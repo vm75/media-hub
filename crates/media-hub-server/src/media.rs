@@ -328,35 +328,39 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
     let mut status = series_status(&app, grant.profile, &id).await?;
-    if status.episodes.is_empty() && !status.complete {
-        // A cold catalog entry is not an empty show. Fetch on demand using
-        // the same server-side worker and persistence as explicit refresh.
-        refresh_series(app.clone(), grant.clone(), id.clone(), true).await?;
-        status = series_status(&app, grant.profile, &id).await?;
+    let mut refresh_failed = false;
+    if !status.complete {
+        // Complete cold or partially populated hierarchies using the same
+        // worker and persistence as an explicit refresh.
+        match refresh_series(app.clone(), grant.clone(), id.clone(), true).await {
+            Ok(_) => status = series_status(&app, grant.profile, &id).await?,
+            Err(error) if status.episodes.is_empty() => return Err(error),
+            Err(_) => refresh_failed = true,
+        }
     }
-    Ok(Json(json!({"complete":status.complete, "caught_up":status.caught_up(),
+    Ok(Json(json!({"complete":status.complete, "caught_up":status.caught_up(), "refresh_failed":refresh_failed,
         "episodes":status.episodes.into_iter().map(|e| json!({"season":e.episode.season,"id":e.episode.id,
         "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
         "favorite":e.favorite})).collect::<Vec<_>>() })))
 }
 
-pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_empty: bool) -> Result<usize> {
+pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_incomplete: bool) -> Result<usize> {
     let portal = app.portal(&grant);
     let scope = portal.archive_scope();
     portal.series.run((scope.clone(), id.clone(), SeriesRead::Hierarchy), async {
         let connection = portal.lock().await?;
         if portal.archive_scope() != scope { return Err(Error::missing()); }
-        sync_hierarchy(app, grant, id, only_if_empty, connection).await
+        sync_hierarchy(app, grant, id, only_if_incomplete, connection).await
     }).await
 }
 
-async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_empty: bool,
+async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplete: bool,
     mut connection: crate::scheduler::Guard<crate::portals::Connection>) -> Result<usize> {
     let portal = app.portal(&grant);
-    if only_if_empty {
-        // Another client may have populated the hierarchy while we waited.
+    if only_if_incomplete {
+        // Another client may have completed the hierarchy while we waited.
         let status = series_status(&app, grant.profile, &id).await?;
-        if status.complete || !status.episodes.is_empty() { return Ok(status.episodes.len()); }
+        if status.complete { return Ok(status.episodes.len()); }
     }
     let scope = portal.archive_scope();
     let profile = grant.profile;
@@ -374,7 +378,7 @@ async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_empty: bo
             let step = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
             // Publish a final commit even if the initiating client disconnected.
             if let Ok(count) = &step {
-                if !only_if_empty || *count > 0 { events.publish(account, None, "series"); }
+                if !only_if_incomplete || *count > 0 { events.publish(account, None, "series"); }
             }
             Ok(step)
         }).await?;

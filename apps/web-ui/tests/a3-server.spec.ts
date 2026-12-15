@@ -24,7 +24,7 @@ test.beforeEach(async ({ page }) => {
     }];
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     let ytReauthorizationRequired = false;
-    let ytChannelHidden = false, ytChannelFavorite = false;
+    let ytChannelTracked = true, ytChannelFavorite = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false;
     let watchNextHidden = false;
@@ -33,9 +33,15 @@ test.beforeEach(async ({ page }) => {
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
     let archiveScanRunning = false;
+    const downloadJobs = [
+      {id: 11, title: 'Saved movie', kind: 'movie', state: 'complete', bytes: 1024},
+      {id: 12, title: 'Live capture', kind: 'live', state: 'running', bytes: 512},
+      {id: 13, title: 'Failed movie', kind: 'movie', state: 'failed', bytes: 0},
+      {id: 14, title: 'Stopped capture', kind: 'live', state: 'canceled', bytes: 0},
+    ];
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
-    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube() { ytConnected = true; },
+    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
       requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
@@ -192,13 +198,13 @@ test.beforeEach(async ({ page }) => {
         reauthorization_required: ytReauthorizationRequired && !ytConnected };
       else if (path === 'youtube/connect') data = { url: 'https://www.google.com/device', user_code: 'ABCD-EFGH', expires_seconds: 300 };
       else if (path === 'youtube/subscriptions') data = { total:3, items: [
-        { id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_hidden:ytChannelHidden, video_count:1234 },
+        { id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_tracked:ytChannelTracked, video_count:1234 },
         { id: 'UC0000000000000000000000', title: 'Empty channel', video_count:0 },
         { id: 'UC1111111111111111111111', title: 'Unknown count channel', video_count:null, played_at:100 }
       ] };
       else if (path === 'youtube/watch-next') {
         if (request.body.action === 'latest') ytWatched = true;
-        else ytChannelHidden = request.body.action === 'hide';
+        else ytChannelTracked = request.body.action !== 'hide';
         data = {updated:true};
       }
       else if (path === 'youtube/favorite') {
@@ -218,7 +224,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'youtube/watched') { ytWatched = request.body.value; if (ytWatched) ytQueued = false; data = { updated: true }; }
       else if (path === 'youtube/queue') {
         if (request.method === 'PUT') { ytQueued = request.body.add; data = { updated: true }; }
-        else data = { items: ytConnected && !ytWatched && !ytChannelHidden ? [{ ...ytVideo(), automatic_next: true }] : [] };
+        else data = { items: ytConnected && !ytWatched && ytChannelTracked ? [{ ...ytVideo(), automatic_next: true }] : [] };
       }
       else if (path === 'history') {
         const view = url.searchParams.get('view');
@@ -289,10 +295,16 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'transfers') {
         const queued = requests.some(req => req.path === '/api/v1/transfers' && req.method === 'POST');
         const recording = requests.some(req => req.path === '/api/v1/transfers' && req.method === 'POST' && req.body?.kind === 'live');
-        data = request.method === 'POST' ? { id: 1 } : { items: recording ? [{ id: 1, title: channel.title, kind: 'live', state: 'running', bytes: 1024 }] : queued ? [{
+        data = localStorage.getItem('test-download-navigation') ? {items: downloadJobs}
+          : request.method === 'POST' ? { id: 1 } : { items: recording ? [{ id: 1, title: channel.title, kind: 'live', state: 'running', bytes: 1024 }] : queued ? [{
           id: 1, title: 'Archived match', kind: 'catchup', state: 'queued', bytes: 0,
           archive: { channel: 'l1', channel_title: channel.title, start: 1700000000 },
         }] : [] };
+      }
+      else if (localStorage.getItem('test-download-navigation') && request.method === 'DELETE' && path.startsWith('transfers/')) {
+        const index = downloadJobs.findIndex(job => String(job.id) === path.split('/')[1]);
+        if (index >= 0) downloadJobs.splice(index, 1);
+        data = {updated:true};
       }
       else if (path === 'catchup/channels') {
         const items = [channel, ...(localStorage.getItem('test-second-catchup-channel') ? [{ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248, catchup: true }] : [])];
@@ -782,13 +794,14 @@ test('Home shows ready shelves and long-press marks only the selected title watc
 test('all four Home media menus share the same layout and first action focus', async ({page}) => {
   await page.addInitScript(()=>localStorage.setItem('test-recent-live','1'));
   await page.goto('/');
+  await expect(page.getByRole('link', {name:'Home',exact:true})).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const cases=[
     ['Recently Opened Channels','Authorized test channel', /favorites/,1],
     ['Continue Watching','Authorized test movie', /Mark as watched/,3],
     ['Watch Next','Next test episode', /Mark latest as watched/,2],
-    ['Watch Next','Test YouTube upload', /Mark latest watched/,2],
+    ['Watch Next','Test YouTube upload', /Mark as watched/,2],
   ] as const;
   for(const [shelf,title,primary,count] of cases){
     const card=page.getByRole('region',{name:shelf,exact:true}).getByRole('button',{name:new RegExp(title)});
@@ -1262,11 +1275,18 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeVisible();
 });
 
-test('latest YouTube subscription upload appears in Watch Next without a manual add', async ({ page }) => {
+test('YouTube subscription opt-in adds the upload to Home', async ({ page }) => {
   await page.goto('/');
-  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await expect(page.getByRole('link', {name:'Home',exact:true})).toBeVisible();
+  await page.evaluate(() => (window as any).a3Test.connectYouTube(false));
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const next = page.getByRole('region', { name: 'Watch Next' });
+  await expect(next.getByRole('button', { name: /Test YouTube upload/ })).toHaveCount(0);
+  await page.getByRole('link', {name:'YouTube',exact:true}).click();
+  await page.getByRole('button', {name:'Test YouTube channel',exact:true}).click();
+  await page.getByRole('button', {name:'Add to Watch Next',exact:true}).click();
+  await expect(page.getByRole('button', {name:'Remove from Watch Next',exact:true})).toBeFocused();
+  await page.getByRole('link', {name:'Home',exact:true}).click();
   await expect(next.getByRole('button', { name: /Test YouTube upload/ })).toBeVisible();
   const card = next.getByRole('button', { name: /Test YouTube upload/ });
   await card.focus();
@@ -1280,7 +1300,7 @@ test('latest YouTube subscription upload appears in Watch Next without a manual 
   await expect(menu.getByRole('button', { name: 'Remove from Watch Next' })).toBeVisible();
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
   await expect(dialog.getByText('Test YouTube channel · YouTube · Watch Next', {exact:true})).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Mark latest watched' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeVisible();
   await expect(dialog.locator('footer button')).toHaveCount(2);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
@@ -1559,7 +1579,7 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   await expect(page.locator('.youtube-feed-label h3')).toContainText('('+ (1234).toLocaleString()+')');
   await expect(channel).toHaveAttribute('aria-pressed','true');
   await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeVisible();
-  await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveAttribute('aria-pressed','true');
   const actions=page.getByRole('group',{name:'Channel actions',exact:true});
   await expect(actions.locator('svg').first()).toHaveCSS('color', 'rgb(239, 68, 68)');
   const firstVideo=page.locator('.youtube-feed .card-link').first();
@@ -1584,10 +1604,10 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   await expect(menu).toHaveCount(0);
   await page.getByRole('link',{name:'YouTube',exact:true}).click();
   await channel.click();
-  await expect(page.getByText('Hidden from Watch Next',{exact:true})).toBeVisible();
+  await expect(actions.getByRole('button',{name:'Add to Watch Next',exact:true})).toHaveAttribute('aria-pressed','false');
   await actions.getByRole('button',{name:'Add to Watch Next',exact:true}).click();
   await expect(actions.getByRole('button',{name:'Add to Watch Next',exact:true})).toHaveCount(0);
-  await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.filter((r:any)=>r.path==='/api/v1/youtube/watch-next').map((r:any)=>r.body.action))).toEqual(['hide','restore']);
+  await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.filter((r:any)=>r.path==='/api/v1/youtube/watch-next').map((r:any)=>r.body.action))).toEqual(['hide','add']);
 });
 
 
@@ -2319,4 +2339,75 @@ test('Live TV retains cached programmes and clears the busy warning after Retry 
     .toEqual(['/api/v1/epg?id=l1&force=false','/api/v1/epg?id=l1&force=true']);
   await expect(page.getByText(/Showing cached guide/)).toHaveCount(0);
   await expect(page.getByText('Next program')).toBeVisible();
+});
+
+
+test('Downloads remote enters the list and navigates actions by row', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-download-navigation', '1'));
+  await page.goto('/');
+  const home = page.getByRole('link', {name:'Home',exact:true});
+  await expect(home).toBeVisible();
+  // Begin at the current sidebar entry. Subsequent navigation uses the remote.
+  await home.focus();
+  const downloads = page.getByRole('link', {name:'Downloads',exact:true});
+  for (let i = 0; i < 9; i++) {
+    if (await downloads.evaluate(el => el === document.activeElement)) break;
+    await page.keyboard.press('ArrowDown');
+  }
+  await expect(downloads).toBeFocused();
+  await expect(downloads).toHaveAttribute('aria-current','page');
+  await page.keyboard.press('ArrowRight');
+  const all = page.getByRole('button', {name:'All (4)',exact:true});
+  await expect(all).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(all).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', {name:'Play',exact:true})).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', {name:'Delete Saved movie'})).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', {name:'Delete Live capture'})).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('button', {name:'Stop recording'})).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', {name:'Retry',exact:true})).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', {name:'Delete Stopped capture'})).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('button', {name:'Delete Stopped capture'})).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.getByRole('button', {name:'Delete Failed movie'})).toBeFocused();
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowUp');
+  await expect(all).toBeFocused();
+  for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+  const queued = page.getByRole('button', {name:'Queued (0)',exact:true});
+  await expect(queued).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(queued).toBeFocused();
+  await queued.blur();
+  await page.keyboard.press('ArrowUp');
+  await expect(queued).toBeFocused();
+});
+
+test('Downloads returns focus to the selected tab after deleting its last row', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-download-navigation', '1'));
+  await page.goto('/');
+  await page.getByRole('link', {name:'Downloads',exact:true}).click();
+  const completed = page.getByRole('button', {name:/^Completed/});
+  await page.getByRole('button', {name:'All (4)',exact:true}).focus();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowRight');
+  await expect(completed).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', {name:'Delete Saved movie'})).toBeFocused();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', {name:'Delete download?'});
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', {name:'Delete Saved movie'})).toBeFocused();
+  await page.keyboard.press('Enter');
+  await dialog.getByRole('button', {name:'Delete',exact:true}).click();
+  await expect(completed).toHaveText('Completed (0)');
+  await expect(completed).toBeFocused();
 });

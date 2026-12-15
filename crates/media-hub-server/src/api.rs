@@ -728,8 +728,7 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
         let series=crate::media::series_id(&row);
         match input.action.as_str(){
             "hide"=>db.set_watch_next_hidden(grant.profile,&series,true)?,
-            "restore"=>db.set_watch_next_hidden(grant.profile,&series,false)?,
-            "add"=>db.add_watch_next(grant.profile,&series)?,
+            "restore" | "add"=>db.add_watch_next(grant.profile,&series)?,
             "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
             _=>unreachable!(),
         }
@@ -829,11 +828,19 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
             db.resume_progresses(grant.profile, None)?
         };
         let mut rows = Vec::new();
-        for mut row in db.personal_items(grant.profile, view, 50)? {
+        let watch_next = matches!(view, PersonalView::ContinueSeries);
+        let mut seen_series = std::collections::HashSet::new();
+        let candidate_limit = if watch_next { u32::MAX } else { 50 };
+        for mut row in db.personal_items(grant.profile, view, candidate_limit)? {
             let mut known_catalog_id = None;
             if matches!(view, PersonalView::ContinueSeries) {
-                let Some(mut next) = db.watch_next_episode(grant.profile, &crate::media::series_id(&row.entry))? else { continue; };
-                if row.entry.item.kind == "series" { known_catalog_id = Some(row.entry.item.id.clone()); }
+                let series = crate::media::series_id(&row.entry);
+                if !seen_series.insert(series.clone()) { continue; }
+                let Some(mut next) = db.watch_next_episode(grant.profile, &series)? else { continue; };
+                known_catalog_id = db.series_catalog_id(grant.profile, &series)?;
+                if let Some(id) = &known_catalog_id {
+                    if let Some(entry) = db.entry(grant.profile, "series", id)? { row.entry = entry; }
+                }
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
                 next.entry.item.raw = row.entry.item.raw;
                 row = next;
@@ -846,6 +853,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
             let progress = progresses.get(&(row.entry.item.kind.clone(), row.entry.item.id.clone())).copied();
             rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, &portal, progress, None), "episode": row.episode,
                 "catalog_id": catalog_id, "last_played": row.last_played}));
+            if rows.len() == 50 { break; }
         }
         Ok::<_, rusqlite::Error>(rows)
     })).await.map_err(|_| Error::internal())?;

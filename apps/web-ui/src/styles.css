@@ -95,6 +95,8 @@ select { min-height: 36px; padding: 4px 10px; font-size: 15px; }
 .sidebar { display: flex; flex-direction: column; background: var(--sidebar); padding: 18px 18px 24px; min-height: 0; }
 .sidebar-brand { display: flex; align-items: center; gap: 14px; min-height: 42px; padding: 0 14px; font-size: 23px; white-space: nowrap; }
 .sidebar-brand .brand-logo { width: 36px; height: 36px; flex: none; object-fit: contain; }
+.sidebar-brand .brand-title { display: grid; gap: 2px; line-height: 1.1; }
+.sidebar-brand .brand-version { color: var(--muted); font-size: 0.55em; }
 .sidebar-brand svg { width: 19px; height: 19px; }
 .sidebar-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .profile-control { position: relative; margin-top: 16px; }
@@ -871,7 +873,6 @@ dialog::backdrop { background: #080a10a8; }
 :where(.server-shell) .youtube-feed-label { flex: 1 1 140px; min-width: 0; }
 :where(.server-shell) .youtube-feed-label h3 { margin: 0; overflow-wrap: anywhere; font-size: 20px; }
 :where(.server-shell) .youtube-feed-label small { display: block; margin-top: 4px; color: var(--muted); }
-:where(.server-shell) .youtube-feed-label .youtube-next-status { color: var(--accent); }
 @media (max-width: 650px) {
   :where(.server-shell) .youtube-browse .youtube-subscriptions { max-width: 100%; }
   :where(.server-shell) .youtube-feed-heading { margin-bottom: 10px; }

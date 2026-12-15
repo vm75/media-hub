@@ -1,4 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
+
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 
 const token = 'a'.repeat(64);
 
@@ -30,6 +33,7 @@ test('serves the real application, authenticates events and keeps the grant on t
   await expect(page.getByText('Server connected')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
   await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
+  await expect(page.locator('.sidebar-brand .brand-version')).toHaveText(`v${version}`);
   await expect.poll(() => page.locator('.sidebar-brand .brand-logo').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   const iconUrl = await page.locator('link[rel="icon"]').getAttribute('href');
   expect(iconUrl).toMatch(/^\.?\/assets\/logo-.*\.png$/);
@@ -99,6 +103,8 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
 
   await page.getByRole('link', { name: 'TV Shows' }).click();
   await page.getByRole('button', { name: 'Series', exact: true }).click();
+  await page.getByRole('button', { name: 'Add to Watch Next', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Remove from Watch Next', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Episode 7', exact: true }).click();
   // Exercise real periodic saves and the actual-playing-time threshold.
   test.setTimeout(90_000);
@@ -327,20 +333,31 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
 test('Watch Next YouTube context menu fits desktop and narrow browser screens', async ({page}) => {
   const channel = 'UC1234567890123456789012';
   const video = {id:'abcdefghijk',title:'Browser YouTube upload',channel:'Channel',channel_id:channel,published:'2026-01-01',automatic_next:true};
-  let hidden=false;
+  let tracked=false;
   await page.route('**/api/v1/youtube/**', async route=>{
     const path=new URL(route.request().url()).pathname;
     let data:unknown={items:[]};
     if(path.endsWith('/status')) data={configured:true,connected:true,can_manage:true,pending:false};
-    if(path.endsWith('/queue')) data={items:hidden?[]:[video]};
+    if(path.endsWith('/queue')) data={items:tracked?[video]:[]};
+    if(path.endsWith('/subscriptions')) data={items:[{id:channel,title:'Browser channel',watch_next_tracked:tracked}]};
+    if(path.endsWith('/videos')) data={items:[video]};
     if(path.endsWith('/watch-next')) {
-      expect(route.request().postDataJSON()).toEqual({id:channel,action:'hide'});
-      hidden=true;data={updated:true};
+      const body = route.request().postDataJSON();
+      expect(body).toEqual({id:channel,action:tracked?'hide':'add'});
+      tracked = body.action === 'add';
+      data={updated:true};
     }
     await route.fulfill({json:data});
   });
   await signIn(page);
   const card=page.getByRole('region',{name:'Watch Next'}).locator('.card-link', { hasText: 'Browser YouTube upload' });
+  await expect(card).toHaveCount(0);
+  await page.getByRole('link',{name:'YouTube',exact:true}).click();
+  await page.getByRole('button',{name:'Browser channel',exact:true}).click();
+  const channelActions = page.getByRole('group',{name:'Channel actions'});
+  await channelActions.getByRole('button',{name:'Add to Watch Next'}).click();
+  await expect(channelActions.getByRole('button',{name:'Remove from Watch Next'})).toHaveAttribute('aria-pressed','true');
+  await page.getByRole('link',{name:'Home',exact:true}).click();
   await expect(card).toBeVisible();
   await card.click({button:'right'});
   const dialog=page.getByRole('dialog',{name:video.title});

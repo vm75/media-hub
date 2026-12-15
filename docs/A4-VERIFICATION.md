@@ -30,6 +30,10 @@ MEDIA_HUB_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- 
 
 The test fixture requires Python 3 and FFmpeg with libx264 and libvpx. The [browser workflow](../.github/workflows/browser.yml) runs Chromium with H.264 MP4 and Firefox with VP8 WebM. The local Firefox runtime advertised no H.264 support, so it uses the WebM fixture. Run [Android TV verification](A3-VERIFICATION.md) separately for Media3 and the physical remote.
 
+## Watch Next and client version
+
+Verify that the sidebar displays the client build version. Add a show from its details and confirm the button remains selected after catching up. Mark the furthest episode watched with an earlier gap, then refresh after a new episode is available. Only the later episode should appear on Home. Repeat subscription opt-in and removal from Home with YouTube. The production suite covers the series and Continue Watching transition with a synthetic portal and uses synthetic responses for YouTube.
+
 ## Browser playback and input
 
 - The server relays catalog artwork and eligible media over the browser’s own HTTPS connection. Configure the portal URL as usual. For playback, the server follows links issued by the portal to publicly reachable media hosts on standard HTTP(S) ports. When the portal supplies an HLS playlist on a public port of 1024 or higher, the relay also accepts that exact origin for the playlist and its resources. The relay applies the provider User-Agent and forwards byte ranges for seeking. Playback tickets expire with the lease. Unencrypted provider traffic is confined to the server-to-provider leg.

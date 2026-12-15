@@ -32,6 +32,7 @@ npm --prefix apps/web-ui test
 ```
 
 Install Chromium with `npm --prefix apps/web-ui exec playwright -- install chromium` or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to an existing Chromium. The five pinned pixel comparisons were captured using Playwright Chromium on Linux with the reference fonts available.
+The management screenshots retain the original sidebar brand layout for comparison with the frozen references. The shared TV and production browser tests verify the version subtitle separately.
 
 ## YouTube and SponsorBlock
 
