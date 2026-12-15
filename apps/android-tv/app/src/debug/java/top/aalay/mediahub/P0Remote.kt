@@ -24,6 +24,11 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.text.InputType
 import android.util.Log
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -66,27 +71,49 @@ private val requestId = Regex("[a-f0-9]{32}")
 class P0RemoteSetup : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+            WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 24, 32, 24)
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            isFocusable = false
         }
-        fun label(value: String) = TextView(this).apply { text = value; root.addView(this) }
-        fun field(hint: String, secret: Boolean = false) = EditText(this).apply {
-            this.hint = hint
-            inputType = InputType.TYPE_CLASS_TEXT or if (secret)
-                InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI
-            isSingleLine = true
-            // Do not retain credentials in saved instance state.
-            isSaveEnabled = false
+        val focusOrder = mutableListOf<View>()
+        fun addControl(view: View) {
+            view.id = View.generateViewId()
+            view.isFocusable = true
+            root.addView(view, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            focusOrder.add(view)
+        }
+        fun label(value: String) = TextView(this).apply {
+            text = value
+            isFocusable = false
             root.addView(this)
         }
+        fun field(title: String, hint: String, secret: Boolean = false) = EditText(this).apply {
+            val caption = label(title)
+            this.hint = hint
+            inputType = InputType.TYPE_CLASS_TEXT or (if (secret)
+                InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_VARIATION_URI)
+            isSingleLine = true
+            maxLines = 1
+            minEms = 0
+            isFocusableInTouchMode = true
+            imeOptions = EditorInfo.IME_ACTION_NEXT or EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            // Do not retain credentials in saved instance state.
+            isSaveEnabled = false
+            addControl(this)
+            caption.labelFor = id
+        }
         label("A5.6 P0 · Debug-only remote playback fixture")
-        val endpoint = field("wss://fixture-host:8765/p0")
-        val token = field("Fixture bearer token (64 hex)", true)
-        val pin = field("Fixture certificate SHA-256 (64 hex)")
+        val endpoint = field("Fixture endpoint", "wss://fixture-host:8765/p0")
+        val token = field("Fixture bearer token", "64 hex characters", true)
+        val pin = field("Certificate SHA-256 fingerprint", "64 hex characters")
         val status = label("Listener disabled until explicitly started.")
         fun button(text: String, action: () -> Unit) {
-            root.addView(Button(this).apply { this.text = text; setOnClickListener { action() } })
+            addControl(Button(this).apply { this.text = text; setOnClickListener { action() } })
         }
         button("Open background launch permission settings") {
             try {
@@ -117,7 +144,34 @@ class P0RemoteSetup : Activity() {
             status.text = "Listener stopped."
         }
         button("Exit setup (listener remains running)") { finish() }
-        setContentView(ScrollView(this).apply { addView(root) })
+        // Explicit IDs and vertical links avoid spatial focus search skipping a
+        // field when its hint, keyboard, or the viewport changes size.
+        focusOrder.forEachIndexed { index, view ->
+            view.nextFocusUpId = focusOrder.getOrNull(index - 1)?.id ?: view.id
+            view.nextFocusDownId = focusOrder.getOrNull(index + 1)?.id ?: view.id
+            view.nextFocusForwardId = view.nextFocusDownId
+        }
+        listOf(endpoint, token, pin).forEachIndexed { index, field ->
+            val next = focusOrder[index + 1]
+            field.imeOptions = (if (index == 2) EditorInfo.IME_ACTION_DONE else EditorInfo.IME_ACTION_NEXT) or
+                EditorInfo.IME_FLAG_NO_EXTRACT_UI
+            field.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_NEXT || actionId == EditorInfo.IME_ACTION_DONE) {
+                    val imm = getSystemService(InputMethodManager::class.java)
+                    next.requestFocus()
+                    if (next is EditText) imm?.showSoftInput(next, InputMethodManager.SHOW_IMPLICIT)
+                    else imm?.hideSoftInputFromWindow(field.windowToken, 0)
+                    true
+                } else false
+            }
+        }
+        setContentView(ScrollView(this).apply {
+            isFillViewport = true
+            isFocusable = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(root)
+        })
+        endpoint.requestFocus()
     }
 }
 
