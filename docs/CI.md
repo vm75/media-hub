@@ -11,6 +11,8 @@ GitHub requires manually dispatched workflows to exist on the default branch (`m
 
 Baseline run 47271497360 spent 130 seconds compiling/testing and 34 seconds installing system dependencies. A builder container is deferred until measured warm-cache workspace runs show native dependency setup is worth optimizing. No container registry credentials or new package publishing permissions are required for the current approach.
 
+Python reference tests use the project lockfile with uv. Standard-library-only helpers run with `uv run --no-project python`; the standalone A5.6 WSS fixture uses inline dependencies and `make test-p0`. CI installs uv before invoking Python helpers. The fixture tests require OpenSSL and run in the A2 server workflow and local regression suite.
+
 ## Android TV
 
 Gradle checks Google's Maven Central mirror for JUnit, Hamcrest and JSON test dependencies before Maven Central to reduce rate limiting on cold runners.
