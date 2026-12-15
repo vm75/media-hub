@@ -12,6 +12,14 @@ for (const [reference, section] of views) {
   test(`current management layout matches the frozen mockup: ${section || 'Settings'}`, async ({ page }) => {
     await page.goto('/#settings' + (section ? '/' + encodeURIComponent(section) : ''));
     await expect(page.getByRole('heading', { name: section || 'Settings', exact: true }).last()).toBeVisible();
-    await expect(page).toHaveScreenshot(reference + '.png', { maxDiffPixelRatio: .005 });
+    // The frozen references predate the version subtitle. Keep the original
+    // brand layout for these comparisons. The TV and browser tests check the subtitle.
+    await expect(page).toHaveScreenshot(reference + '.png', {
+      maxDiffPixelRatio: .005,
+      style: `
+        .sidebar-brand .brand-title { display: contents; line-height: inherit; }
+        .sidebar-brand .brand-version { display: none; }
+      `,
+    });
   });
 }
