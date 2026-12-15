@@ -244,4 +244,44 @@ mod tests {
         db.db.execute("DELETE FROM media WHERE account='a' AND id='1'",[]).unwrap();
         assert!(db.remote_titles(profile,"New title",None,None,10).unwrap().items.is_empty());
     }
+
+    #[test]
+    fn remote_next_episode_handles_resume_completion_and_partial_catalog() {
+        let mut db=Library::memory().unwrap();
+        let profile=db.profile("a","Default").unwrap();
+        db.category("a","series","open","Open").unwrap();
+        db.merge_category("a","series","open",&[Item{id:"show".into(),kind:"series".into(),parent:None,
+            title:"Show".into(),raw:"{}".into(),added:None}],true).unwrap();
+        let episodes=[
+            EpisodeRecord{season:"1".into(),id:"1".into(),watch_id:r#"["show","1","1"]"#.into(),
+                title:"Season 1 Episode 1".into(),season_order:1,episode_order:1},
+            EpisodeRecord{season:"2".into(),id:"1".into(),watch_id:r#"["show","2","1"]"#.into(),
+                title:"Season 2 Episode 1".into(),season_order:2,episode_order:1},
+            EpisodeRecord{season:"2".into(),id:"2".into(),watch_id:r#"["show","2","2"]"#.into(),
+                title:"Season 2 Episode 2".into(),season_order:2,episode_order:2},
+        ];
+        db.merge_series("a","show",&episodes,true).unwrap();
+        let selected=|next:RemoteNext| match next {
+            RemoteNext::Episode(e)=>Some((e.episode.season,e.episode.id)),
+            RemoteNext::Inaccessible|RemoteNext::Incomplete|RemoteNext::CaughtUp=>None,
+        };
+        assert_eq!(selected(db.remote_next_episode(profile,"show").unwrap()),Some(("1".into(),"1".into())));
+        assert!(matches!(db.remote_next_episode(profile,"missing").unwrap(),RemoteNext::Inaccessible));
+
+        db.mark_series(profile,"show",Some("1"),None,true).unwrap();
+        assert_eq!(selected(db.remote_next_episode(profile,"show").unwrap()),Some(("2".into(),"1".into())));
+
+        let id=episodes[2].watch_id.as_str();
+        let (session,_)=db.begin_playback(profile,"episode",id,&episodes[2].title,None).unwrap();
+        db.save_playback(session,profile,None,(40_000,100_000,40,false),false).unwrap();
+        assert_eq!(selected(db.remote_next_episode(profile,"show").unwrap()),Some(("2".into(),"2".into())));
+
+        db.mark_series(profile,"show",None,None,true).unwrap();
+        assert!(matches!(db.remote_next_episode(profile,"show").unwrap(),RemoteNext::CaughtUp));
+        let mut expanded=episodes.to_vec();
+        expanded.push(EpisodeRecord{season:"2".into(),id:"3".into(),watch_id:r#"["show","2","3"]"#.into(),
+            title:"Season 2 Episode 3".into(),season_order:2,episode_order:3});
+        db.merge_series("a","show",&expanded,false).unwrap();
+        assert!(matches!(db.remote_next_episode(profile,"show").unwrap(),RemoteNext::Incomplete));
+    }
 }

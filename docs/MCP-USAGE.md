@@ -2,7 +2,7 @@
 
 For local assistants (Hermes, OpenJarvis, OpenClaw), Open WebUI with Ollama, and custom scripts. No OAuth server or browser sign-in is required.
 
-**Status:** Configuration examples follow the clients' upstream documentation; end-to-end interoperability with Media Hub must still be verified. The current Media Hub adapter uses stateless Streamable HTTP with MCP revision `2025-11-25`.
+**Status:** Configuration examples follow the clients' upstream documentation. The official Python MCP SDK has passed local Streamable HTTP bearer-authenticated initialization, discovery, search, playback and control checks against the isolated integration server. An assistant configured against the public HTTPS/Nginx endpoint is still pending. The current Media Hub adapter uses stateless Streamable HTTP with MCP revision `2025-11-25`.
 
 ## 1. Set up Media Hub once
 

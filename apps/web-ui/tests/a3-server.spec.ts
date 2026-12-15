@@ -2453,6 +2453,12 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
     const actions = panel.locator('.remote-setting-row > .button');
     const positions = await actions.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().right)));
     expect(new Set(positions).size).toBe(1);
+    const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+    const saveName = panel.getByRole('button', { name: 'Save name' });
+    const [inputBox, saveBox] = await Promise.all([nameInput.boundingBox(), saveName.boundingBox()]);
+    expect(inputBox).not.toBeNull(); expect(saveBox).not.toBeNull();
+    expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
+    expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
   }
   const activate = async (id: string) => {
     const button = panel.locator(`[data-focus-id="${id}"]`);

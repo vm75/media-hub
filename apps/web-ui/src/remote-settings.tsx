@@ -43,8 +43,9 @@ export function RemoteSettings({ api, remote, grant, profile }: { api: ServerApi
     </div>
     {available === false && <p className="footnote remote-notice">Remote control is not enabled on the server. A trusted HTTPS connection is required.</p>}
     <section className="remote-options" aria-label="Remote control settings">
-    <div className="setting-row remote-setting-row remote-name-row"><label><span className="remote-row-title">TV name</span><span className="remote-row-description">This name helps you choose the right TV.</span><input className="remote-name-input" aria-label="TV name" maxLength={128} value={name} readOnly={blocked} onChange={e => setName(e.target.value)} /></label>
-      <Button data-focus-id="remote-name" aria-disabled={blocked || !status.enabled || !name.trim()} onClick={() => void run(() => remote.rename(name.trim()))}>Save name</Button></div>
+    <div className="setting-row remote-setting-row remote-name-row"><div className="remote-row-copy"><h3 className="remote-row-title">TV name</h3><p className="remote-row-description">This name helps you choose the right TV.</p></div>
+      <div className="remote-name-controls"><input className="remote-name-input" aria-label="TV name" maxLength={128} value={name} readOnly={blocked} onChange={e => setName(e.target.value)} />
+        <Button data-focus-id="remote-name" aria-disabled={blocked || !status.enabled || !name.trim()} onClick={() => void run(() => remote.rename(name.trim()))}>Save name</Button></div></div>
     <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Background launch</h3><p className="remote-row-description">{status.backgroundLaunch ? 'Allowed to open Media Hub for a play request.' : 'Allow this TV to open Media Hub for a play request.'}</p></div>
       <Button data-focus-id="remote-permission" aria-disabled={blocked} onClick={() => void run(async () => { await remote.permission(); return remote.status(); })}>Open permission settings</Button></div>
     <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Start after reboot</h3><p className="remote-row-description">Optional. Availability depends on Android and TV firmware.</p></div>

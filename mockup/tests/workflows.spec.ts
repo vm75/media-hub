@@ -760,6 +760,12 @@ test('remote settings start disabled and expose opt-in controls', async ({page})
     const actions = panel.locator('.remote-setting-row > .button');
     const positions = await actions.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().right)));
     expect(new Set(positions).size).toBe(1);
+    const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+    const saveName = panel.getByRole('button', { name: 'Save name' });
+    const [inputBox, saveBox] = await Promise.all([nameInput.boundingBox(), saveName.boundingBox()]);
+    expect(inputBox).not.toBeNull(); expect(saveBox).not.toBeNull();
+    expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
+    expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
   }
   await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
   await expect(page.getByText('Not connected', {exact:true})).toBeVisible();

@@ -1,8 +1,10 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["websockets==16.0"]
+# dependencies = ["websockets==16.0", "mcp==2.3.0"]
 # ///
 """Production HTTP/MCP and two simulated TVs; isolated loopback only."""
+import asyncio
+from contextlib import AsyncExitStack
 import json
 import os
 import socket
@@ -16,8 +18,72 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
+import httpx2
+from mcp import ClientSession
+from mcp.client.streamable_http import streamable_http_client
 from websockets.sync.client import connect
 from a2_server_integration import Portal
+
+
+class McpSdkClient:
+    def __init__(self, url, token):
+        self.loop = asyncio.new_event_loop()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
+        self.ready = threading.Event()
+        self.failure = None
+        self.task = asyncio.run_coroutine_threadsafe(self._serve(url, token), self.loop)
+        if not self.ready.wait(30):
+            raise TimeoutError("MCP SDK client initialization timed out")
+        if self.failure is not None:
+            raise self.failure
+
+    def _submit(self, coroutine):
+        return asyncio.run_coroutine_threadsafe(coroutine, self.loop).result(timeout=30)
+
+    async def _serve(self, url, token):
+        try:
+            async with AsyncExitStack() as stack:
+                http = await stack.enter_async_context(httpx2.AsyncClient(
+                    headers={"Authorization": "Bearer " + token},
+                    timeout=httpx2.Timeout(30, read=300),
+                ))
+                read, write = await stack.enter_async_context(streamable_http_client(url, http_client=http))
+                session = await stack.enter_async_context(ClientSession(read, write))
+                initialized = await session.initialize()
+                self.protocol_version = initialized.protocol_version
+                self.requests = asyncio.Queue()
+                self.ready.set()
+                while True:
+                    request = await self.requests.get()
+                    if request is None:
+                        return
+                    name, arguments, result = request
+                    try:
+                        result.set_result(await (session.list_tools() if name is None else session.call_tool(name, arguments)))
+                    except Exception as error:
+                        result.set_exception(error)
+        except Exception as error:
+            self.failure = error
+            self.ready.set()
+
+    async def _request(self, name, arguments=None):
+        result = asyncio.get_running_loop().create_future()
+        await self.requests.put((name, arguments, result))
+        return await result
+
+    def list_tools(self):
+        return self._submit(self._request(None))
+
+    def call_tool(self, name, arguments):
+        return self._submit(self._request(name, arguments or {}))
+
+    def close(self):
+        if not self.task.done():
+            self._submit(self.requests.put(None))
+            self.task.result(timeout=30)
+        self.loop.call_soon_threadsafe(self.loop.stop)
+        self.thread.join(timeout=5)
 
 
 class RemoteIntegration(unittest.TestCase):
@@ -57,6 +123,7 @@ class RemoteIntegration(unittest.TestCase):
                 agent = admin("create_agent", label="Integration")
                 other = admin("create_agent", label="Isolated")
                 process = subprocess.Popen([binary, config], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                sdk_clients = {}
                 try:
                     def request(path, body=None, token="a"*64, method=None, headers=None):
                         h = {"Content-Type": "application/json", **(headers or {})}
@@ -73,20 +140,25 @@ class RemoteIntegration(unittest.TestCase):
                         except (URLError, TimeoutError):
                             self.assertLess(time.monotonic(), deadline); time.sleep(.1)
                     h = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"}
+                    endpoint = "http://" + listen + "/mcp"
+                    sdk_clients = {agent["token"]: McpSdkClient(endpoint, agent["token"]),
+                                   other["token"]: McpSdkClient(endpoint, other["token"])}
+                    self.assertEqual(sdk_clients[agent["token"]].protocol_version, "2025-11-25")
                     def rpc(method, params=None, token=agent["token"], headers=None):
                         return request("/mcp", {"jsonrpc":"2.0", "id":1, "method":method, "params":params or {}},
                                        token, headers={**h, **(headers or {})})["result"]
                     def tool(name, args=None, token=agent["token"], error=False):
-                        result = rpc("tools/call", {"name": name, "arguments": args or {}}, token)
-                        self.assertEqual(result["isError"], error, result)
-                        return result["structuredContent"]
+                        result = sdk_clients[token].call_tool(name, args)
+                        self.assertEqual(result.is_error, error, result)
+                        return result.structured_content
                     for token, headers in [(None, {}), ("a"*64, {}), (agent["token"], {"Origin":"https://untrusted.test"}),
                                            (agent["token"], {"Host":"untrusted.test"})]:
                         with self.assertRaises(HTTPError):
                             rpc("tools/list", token=token, headers=headers)
                     init = rpc("initialize", {"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})
                     self.assertEqual(init["protocolVersion"], "2025-11-25")
-                    self.assertEqual({x["name"] for x in rpc("tools/list")["tools"]},
+                    sdk_tools = sdk_clients[agent["token"]].list_tools()
+                    self.assertEqual({x.name for x in sdk_tools.tools},
                                      {"list_clients","search_media","play_media","play_next_episode","control_playback","get_playback_status","get_command_status"})
                     def enroll(n):
                         return request("/api/v1/remote/devices", {"installation":f"00000000-0000-4000-8000-{n:012d}","label":f"TV {n}"})
@@ -175,6 +247,8 @@ class RemoteIntegration(unittest.TestCase):
                                                               idempotency_key="revoke-before-ack"))
                         pending = json.loads(first.recv(timeout=5))
                         self.assertEqual(pending["request_id"], receipt["request_id"])
+                        sdk_clients[agent["token"]].close()
+                        del sdk_clients[agent["token"]]
                         admin("revoke_agent",agent=agent["agent_id"])
                         first.send(json.dumps({"v":1,"type":"command_ack","request_id":pending["request_id"],"accepted":True}))
                         with self.assertRaises(TimeoutError): first.recv(timeout=3)
@@ -217,6 +291,7 @@ class RemoteIntegration(unittest.TestCase):
                     admin("revoke_device",device=tv["client_id"])
                     with self.assertRaises(Exception): ws(tv).close()
                 finally:
+                    for client in sdk_clients.values(): client.close()
                     process.terminate()
                     try: process.communicate(timeout=15)
                     except subprocess.TimeoutExpired:
