@@ -190,7 +190,16 @@ fn valid_key(value:&str)->Result<()>{
 async fn scope(app:&Shared,agent:&Agent,device:&str,scope:&str)->Result<(Live,media_hub_library::RemotePermission)>{
     id(device)?;id(scope)?;
     // Check permission before distinguishing a stale scope from a valid one.
-    let live=transport::get_live(app,device).ok_or("device_offline")?;
+    let live=match transport::get_live(app,device){
+        Some(l)=>l,
+        None=>{
+            let id=device.to_owned();
+            let d=app.reads.run(move|db|Ok::<_,rusqlite::Error>(db.remote_devices()?.into_iter().find(|d|d.id==id)))
+                .await.map_err(|_|"storage_error")?.ok_or("forbidden")?;
+            authorization::offline_allowed(app,agent,&d,d.last_profile.unwrap_or(d.base_profile)).await?;
+            return Err("device_offline")
+        }
+    };
     authorization::permission(app,agent,device,live.target.profile).await?;
     if live.target.scope!=scope{return Err("profile_changed")}
     authorization::scoped(app,agent,&live.target).await

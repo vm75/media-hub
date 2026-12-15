@@ -134,7 +134,8 @@ impl Broker {
 
     /// Retry lookup must precede next-episode resolution. A different intent
     /// using the same key is a conflict, even after completion.
-    pub fn retry(&self,agent:&str,key:&str,intent:&str,now:Instant) -> Result<Option<Receipt>, &'static str> {
+    pub fn retry(&mut self,agent:&str,key:&str,intent:&str,now:Instant) -> Result<Option<Receipt>, &'static str> {
+        self.reap(now);
         let Some(id)=self.keys.get(&(agent.into(),key.into())) else {return Ok(None)};
         let r=self.records.get(id).ok_or("outcome_unknown")?;
         if r.intent!=intent {return Err("idempotency_conflict")}

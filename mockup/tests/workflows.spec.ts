@@ -749,3 +749,16 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await page.goto('/#home');
   await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'Stranger Things' })).toBeVisible();
 });
+
+
+test('remote settings start disabled and expose opt-in controls', async ({page}) => {
+  await page.goto('/#settings');
+  await page.getByRole('button', {name:'Remote control', exact:true}).click();
+  await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
+  await expect(page.getByText('Not connected', {exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Enable remote control'}).click();
+  await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Rotate credential'})).toBeVisible();
+  await page.getByRole('button',{name:'Disable',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
+});

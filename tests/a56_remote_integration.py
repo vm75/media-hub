@@ -1,0 +1,168 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["websockets==16.0"]
+# ///
+"""Production HTTP/MCP and two simulated TVs; isolated loopback only."""
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+from urllib.request import Request, urlopen
+from urllib.error import HTTPError, URLError
+
+from websockets.sync.client import connect
+from a2_server_integration import Portal
+
+
+class RemoteIntegration(unittest.TestCase):
+    def test_remote(self):
+        portal = ThreadingHTTPServer(("127.0.0.1", 0), Portal)
+        portal.mode, portal.trace, portal.leaked = "generic", [], False
+        thread = threading.Thread(target=portal.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                with socket.socket() as listener:
+                    listener.bind(("127.0.0.1", 0))
+                    listen = "127.0.0.1:" + str(listener.getsockname()[1])
+                config = root / "server.json"
+                for path, data in ((config, {
+                    "listen": listen, "database": "library.sqlite",
+                    "accounts": [{"id": "home", "label": "Home", "settings": "portal.json"}],
+                    "clients": [{"id": "tv", "token": "a"*64, "account": "home", "profile": "Default"}],
+                }), (root / "portal.json", {
+                    "endpoint": f"http://127.0.0.1:{portal.server_port}", "mac": "02:00:00:00:00:01",
+                    "profile": "Default", "mag520": False,
+                })):
+                    path.write_text(json.dumps(data)); path.chmod(0o600)
+                binary = Path("target/debug/media-hub-server").resolve()
+                env = {k: v for k, v in os.environ.items() if not k.startswith("MEDIA_HUB_")}
+                env.update(MEDIA_HUB_REMOTE_ENABLED="true", MEDIA_HUB_MCP_ENABLED="true", MEDIA_HUB_REMOTE_HOST=listen)
+                def admin(action, **args):
+                    result = subprocess.run([binary, "--remote-admin", config], input=json.dumps(dict(action=action, **args)),
+                                            text=True, capture_output=True, cwd=root, env=env, timeout=15, check=True)
+                    return json.loads(result.stdout)
+                agent = admin("create_agent", label="Integration")
+                other = admin("create_agent", label="Isolated")
+                process = subprocess.Popen([binary, config], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                try:
+                    def request(path, body=None, token="a"*64, method=None, headers=None):
+                        h = {"Content-Type": "application/json", **(headers or {})}
+                        if token is not None: h["Authorization"] = "Bearer " + token
+                        req = Request("http://" + listen + path, data=json.dumps(body).encode() if body is not None else None,
+                                      headers=h, method=method)
+                        with urlopen(req, timeout=10) as response:
+                            return json.load(response)
+                    deadline = time.monotonic() + 20
+                    while True:
+                        self.assertIsNone(process.poll())
+                        try:
+                            request("/api/v1/health"); break
+                        except (URLError, TimeoutError):
+                            self.assertLess(time.monotonic(), deadline); time.sleep(.1)
+                    h = {"Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-11-25"}
+                    def rpc(method, params=None, token=agent["token"], headers=None):
+                        return request("/mcp", {"jsonrpc":"2.0", "id":1, "method":method, "params":params or {}},
+                                       token, headers={**h, **(headers or {})})["result"]
+                    def tool(name, args=None, token=agent["token"], error=False):
+                        result = rpc("tools/call", {"name": name, "arguments": args or {}}, token)
+                        self.assertEqual(result["isError"], error, result)
+                        return result["structuredContent"]
+                    for token, headers in [(None, {}), ("a"*64, {}), (agent["token"], {"Origin":"https://untrusted.test"}),
+                                           (agent["token"], {"Host":"untrusted.test"})]:
+                        with self.assertRaises(HTTPError):
+                            rpc("tools/list", token=token, headers=headers)
+                    init = rpc("initialize", {"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})
+                    self.assertEqual(init["protocolVersion"], "2025-11-25")
+                    self.assertEqual({x["name"] for x in rpc("tools/list")["tools"]},
+                                     {"list_clients","search_media","play_media","play_next_episode","control_playback","get_playback_status","get_command_status"})
+                    def enroll(n):
+                        return request("/api/v1/remote/devices", {"installation":f"00000000-0000-4000-8000-{n:012d}","label":f"TV {n}"})
+                    tv, second = enroll(1), enroll(2)
+                    admin("grant", agent=agent["agent_id"], device=tv["client_id"], profile=tv["profile_id"], play=True, control=True)
+                    admin("grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"], play=True, control=True)
+                    self.assertEqual([x["client_id"] for x in tool("list_clients")["clients"]], [tv["client_id"]])
+                    request("/api/v1/portals/home/connection", {})
+                    for kind, category in [("movie","4"), ("series","5")]:
+                        request("/api/v1/catalog/refresh", {"kind":kind})
+                        request("/api/v1/catalog/refresh", {"kind":kind,"category":category})
+                    request("/api/v1/series", {"id":"2"})
+                    def ws(device):
+                        return connect("ws://" + listen + "/api/v1/remote/ws",
+                                       additional_headers={"Authorization":"Bearer "+device["token"]}, open_timeout=5)
+                    with ws(tv) as first, ws(second) as isolated:
+                        def register(connection, device):
+                            connection.send(json.dumps({"v":1,"type":"register","profile_id":device["profile_id"],
+                                "app_version":"test","capabilities":["play","pause","resume","stop","mute","unmute","seek"]}))
+                            message = json.loads(connection.recv(timeout=5))
+                            self.assertEqual(message["type"], "registered")
+                            return message["scope_id"]
+                        scope = register(first, tv); second_scope = register(isolated, second)
+                        target = {"client_id":tv["client_id"],"scope_id":scope}
+                        seq = 0
+                        def snapshot(state="idle", media=None, generation=0, position=0, muted=False):
+                            nonlocal seq
+                            seq += 1
+                            first.send(json.dumps({"v":1,"type":"playback_state","scope_id":scope,"sequence":seq,
+                                "playback_generation":generation,"state":state,"muted":muted,"position_ms":position,
+                                "duration_ms":120000 if media else 0,"media":media,"ready":True}))
+                        snapshot()
+                        tool("search_media", {"client_id":second["client_id"],"scope_id":second_scope,"query":"Movie"}, error=True)
+                        tool("search_media", dict(target, query="Movie"), token=other["token"], error=True)
+                        movie = tool("search_media", dict(target,query="Movie"))["items"][0]
+                        show = tool("search_media", dict(target,query="Series",media_type="series"))["items"][0]
+                        episodes = tool("search_media", dict(target,series_id=show["series_id"]))["items"]
+                        self.assertTrue(episodes)
+                        def command(name, args, expected_action, media, state, generation, position=0, muted=False):
+                            receipt = tool(name, args)
+                            self.assertEqual(tool(name,args)["request_id"], receipt["request_id"])
+                            msg = json.loads(first.recv(timeout=5))
+                            self.assertEqual(msg["type"],"command")
+                            self.assertEqual(msg["action"], expected_action)
+                            self.assertEqual(msg["request_id"], receipt["request_id"])
+                            first.send(json.dumps({"v":1,"type":"command_ack","request_id":msg["request_id"],"accepted":True}))
+                            execute = json.loads(first.recv(timeout=5)); self.assertEqual(execute["type"],"execute")
+                            snapshot(state, media, generation, position, muted)
+                            first.send(json.dumps({"v":1,"type":"command_result","request_id":msg["request_id"],
+                                "status":"succeeded","playback_generation":generation,"reason":"observed"}))
+                            deadline = time.monotonic()+5
+                            while True:
+                                status = tool("get_command_status", {"request_id":msg["request_id"]})
+                                if status["state"]=="succeeded": break
+                                self.assertIn(status["state"], ["accepted","dispatched","executing"])
+                                self.assertLess(time.monotonic(),deadline); time.sleep(.1)
+                            tool("get_command_status", {"request_id":msg["request_id"]},token=other["token"],error=True)
+                        media = {"kind":"movie","id":"7"}
+                        command("play_media",dict(target,media_id=movie["media_id"],media_type="movie",idempotency_key="movie"),"play",media,"playing",1,1000)
+                        self.assertEqual(tool("get_playback_status",{"client_id":tv["client_id"]})["state"],"playing")
+                        for action,state,gen,pos,mute in [("pause","paused",1,1000,False),("resume","playing",1,1000,False),
+                            ("mute","playing",1,1000,True),("unmute","playing",1,1000,False),("seek","playing",1,2000,False),("stop","idle",2,0,False)]:
+                            args = dict(target,action=action,playback_generation=1,idempotency_key=action)
+                            if action=="seek": args["position_ms"]=pos
+                            command("control_playback",args,action,media if action!="stop" else None,state,gen,pos,mute)
+                        ep = {"kind":"series","id":"2","season":"102","episode":"201"}
+                        command("play_next_episode",dict(target,series_id=show["series_id"],idempotency_key="next"),"play",ep,"playing",3,1000)
+                        admin("revoke_agent",agent=agent["agent_id"])
+                        with self.assertRaises(HTTPError): rpc("tools/list")
+                    with ws(tv) as reconnected:
+                        self.assertNotEqual(register(reconnected,tv),scope)
+                    admin("revoke_device",device=tv["client_id"])
+                    with self.assertRaises(Exception): ws(tv).close()
+                finally:
+                    process.terminate()
+                    try: process.communicate(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        process.kill(); process.communicate()
+        finally:
+            portal.shutdown(); portal.server_close(); thread.join()
+
+
+if __name__ == "__main__":
+    unittest.main()

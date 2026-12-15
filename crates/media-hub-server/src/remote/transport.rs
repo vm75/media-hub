@@ -286,10 +286,8 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
         let next={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.next(&target,Instant::now())};
         if let Some((id,principal,action))=next {
             let allowed=authorization::action_current(&app,&target,&principal,&action).await.is_ok();
-            let dispatched={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.dispatch(
-                &target,&id,allowed,Instant::now())};
-            if dispatched.is_some() {
-                let mut command=wire_command(&target,&id,&action);
+            let mut command=wire_command(&target,&id,&action);
+            if allowed {
                 if let Action::Play{selection,..}=&action {
                     if let Ok(display)=lookup::display_selection(&app,&active,selection).await {
                         if let Some(title)=display["title"].as_str() {
@@ -297,8 +295,10 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
                         }
                     }
                 }
-                if !send(&mut socket,command).await{break}
             }
+            let dispatched={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.dispatch(
+                &target,&id,allowed,Instant::now())};
+            if dispatched.is_some() && !send(&mut socket,command).await{break}
         }
     }
     if remove(&app,&device.id,Some(&target.scope)) {
