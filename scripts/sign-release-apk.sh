@@ -10,7 +10,7 @@ out=apps/android-tv/app/build/outputs/apk/release
 metadata="$out/output-metadata.json"
 test -f "$metadata"
 test -f "$MEDIA_HUB_ANDROID_KEYSTORE"
-mapfile -t unsigned_files < <(python3 -c '
+mapfile -t unsigned_files < <(uv run --no-project python -c '
 import json, pathlib, sys
 data = json.loads(pathlib.Path(sys.argv[1]).read_text())
 for element in data.get("elements", []):
