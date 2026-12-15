@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { useBackLayer } from './navigation';
 import type { BaseSort, BrowseSort, ServerKind } from './server-api';
@@ -76,14 +76,16 @@ export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, h
   const [open, setOpen] = useState(false);
   const close = () => setOpen(false);
   useBackLayer(open, close);
+  const initialFocus = useRef<HTMLButtonElement>(null);
   const options = allowedBrowseSorts(kind);
+  const focusedOption = options.includes(sort) ? sort : options[0];
   return <>
     <Button onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{sort === 'channel_number' && <> <MaterialIcon name="arrow_upward" /></>}{sort === 'channel_number_desc' && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>
     {!hidePin && <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={favoritesOnly}
       onChange={event => changePin(event.target.checked)} />Pin favorites</label>}
-    {open && <Dialog title="Sort titles" close={close}>
+    {open && <Dialog title="Sort titles" close={close} initialFocus={initialFocus}>
       <div className="sort-options">{options.map(value =>
-        <Button key={value} primary={sort === value} aria-pressed={sort === value}
+        <Button key={value} ref={value === focusedOption ? initialFocus : undefined} primary={sort === value} aria-pressed={sort === value}
           onClick={() => { changeSort(value); close(); }}>{labels[value]}</Button>)}</div>
     </Dialog>}
   </>;

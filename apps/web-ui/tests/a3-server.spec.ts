@@ -1002,6 +1002,7 @@ test('catalog sort and pinning are remote-friendly and scoped to server queries'
   const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
   await expect(pin).toBeChecked();
   await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
+  await expect(page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Alphabetical (A–Z)' })).toBeFocused();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
   await pin.focus();
   await page.keyboard.press('Enter');
@@ -1017,6 +1018,7 @@ test('catalog sort and pinning are remote-friendly and scoped to server queries'
   await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
   await expect(pin).toBeDisabled();
   await page.getByRole('button', { name: 'Sort: Reverse alphabetical (Z–A)' }).click();
+  await expect(page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' })).toBeFocused();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
   await expect.poll(() => requested('favorites','updated')).toBe(true);
 });

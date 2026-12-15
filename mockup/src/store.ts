@@ -5,6 +5,7 @@ export interface Profile {
   name: string;
   favorites: string[];
   watchNext?: string[];
+  dismissedContinue?: string[];
   progress: Record<string, number>;
   history: string[];
   recentChannels?: string[];

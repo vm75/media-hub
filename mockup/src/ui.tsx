@@ -1,32 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, type Ref, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 
 export function Button({ primary, selectOnFocus, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; selectOnFocus?: boolean; ref?: Ref<HTMLButtonElement> }) {
-  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} {...props} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+  return <button type="button" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} onMouseDown={props.tabIndex === -1 ? event => event.preventDefault() : undefined} {...props} onClick={event => {
+    if (props['aria-disabled'] === true || props['aria-disabled'] === 'true') { event.preventDefault(); return; }
+    props.onClick?.(event);
+  }} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
 }
 
 export function HoldButton({ children, onHold, onClick, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
   onHold: () => void; ref?: Ref<HTMLButtonElement>;
 }) {
-  const timer = useRef<number | undefined>(undefined);
-  const held = useRef(false);
-  const begin = () => {
-    window.clearTimeout(timer.current);
-    held.current = false;
-    timer.current = window.setTimeout(() => { timer.current = undefined; held.current = true; onHold(); }, 550);
-  };
-  const end = () => { window.clearTimeout(timer.current); timer.current = undefined; };
-  useEffect(() => () => window.clearTimeout(timer.current), []);
-  return <Button {...props} onClick={event => {
-    if (held.current) { held.current = false; event.preventDefault(); return; }
-    onClick?.(event);
-  }} onPointerDown={event => { props.onPointerDown?.(event); if (event.button === 0) begin(); }}
-    onPointerUp={event => { props.onPointerUp?.(event); end(); }} onPointerCancel={event => { props.onPointerCancel?.(event); end(); }}
-    onPointerLeave={event => { props.onPointerLeave?.(event); end(); }} onContextMenu={event => {
-      event.preventDefault(); props.onContextMenu?.(event); held.current = true; onHold();
-    }} onKeyDown={event => { props.onKeyDown?.(event); if (event.key === 'Enter' && !event.repeat) begin(); }}
-    onKeyUp={event => { props.onKeyUp?.(event); if (event.key === 'Enter') end(); }}>{children}</Button>;
+  const handlers = useHoldAction(onClick, onHold);
+  return <Button {...props} {...handlers}>{children}</Button>;
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
@@ -164,22 +151,65 @@ export function Shelf({ title, children }: { title: string; children: ReactNode 
   </div></div><div className="rail" ref={rail}>{children}</div></section>;
 }
 
-export function Row({ title, detail, open, onHold, trailing, leading, selectOnFocus, selected }: { selectOnFocus?: boolean; selected?: boolean; title: string; detail?: string; open?: () => void; onHold?: () => void; trailing?: ReactNode; leading?: ReactNode }) {
-  const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? onHold ? <HoldButton className="row-main" onHold={onHold} onClick={open}>{content}</HoldButton> : <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} onClick={open}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+export function useHoldAction(open?: (event: MouseEvent<HTMLButtonElement>) => void, onHold?: () => void) {
+  const timer = useRef<number | undefined>(undefined);
+  const held = useRef(false);
+  const clear = () => { window.clearTimeout(timer.current); timer.current = undefined; };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const startHold = () => {
+    if (!onHold) return;
+    held.current = false;
+    clear();
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined;
+      held.current = true;
+      onHold();
+    }, 550);
+  };
+  const holdHandlers = onHold ? {
+    onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      if (!event.repeat) startHold();
+    },
+    onKeyUp: (event: React.KeyboardEvent<HTMLButtonElement>) => {
+      if (event.key !== 'Enter' || timer.current === undefined) return;
+      event.preventDefault();
+      clear();
+      event.currentTarget.click();
+    },
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => { if (event.button === 0) startHold(); },
+    onPointerUp: clear,
+    onPointerLeave: clear,
+    onPointerCancel: clear,
+    onBlur: clear,
+    onContextMenu: (event: React.MouseEvent) => { event.preventDefault(); held.current = true; clear(); onHold(); },
+  } : {};
+  const activate = (event: MouseEvent<HTMLButtonElement>) => {
+    if (held.current) { event.preventDefault(); held.current = false; return; }
+    open?.(event);
+  };
+  return { ...holdHandlers, onClick: activate };
 }
 
-export function Dialog({ title, children, close, className = '' }: { title: string; children: ReactNode; close: () => void; className?: string }) {
+export function Row({ title, detail, open, onHold, trailing, leading, selectOnFocus, selected }: { selectOnFocus?: boolean; selected?: boolean; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; onHold?: () => void; trailing?: ReactNode; leading?: ReactNode }) {
+  const handlers = useHoldAction(open, onHold);
+  const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
+  return <div className="row">{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} {...handlers}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+}
+
+export function Dialog({ title, children, close, className = '', initialFocus }: { title: string; children: ReactNode; close: () => void; className?: string; initialFocus?: RefObject<HTMLElement | null> }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
     const opener = document.activeElement;
     element.showModal();
+    initialFocus?.current?.focus({ preventScroll: true });
     return () => {
       element.close();
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
-  }, []);
+  }, [initialFocus]);
   return <dialog ref={dialog} className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
     <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
   </dialog>;
@@ -187,16 +217,19 @@ export function Dialog({ title, children, close, className = '' }: { title: stri
 
 export type DialogAction = { label: string; run: () => void; disabled?: boolean; primary?: boolean };
 
-export function ActionDialog({ title, subtitle, actions, close }: {
+export function ActionDialog({ title, subtitle, actions, close, error, busy, note }: {
   title: string; subtitle: string; actions: DialogAction[]; close: () => void;
+  error?: string; busy?: boolean; note?: string;
 }) {
   const initialFocus = useRef<HTMLButtonElement>(null);
   const preferred = actions.findIndex(action => action.primary && !action.disabled);
   const first = preferred >= 0 ? preferred : actions.findIndex(action => !action.disabled);
-  return <Dialog className="media-action-dialog" title={title} close={close}>
+  return <Dialog className="media-action-dialog" title={title} close={() => { if (!busy) close(); }} initialFocus={initialFocus}>
     <p className="media-action-subtitle">{subtitle}</p>
+    {note && <p className="media-action-note">{note}</p>}
+    {error && <p className="media-action-error" role="alert">{error}</p>}
     <footer>{actions.map((action, index) => <Button key={index} ref={index === first ? initialFocus : undefined}
-      primary={action.primary} disabled={action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
+      primary={action.primary} disabled={busy || action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
   </Dialog>;
 }
 

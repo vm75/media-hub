@@ -696,3 +696,56 @@ test('favorite removal keeps focus inside the list until it is empty', async ({p
   await expect(rows).toHaveCount(0);
   await expect(page.locator('.library-tabs button:focus, .heading button:focus, .sidebar nav a:focus')).toHaveCount(1);
 });
+
+test('recently played defaults, sort dialog focus, dismiss Continue Watching and start watching from episode', async ({ page }) => {
+  await page.goto('/#series');
+  const sortButton = page.getByRole('button', { name: /^Sort:/ });
+  await expect(sortButton).toHaveAttribute('aria-label', 'Sort: Recently played');
+  await sortButton.click();
+  const dialog = page.getByRole('dialog', { name: 'Sort titles' });
+  await expect(dialog.getByRole('button', { name: 'Recently played' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Last update (newest first)' }).click();
+  await sortButton.click();
+  await expect(dialog.getByRole('button', { name: 'Last update (newest first)' })).toBeFocused();
+  await dialog.getByRole('button', { name: 'Recently played' }).click();
+  const titles = page.locator('.poster-grid .card-link strong');
+  await expect(titles.nth(0)).toHaveText('The Expanse');
+  await expect(titles.nth(1)).toHaveText('Breaking Bad');
+  await expect(titles.nth(2)).toHaveText('Stranger Things');
+  // Unplayed non-favorites keep the chosen Last update fallback order (Westworld before Game of Thrones).
+  await expect(titles.nth(3)).toHaveText('Westworld');
+
+  await page.goto('/#live/sky');
+  await expect(page.getByRole('button', { name: 'Sort: Recently played' })).toBeVisible();
+  await page.goto('/#youtube');
+  await expect(page.getByRole('button', { name: 'Sort: Recently played' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+
+  await page.goto('/#home');
+  const continueShelf = page.getByRole('region', { name: 'Continue Watching' });
+  const breakingCard = continueShelf.locator('.card-link', { hasText: 'Breaking Bad' });
+  await breakingCard.click({ button: 'right' });
+  await page.getByRole('button', { name: 'Remove from Continue Watching' }).click();
+  await expect(breakingCard).toHaveCount(0);
+  await page.reload();
+  await expect(breakingCard).toHaveCount(0);
+
+  await page.goto('/#series/stranger');
+  const ep3 = page.locator('.episode-list .episode').nth(2).locator('button').first();
+  await ep3.click({ button: 'right' });
+  const epDialog = page.getByRole('dialog', { name: 'The Case of the Missing Lifeguard' });
+  await epDialog.getByRole('button', { name: 'Start watching from here' }).click();
+  const confirm = page.getByRole('dialog', { name: 'Start watching from here?' });
+  await expect(confirm.getByText(/All earlier episodes will be marked watched/)).toBeVisible();
+  await confirm.getByRole('button', { name: 'Start watching' }).click();
+  await expect(page).toHaveURL(/#video\/stranger\//);
+
+  await page.goto('/#series/stranger');
+  const episodes = page.locator('.episode-list .episode');
+  await expect(episodes.nth(0).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(episodes.nth(1).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(episodes.nth(2).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(3).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await page.goto('/#home');
+  await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'Stranger Things' })).toBeVisible();
+});
