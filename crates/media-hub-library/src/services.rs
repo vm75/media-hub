@@ -551,6 +551,7 @@ mod migration_tests {
             ALTER TABLE media DROP COLUMN updated_at;
             DROP TABLE portal_favorites;
             CREATE TABLE portal_favorites(account TEXT NOT NULL,id TEXT NOT NULL,PRIMARY KEY(account,id));
+            ALTER TABLE remote_devices DROP COLUMN last_profile;
             PRAGMA user_version=6;").unwrap();
         lib.db.execute("INSERT INTO portal_favorites VALUES(?1,'42')", [&old]).unwrap();
 
