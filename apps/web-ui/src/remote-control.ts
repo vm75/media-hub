@@ -3,7 +3,7 @@ import type { Selection } from './server-api';
 
 export type RemoteStatus = {
   enabled: boolean; connected?: boolean; backgroundLaunch?: boolean; name?: string;
-  deviceId?: string; boot?: boolean; profileId?: number; error?: string; pendingRevocation?: boolean;
+  deviceId?: string; boot?: boolean; profileId?: number; error?: string; pendingRevocation?: string; pendingRevocations?: string[]; revoking?: boolean;
 };
 export type RemoteCommand = { requestId: string; action: string; payload: Record<string, unknown>; remainingMs: number; epoch?: string };
 export type RemoteSnapshot = { epoch: string; state: string; muted: boolean; position_ms: number; duration_ms: number; media: Selection | null };
