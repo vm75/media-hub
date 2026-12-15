@@ -149,8 +149,24 @@ class RemoteIntegration(unittest.TestCase):
                             command("control_playback",args,action,media if action!="stop" else None,state,gen,pos,mute)
                         ep = {"kind":"series","id":"2","season":"102","episode":"201"}
                         command("play_next_episode",dict(target,series_id=show["series_id"],idempotency_key="next"),"play",ep,"playing",3,1000)
+                        # Revocation after dispatch must not produce execute approval.
+                        receipt = tool("control_playback", dict(target, action="pause", playback_generation=3,
+                                                              idempotency_key="revoke-before-ack"))
+                        pending = json.loads(first.recv(timeout=5))
+                        self.assertEqual(pending["request_id"], receipt["request_id"])
                         admin("revoke_agent",agent=agent["agent_id"])
+                        first.send(json.dumps({"v":1,"type":"command_ack","request_id":pending["request_id"],"accepted":True}))
+                        with self.assertRaises(TimeoutError): first.recv(timeout=3)
                         with self.assertRaises(HTTPError): rpc("tools/list")
+                        # Self-revoke must invalidate the old credential and its grants.
+                        self.assertEqual(request("/api/v1/remote/devices", token=second["token"], method="DELETE"), {"ok":True})
+                        self.assertEqual(tool("list_clients", token=other["token"])["clients"], [])
+                        with self.assertRaises(Exception): ws(second).close()
+                        renewed = enroll(2)
+                        self.assertNotEqual(renewed["client_id"], second["client_id"])
+                        self.assertEqual(tool("list_clients", token=other["token"])["clients"], [])
+                        with ws(renewed) as fresh:
+                            register(fresh, renewed)
                     with ws(tv) as reconnected:
                         self.assertNotEqual(register(reconnected,tv),scope)
                     admin("revoke_device",device=tv["client_id"])
