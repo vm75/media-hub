@@ -19,6 +19,7 @@ class Fixture:
         self.token = token
         self.socket = None
         self.results = None
+        self.registered = False
 
     async def authenticate(self, connection, request):
         headers = request.headers.get_all("Authorization")
@@ -42,6 +43,7 @@ class Fixture:
                 await socket.close(1008, "Registration required")
                 return
             await socket.send(json.dumps({"v": 1, "type": "registered"}))
+            self.registered = True
             print("TV registered; ready for an explicit play command.", flush=True)
             async for raw in socket:
                 if not isinstance(raw, str):
@@ -63,11 +65,12 @@ class Fixture:
             if self.socket is socket:
                 self.socket = None
                 self.results = None
+                self.registered = False
             print("TV disconnected.", flush=True)
 
     async def play(self, send_execute=True):
         socket, queue = self.socket, self.results
-        if socket is None or queue is None:
+        if socket is None or queue is None or not self.registered:
             print("No TV connected.", flush=True)
             return
         # Never replay on reconnect. Generate a new ID only for explicit operator input.
@@ -103,7 +106,7 @@ class Fixture:
             result = await receive("command_result", deadline - time.monotonic())
             status = result.get("status")
             reason = result.get("reason")
-            if status in {"succeeded", "failed", "timed_out", "unknown"}:
+            if isinstance(status, str) and status in {"succeeded", "failed", "timed_out", "unknown"}:
                 # Only print expected safe reasons from this fixture.
                 safe_reasons = {"observed_progression", "fixture_playback_failed", "expired",
                                 "launch_permission_missing", "launch_rejected",
