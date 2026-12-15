@@ -163,12 +163,11 @@ internal class RemoteHost(private val activity: Activity) {
         resumed = true
         val saved = RemoteStore.status(activity)
         if (saved.optBoolean("enabled") && !bound && disabling == null) {
-            if (!bind(false)) {
-                // The opt-in is persisted; the user has now opened the visible app.
-                runCatching {
-                    activity.startForegroundService(Intent(activity, RemoteService::class.java))
-                    bind(true)
-                }
+            // bindService without AUTO_CREATE can retain a dead binding. An
+            // explicitly opted-in listener can be restored from the visible app.
+            runCatching {
+                activity.startForegroundService(Intent(activity, RemoteService::class.java))
+                bind(true)
             }
         }
         hello(); postUi(JSONObject().put("remoteStatus", status()))
@@ -245,8 +244,11 @@ internal class RemoteHost(private val activity: Activity) {
 
     fun removedGrant(ref: String) {
         if (status().optString("grantRef") != ref) return
-        if (service != null) send(RemoteIpc.DISABLE)
-        else runCatching { activity.startForegroundService(Intent(activity, RemoteService::class.java).setAction("disable")) }
+        val old = approval; approval = null
+        if (old != null) postUi(JSONObject().put("remoteCancel", old.id))
+        if (disabling == null) runCatching {
+            activity.startForegroundService(Intent(activity, RemoteService::class.java).setAction("disable"))
+        }
     }
 
     fun receive(command: JSONObject, channel: JavaScriptReplyProxy) {
