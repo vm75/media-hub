@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack
 import json
 import os
 import socket
+from statistics import median
 import subprocess
 import tempfile
 import threading
@@ -246,6 +247,7 @@ class RemoteIntegration(unittest.TestCase):
                         self.assertEqual(tool("get_playback_status", {"client_id":second["client_id"]},
                             token=other["token"])["state"],"idle")
                         seq = 0
+                        dispatch_latencies_ms = []
                         def snapshot(state="idle", media=None, generation=0, position=0, muted=False):
                             nonlocal seq
                             seq += 1
@@ -270,9 +272,11 @@ class RemoteIntegration(unittest.TestCase):
                         self.assertEqual(portal.trace, provider_trace, "remote catalog search must use cached data")
                         def command(name, args, expected_action, media, state, generation, position=0, muted=False):
                             nonlocal active_lease
+                            issued = time.monotonic()
                             receipt = tool(name, args)
                             self.assertEqual(tool(name,args)["request_id"], receipt["request_id"])
                             msg = json.loads(first.recv(timeout=5))
+                            dispatch_latencies_ms.append((time.monotonic() - issued) * 1000)
                             self.assertEqual(msg["type"],"command")
                             self.assertEqual(msg["action"], expected_action)
                             self.assertEqual(msg["request_id"], receipt["request_id"])
@@ -415,6 +419,11 @@ class RemoteIntegration(unittest.TestCase):
                         with self.assertRaises(ConnectionClosed): revoked_socket.recv(timeout=7)
                     with self.assertRaises(InvalidStatus) as denied: ws(tv).close()
                     self.assertEqual(denied.exception.response.status_code, 401)
+                    ordered_latencies = sorted(dispatch_latencies_ms)
+                    self.assertTrue(ordered_latencies)
+                    print("MCP-to-simulated-TV dispatch latency: "
+                          f"n={len(ordered_latencies)} median={median(ordered_latencies):.1f}ms "
+                          f"max={max(ordered_latencies):.1f}ms")
                 finally:
                     for client in sdk_clients.values(): client.close()
                     process.terminate()
