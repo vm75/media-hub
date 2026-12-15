@@ -65,6 +65,16 @@ export function usePlayback(
     const abort = new AbortController();
     setState(initial);
     let opened: MediaDescriptor | undefined;
+    function closeFailedPlayback() {
+      abort.abort();
+      if (session.current === generation) {
+        session.current = 0;
+        adapter?.send(generation, { type: 'dispose' });
+      }
+      const failed = opened;
+      opened = undefined;
+      if (failed) void source?.close(failed).catch(() => {});
+    }
     // A player can keep reporting buffering indefinitely without reporting an error.
     let deadline: number | undefined;
     function watchProgress(value: PlayerState) {
@@ -74,13 +84,7 @@ export function usePlayback(
         deadline = undefined;
       } else if (deadline === undefined) {
         deadline = window.setTimeout(() => {
-          abort.abort();
-          if (session.current === generation) {
-            session.current = 0;
-            adapter.send(generation, { type: 'dispose' });
-          }
-          if (opened) void source.close(opened).catch(() => {});
-          opened = undefined;
+          closeFailedPlayback();
           setState({ ...value, playWhenReady: false, status: 'error',
             error: 'Playback stalled. Check your connection and retry.' });
         }, 30_000);
@@ -92,9 +96,7 @@ export function usePlayback(
       watchProgress(value);
       setState(value);
       if (opened && source && value.status === 'error') {
-        const failed = opened;
-        opened = undefined;
-        void source.close(failed).catch(() => {});
+        closeFailedPlayback();
       } else if (opened) source?.sample(opened, value);
       callbacks.current.onState?.(value);
     });

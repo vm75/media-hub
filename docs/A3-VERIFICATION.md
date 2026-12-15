@@ -226,10 +226,11 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
 
 ## Live TV compatibility verification
 
-A local Android emulator played a synthetic interlaced H.264 and AC-3 HLS stream through libVLC after a deliberately delayed Media3 request. The local server observed both engines using the same requested URL and User-Agent. The player reported more than one second of progress and an audio track. On the connected Chromecast, the manual option opened channel 198 in libVLC. Logs confirmed MPEG-TS and an AAC track, while the screen capture stayed black. Picture, audible output and sustained playback still require verification.
+A local Android emulator played a synthetic interlaced H.264 and AC-3 HLS stream through libVLC after a deliberately delayed Media3 request. The local server observed both engines using the same requested URL and User-Agent. The player reported more than one second of progress and an audio track. On the connected Chromecast, the manual option opened channel 198 in libVLC. The first capture stayed black. A subsequent diagnostic build captured visible video on the Chromecast. libVLC counted 762 decoded video frames, 122 displayed pictures, 228 lost pictures and 723 audio buffers in that session. Smooth sustained playback and audible output still require verification.
 
 
 - [ ] On a physical Chromecast, open a normally playable channel and verify picture and sound.
 - [ ] Play channel 198 on the authorized portal. When Media3 fails to decode or buffers continuously for eight seconds, verify the compatibility message appears once. Check video, audio sync and stability for at least two minutes while the source playlist advances.
 - [ ] Switch channels while compatibility playback is opening and while it is playing. Verify Media3 opens the next channel and the old audio stops. Repeat after backgrounding and returning to the app.
+- [ ] When testing a black screen, leave the channel and read the libVLC session counters with `adb -s "$DEVICE_SERIAL" logcat -d -s MediaHubPlayback`. Record decoded and displayed pictures separately. A player output count cannot confirm what appeared on the TV.
 - [ ] Verify a portal with unencrypted media disabled does not start the fallback. Check the release APK remains within the updater download limit.

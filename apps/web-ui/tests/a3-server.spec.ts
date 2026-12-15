@@ -505,11 +505,17 @@ test('server search, series and live guide are not fixture data', async ({ page 
     (request: { method?: string; path?: string }) => request.method === 'DELETE' && request.path === '/api/v1/playback/7',
   ).length);
   const previousReleases = await releases();
+  const failed = (await loads())[1].generation;
   await page.evaluate(generation => (window as any).a3Test.emit(generation, {
     status: 'error', error: 'The media server returned HTTP 403.',
-  }), (await loads())[1].generation);
+  }), failed);
   await expect(video.getByRole('alert')).toHaveText('The media server returned HTTP 403.');
   await expect.poll(releases).toBe(previousReleases + 1);
+  expect(await page.evaluate(id => (window as any).a3Test.commands.some(
+    (command: { type: string; generation: number }) => command.type === 'dispose' && command.generation === id,
+  ), failed)).toBe(true);
+  await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), failed);
+  await expect(video.getByRole('alert')).toHaveText('The media server returned HTTP 403.');
   await page.locator('.live-title').getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.poll(async () => (await loads()).length).toBe(3);
   await page.evaluate(() => (window as any).a3Test.event('offline'));

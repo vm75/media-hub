@@ -2,6 +2,7 @@ package top.aalay.mediahub
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import android.view.View
 import org.json.JSONArray
 import org.json.JSONObject
@@ -97,6 +98,19 @@ internal class TvLiveFallback(context: Context, private val userAgent: String) {
 
     fun close() {
         player.setEventListener(null)
+        // Report frames handed to the video output separately from decode.
+        // No stream addresses, account information or track metadata are logged.
+        val media = player.media
+        if (media != null) {
+            try {
+                media.stats?.let {
+                    Log.i("MediaHubPlayback", "libVLC session decodedVideo=${it.decodedVideo} " +
+                        "displayedPictures=${it.displayedPictures} lostPictures=${it.lostPictures} audioBuffers=${it.playedAbuffers}")
+                }
+            } finally {
+                media.release()
+            }
+        }
         player.stop()
         player.release()
         library.release()
