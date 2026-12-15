@@ -69,6 +69,8 @@ class RemoteService : Service() {
     private var preparing = false
     private var changing = false
     private var stopped = false
+    private var revoking = false
+    private val pendingRevocations = linkedSetOf<String>()
 
     private val ipc = Messenger(Handler(Looper.getMainLooper()) { msg ->
         if (msg.sendingUid != Process.myUid()) return@Handler true
@@ -80,6 +82,14 @@ class RemoteService : Service() {
     override fun onCreate() {
         super.onCreate()
         store = RemoteStore(this)
+        val saved = RemoteStore.status(this)
+        saved.optJSONArray("pendingRevocations")?.let { pending ->
+            for (i in 0 until pending.length()) {
+                val id = pending.optString(i)
+                if (RemoteProtocol.secret.matches(id)) pendingRevocations.add(id)
+            }
+        }
+        saved.optString("pendingRevocation").takeIf(RemoteProtocol.secret::matches)?.let { pendingRevocations.add(it) }
         config = try { store.load() } catch (_: Exception) {
             store.clear(); error = "Remote credential unavailable; enroll again"; null
         }
@@ -88,9 +98,12 @@ class RemoteService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "disable") {
             runCatching { foreground() }
-            disable(null, null)
+            @Suppress("DEPRECATION")
+            val reply = intent.getParcelableExtra<Messenger>("reply")
+            disable(reply, intent.getStringExtra("requestId"))
             return START_NOT_STICKY
         }
+        if (revoking) return START_NOT_STICKY
         if (config == null && intent?.action != "prepare") {
             publishStatus(); stopSelf(); return START_NOT_STICKY
         }
@@ -128,6 +141,7 @@ class RemoteService : Service() {
             .put("backgroundLaunch", launchAllowed()).put("name", c?.name ?: "")
             .put("deviceId", c?.device ?: "").put("boot", c?.boot ?: false)
             .put("profileId", c?.profile ?: 0).put("grantRef", c?.grantRef ?: "").put("error", error ?: JSONObject.NULL)
+            .put("revoking", revoking).put("pendingRevocations", JSONArray(pendingRevocations.toList()))
     }
     private fun publishStatus(value: JSONObject = status()) {
         runCatching { store.publish(value) }
@@ -151,7 +165,7 @@ class RemoteService : Service() {
         val requestId = data.getString("requestId")
         when (msg.what) {
             RemoteIpc.ENROLL -> {
-                if (!preparing || config != null) { respond(msg.replyTo, requestId, false, "Listener already configured"); return }
+                if (revoking || !preparing || config != null) { respond(msg.replyTo, requestId, false, "Listener already configured"); return }
                 val c = RemoteConfig.parse(JSONObject(requireNotNull(data.getString("config"))))
                 store.save(c); config = c; preparing = false; error = null; suspended = false
                 attachHost(msg.replyTo)
@@ -276,25 +290,34 @@ class RemoteService : Service() {
             })
     }
     private fun disableLocal(device: String, reason: String?) {
-        closeSocket(); store.clear(); config = null; error = reason; suspended = false
-        val result = status().put("pendingRevocation", device.takeIf { reason != null } ?: JSONObject.NULL)
-        publishStatus(result)
+        closeSocket(); store.clear(); config = null; error = reason; suspended = false; preparing = false
+        if (reason != null) pendingRevocations.add(device)
+        publishStatus()
         stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
     }
     private fun disable(reply: Messenger?, id: String?) {
+        if (revoking) { respond(reply, id, false, "Revocation in progress"); return }
         val old = config
-        if (old == null) { respond(reply, id, true); stopSelf(); return }
+        preparing = false
         // Erase persistent secret and stop command delivery before any network wait.
         closeSocket(); store.clear(); config = null; error = null; suspended = false
-        val local = status().put("pendingRevocation", old.device)
-        publishStatus(local)
+        if (old == null) {
+            publishStatus(); respond(reply, id, true)
+            stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return
+        }
+        revoking = true
+        pendingRevocations.add(old.device)
+        publishStatus()
         http.newCall(request(old, "").delete().build()).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) = done(false)
-            override fun onResponse(call: Call, response: Response) = response.use { done(it.isSuccessful || it.code == 401) }
+            // 401 does not prove revocation: a concurrent rotation may have changed the token.
+            override fun onResponse(call: Call, response: Response) = response.use { done(it.isSuccessful) }
             private fun done(ok: Boolean) { main.post {
                 if (config != null) return@post
+                revoking = false
+                if (ok) pendingRevocations.remove(old.device)
                 error = if (ok) null else "Disabled locally; revoke this device on the server"
-                val result = status().put("pendingRevocation", if (ok) JSONObject.NULL else old.device)
+                val result = status()
                 publishStatus(result); respond(reply, id, true, value = result)
                 stopForeground(STOP_FOREGROUND_REMOVE); stopSelf()
             } }
