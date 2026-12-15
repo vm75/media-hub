@@ -175,10 +175,14 @@ class RemoteIntegration(unittest.TestCase):
                         result = sdk_clients[token].call_tool(name, args)
                         self.assertEqual(result.is_error, error, result)
                         return result.structured_content
-                    for token, headers in [(None, {}), ("a"*64, {}), (agent["token"], {"Origin":"https://untrusted.test"}),
-                                           (agent["token"], {"Host":"untrusted.test"})]:
-                        with self.assertRaises(HTTPError):
+                    for token, headers, status in [
+                        (None, {}, 401), ("a"*64, {}, 401),
+                        (agent["token"], {"Origin":"https://untrusted.test"}, 403),
+                        (agent["token"], {"Host":"untrusted.test"}, 403),
+                    ]:
+                        with self.assertRaises(HTTPError) as rejected:
                             rpc("tools/list", token=token, headers=headers)
+                        self.assertEqual(rejected.exception.code, status)
                     init = rpc("initialize", {"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}})
                     self.assertEqual(init["protocolVersion"], "2025-11-25")
                     sdk_tools = sdk_clients[agent["token"]].list_tools()
@@ -189,6 +193,16 @@ class RemoteIntegration(unittest.TestCase):
                     tv, second = enroll(1), enroll(2)
                     admin("grant", agent=agent["agent_id"], device=tv["client_id"], profile=tv["profile_id"], play=True, control=True)
                     admin("grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"], play=True, control=True)
+                    invalid_rpc = {"jsonrpc":"2.0", "id":2, "method":"tools/list", "params":{}}
+                    for authorization in [
+                        "Basic " + agent["token"],
+                        "bearer " + agent["token"],
+                        "Bearer " + tv["token"],
+                    ]:
+                        with self.assertRaises(HTTPError) as rejected:
+                            request("/mcp", invalid_rpc, token=None,
+                                    headers={**h, "Authorization":authorization})
+                        self.assertEqual(rejected.exception.code, 401)
                     self.assertEqual([x["client_id"] for x in tool("list_clients")["clients"]], [tv["client_id"]])
                     request("/api/v1/portals/home/connection", {})
                     for kind, category in [("movie","4"), ("series","5")]:
