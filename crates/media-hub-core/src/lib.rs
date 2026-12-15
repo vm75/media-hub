@@ -786,6 +786,19 @@ async fn finish_playback(portal: Option<&mut Stalker>, link: &Playback, position
     }
 }
 
+/// Returns `Some(true)` when catalog metadata should be cached as the fallback,
+/// `Some(false)` when catalog metadata should be returned without caching, or
+/// `None` when the upstream failure should be surfaced.
+fn details_fallback(error: &media_hub_providers::stalker::Error) -> Option<bool> {
+    use media_hub_providers::stalker::Error;
+    match error {
+        Error::Response("movie details unavailable") => Some(true),
+        Error::Http(status) if status.is_client_error() || status.as_u16() == 501 => Some(true),
+        Error::Response(_) => Some(false),
+        _ => None,
+    }
+}
+
 async fn details(
     portal: Option<&mut Stalker>,
     store: Option<&Store>,
@@ -807,28 +820,38 @@ async fn details(
     } else {
         None
     };
+    let mut cache_result = true;
     let data = if entry.item.kind == "movie" || entry.item.kind == "series" {
         let id = video_id(&raw).unwrap_or_else(|| entry.item.id.clone());
         match portal {
             Some(portal) => match portal.movie_details(&id).await {
                 Ok(value) => value,
-                Err(error) => return cached.map(|value| format_details(&value)).ok_or_else(|| error.to_string()),
+                Err(error) => match (cached, details_fallback(&error)) {
+                    (Some(value), _) => return Ok(format_details(&value)),
+                    (None, Some(should_cache)) => {
+                        cache_result = should_cache;
+                        raw
+                    }
+                    (None, None) => return Err(error.to_string()),
+                },
             },
             None => cached.unwrap_or(raw),
         }
     } else {
         raw
     };
-    if let (Some(store), Some(account)) = (store, account) {
-        let (a, k, id, payload) = (
-            account.to_owned(),
-            entry.item.kind.clone(),
-            entry.item.id.clone(),
-            data.to_string(),
-        );
-        store
-            .run(move |db| db.cache_metadata(&a, &k, &id, &payload))
-            .await?;
+    if cache_result {
+        if let (Some(store), Some(account)) = (store, account) {
+            let (a, k, id, payload) = (
+                account.to_owned(),
+                entry.item.kind.clone(),
+                entry.item.id.clone(),
+                data.to_string(),
+            );
+            store
+                .run(move |db| db.cache_metadata(&a, &k, &id, &payload))
+                .await?;
+        }
     }
     Ok(format_details(&data))
 }

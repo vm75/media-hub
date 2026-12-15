@@ -1047,3 +1047,164 @@ async fn retry_checkpoint_after_lease_closure_requires_matching_start_key() {
     assert_eq!(app.store.run(move |db| db.watch_state(profile, "movie", "7")).await.unwrap(), Some((90,false)));
     app.stop().await;
 }
+
+#[tokio::test]
+async fn details_falls_back_to_catalog_metadata_when_portal_declines_movie_details() {
+    use axum::{extract::Query, http::StatusCode as AxumStatus, response::IntoResponse, routing::get, Json};
+    use std::{collections::HashMap, sync::{Arc, Mutex}};
+    let calls = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = calls.clone();
+    let fixture_router = Router::new().route("/stalker_portal/server/load.php", get(
+        move |Query(query): Query<HashMap<String, String>>| {
+            let seen = seen.clone();
+            async move {
+                let action = query["action"].as_str();
+                if action == "get_movie_details" {
+                    let id = query["movie_id"].clone();
+                    seen.lock().unwrap().push(id.clone());
+                    let count = seen.lock().unwrap().iter().filter(|entry| *entry == &id).count();
+                    return match id.as_str() {
+                        "7" => Json(json!({"js": []})).into_response(),
+                        "9" => Json(json!({"js": false})).into_response(),
+                        "11" if count == 1 => (AxumStatus::OK, "not-json").into_response(),
+                        "11" => Json(json!({"js": {"name":"Recovered","plot":"Full plot"}})).into_response(),
+                        "12" => (AxumStatus::BAD_GATEWAY, "").into_response(),
+                        _ => panic!("unexpected movie_id {id}"),
+                    };
+                }
+                let js = match action {
+                    "handshake" => json!({"token":"handshake-token","random":"fixture"}),
+                    "get_profile" => json!({"token":"profile-token"}),
+                    _ => panic!("unexpected fixture operation {action}"),
+                };
+                Json(json!({"js": js})).into_response()
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _server = tokio::spawn(async move { axum::serve(listener, fixture_router).await.unwrap(); });
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config(&url), None).unwrap();
+    let account = app.portals["one"].key.clone();
+    app.store.run(move |db| {
+        db.category(&account, "movie", "4", "Movies")?;
+        db.merge_category(&account, "movie", "4", &[
+            Item {
+                id: "7".into(), kind: "movie".into(), parent: None, title: "#MayaLo (Tamil)".into(),
+                raw: json!({"id":"7","name":"#MayaLo (Tamil)","description":"Movie catalog synopsis","screenshot_uri":"/m7.png"}).to_string(),
+                added: None,
+            },
+            Item {
+                id: "11".into(), kind: "movie".into(), parent: None, title: "Transient".into(),
+                raw: json!({"id":"11","name":"Transient","description":"Catalog fallback"}).to_string(),
+                added: None,
+            },
+            Item {
+                id: "12".into(), kind: "movie".into(), parent: None, title: "Outage".into(),
+                raw: json!({"id":"12","name":"Outage","description":"Unreachable"}).to_string(),
+                added: None,
+            },
+        ], true)?;
+        db.category(&account, "series", "5", "Series")?;
+        db.merge_category(&account, "series", "5", &[
+            Item {
+                id: "9".into(), kind: "series".into(), parent: None, title: "Pandian Stores".into(),
+                raw: json!({"id":"9","name":"Pandian Stores","description":"Series catalog synopsis","screenshot_uri":"/s9.png"}).to_string(),
+                added: None,
+            },
+        ], true)?;
+        Ok::<_, rusqlite::Error>(())
+    }).await.unwrap();
+
+    let router = api::router(app.clone());
+    let (status, movie) = request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(movie["details"].as_str().unwrap().contains("Movie catalog synopsis"));
+    assert_eq!(movie["artwork"], format!("{url}/m7.png"));
+    // Declined details cache the catalog fallback so reopening does not re-query the portal.
+    assert_eq!(request(&router, "GET", "/api/v1/details?kind=movie&id=7", Some(A), None).await.1, movie);
+
+    let (status, series) = request(&router, "GET", "/api/v1/details?kind=series&id=9", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(series["details"].as_str().unwrap().contains("Series catalog synopsis"));
+    assert_eq!(series["artwork"], format!("{url}/s9.png"));
+    assert_eq!(request(&router, "GET", "/api/v1/details?kind=series&id=9", Some(A), None).await.1, series);
+
+    // Malformed responses use catalog metadata without poisoning the metadata cache.
+    let (status, first) = request(&router, "GET", "/api/v1/details?kind=movie&id=11", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(first["details"].as_str().unwrap().contains("Catalog fallback"));
+    let (status, second) = request(&router, "GET", "/api/v1/details?kind=movie&id=11", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(second["details"].as_str().unwrap().contains("Full plot"));
+
+    // Upstream 5xx outages continue to surface as retryable errors when uncached.
+    let (status, err) = request(&router, "GET", "/api/v1/details?kind=movie&id=12", Some(A), None).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(err["error"]["code"], "portal_http_error");
+
+    assert_eq!(calls.lock().unwrap().iter().filter(|id| *id == "7").count(), 1);
+    assert_eq!(calls.lock().unwrap().iter().filter(|id| *id == "9").count(), 1);
+    assert_eq!(calls.lock().unwrap().iter().filter(|id| *id == "11").count(), 2);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn watch_next_latest_syncs_incomplete_series_before_marking() {
+    use axum::{extract::Query, routing::get, Json};
+    use std::collections::HashMap;
+    let fixture_router = Router::new().route("/stalker_portal/server/load.php", get(
+        |Query(query): Query<HashMap<String, String>>| async move {
+            let js = match query["action"].as_str() {
+                "handshake" => json!({"token":"handshake-token","random":"fixture"}),
+                "get_profile" => json!({"token":"profile-token"}),
+                "get_ordered_list" if query.get("season_id").is_some_and(|id| id == "0") =>
+                    json!({"total_items":2,"max_page_items":2,"data":[
+                        {"id":"s1","season_id":"s1","name":"Season 1","is_season":true},
+                        {"id":"s2","season_id":"s2","name":"Season 2","is_season":true}
+                    ]}),
+                "get_ordered_list" if query.get("season_id").is_some_and(|id| id == "s1") =>
+                    json!({"total_items":1,"max_page_items":1,"data":[{"id":"e1","episode_id":"e1","name":"Ep 1","is_episode":true,"series_number":1}]}),
+                "get_ordered_list" if query.get("season_id").is_some_and(|id| id == "s2") =>
+                    json!({"total_items":1,"max_page_items":1,"data":[{"id":"e2","episode_id":"e2","name":"Ep 2","is_episode":true,"series_number":1}]}),
+                other => panic!("unexpected fixture operation {other}"),
+            };
+            Json(json!({"js": js}))
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _server = tokio::spawn(async move { axum::serve(listener, fixture_router).await.unwrap(); });
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config(&url), None).unwrap();
+    let account = app.portals["one"].key.clone();
+    let profile = app.authenticate(A).unwrap().profile;
+    app.store.run(move |db| {
+        db.category(&account, "series", "5", "Series")?;
+        db.merge_category(&account, "series", "5", &[Item {
+            id: "show-1".into(), kind: "series".into(), parent: None, title: "Show One".into(),
+            raw: json!({"id":"show-1","movie_id":"series-1","name":"Show One","is_series":1}).to_string(),
+            added: None,
+        }], true)?;
+        // Cold playback populates only Season 1 without marking series coverage complete.
+        let node = |id: &str, title: &str| media_hub_library::SeriesNode { id: id.into(), title: title.into(), number: Some("1".into()) };
+        db.cache_series_nodes(&account, "series-1", None, &[node("s1", "Season 1"), node("s2", "Season 2")])?;
+        db.cache_series_nodes(&account, "series-1", Some("s1"), &[node("e1", "Ep 1")])?;
+        db.add_watch_next(profile, "series-1")?;
+        Ok::<_, rusqlite::Error>(())
+    }).await.unwrap();
+
+    let router = api::router(app.clone());
+    let (status, next) = request(&router, "GET", "/api/v1/history?view=next", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(next.as_array().unwrap().len(), 1);
+    assert_eq!(next[0]["catalog_id"], "show-1");
+
+    let (status, body) = request(&router, "PUT", "/api/v1/watch-next", Some(A),
+        Some(json!({"id": "show-1", "action": "latest"}))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({"updated": true}));
+
+    let (_, after) = request(&router, "GET", "/api/v1/history?view=next", Some(A), None).await;
+    assert_eq!(after, json!([]));
+    app.stop().await;
+}

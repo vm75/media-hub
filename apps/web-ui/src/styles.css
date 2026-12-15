@@ -228,6 +228,7 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .episode-list header .button { font-size: 14px; min-height: 35px; }
 .episode { display: flex; justify-content: space-between; gap: 6px; padding: 6px 14px; min-height: 59px; border-radius: 6px; align-items: center; }
 .episode > button:first-child { flex: 1; font-size: 15px; text-align: start; }
+.card-link, .row-main, .channel-row > button:first-child, .episode > button:first-child { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .episode > button > span, .episode > button > svg { margin-left: 12px; }
 .episode > .button:not(.selected):not(.icon-button) { background: var(--bg); min-height: 28px; font-size: 13px; }
 .episode > .button { white-space: nowrap; }

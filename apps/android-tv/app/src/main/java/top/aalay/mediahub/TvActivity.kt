@@ -291,7 +291,15 @@ private class RemoteWebView(context: android.content.Context, private val resetE
         // The focused WebView is the only owner of directional input and activation.
         val center = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
-        if ((center || enter) && event.repeatCount > 0) return true
+        if ((center || enter) && event.repeatCount > 0) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 1 && event.isLongPress) {
+                evaluateJavascript(
+                    "(() => { const el = document.activeElement; if (el && el !== document.body && !document.querySelector('dialog[open]')) { el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, detail: 0 })); } })()",
+                    null
+                )
+            }
+            return true
+        }
         if (!center) return super.dispatchKeyEvent(event)
         return super.dispatchKeyEvent(KeyEvent(
             event.downTime, event.eventTime, event.action, KeyEvent.KEYCODE_ENTER,

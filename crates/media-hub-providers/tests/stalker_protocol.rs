@@ -600,3 +600,22 @@ async fn favorite_sync_yields_between_pages_writes_and_verification() {
     assert_eq!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap(), Some((desired, true)));
     fixture.finish();
 }
+
+#[tokio::test]
+async fn movie_details_unwraps_single_object_array_and_marks_empty_unavailable() {
+    let fixture = Fixture::start(vec![
+        handshake("handshake"),
+        profile("profile"),
+        Step::api("vod", "get_movie_details", json!([{"id":"7","name":"Movie","plot":"Wrapped"}]))
+            .check(|r| r.query(&[("movie_id", "7")])),
+        Step::api("vod", "get_movie_details", json!([]))
+            .check(|r| r.query(&[("movie_id", "8")])),
+        Step::api("vod", "get_movie_details", json!(false))
+            .check(|r| r.query(&[("movie_id", "9")])),
+    ]);
+    let mut portal = fixture.portal(Device::Generic);
+    assert_eq!(portal.movie_details("7").await.unwrap()["plot"], "Wrapped");
+    assert!(matches!(portal.movie_details("8").await, Err(Error::Response("movie details unavailable"))));
+    assert!(matches!(portal.movie_details("9").await, Err(Error::Response("movie details unavailable"))));
+    fixture.finish();
+}
