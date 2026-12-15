@@ -98,3 +98,7 @@ Series and YouTube subscriptions use explicit profile preferences. Existing expl
 ## Schema v22 — remote credential storage foundation
 
 The additive migration stores Android TV installation identities, owner binding and optional password-session digest, device and agent credential digests, revocation generations and explicit device/profile agent permissions. It stores no plaintext bearer secrets, command payloads, playback state or viewing history. Storage alone does not enable enrollment, socket authentication or MCP; those require the server integration in A5.6.
+
+## Schema v23 — remote title candidate index
+
+A title-only FTS5 trigram index is backfilled during migration and maintained by catalog insert, update and delete triggers. It supports bounded candidate retrieval without upstream requests. Remote ranking uses the existing profile membership and locked visibility policy before returning results; ordinary browsing is unchanged. No provider URLs or commands are copied into the index.

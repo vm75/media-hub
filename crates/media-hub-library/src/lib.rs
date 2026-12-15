@@ -6,6 +6,8 @@ mod parental;
 mod services;
 mod transfers;
 mod remote;
+mod remote_search;
+pub use remote_search::*;
 pub use remote::*;
 pub use epg::*;
 pub use personalization::*;
