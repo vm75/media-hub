@@ -708,6 +708,20 @@ struct WatchNextChange { id:String, action:String }
 async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<WatchNextChange>)->Result<Json<Value>>{
     let grant=auth(&app,&headers).await?;
     if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest"|"add") {return Err(Error::invalid());}
+    if input.action == "latest" {
+        let (id, locked, profile) = (input.id.clone(), grant.adult_session.is_none(), grant.profile);
+        let series_state = app.reads.run(move |db| {
+            let Some(row) = db.with_parental_lock(locked, |db| db.entry(profile, "series", &id))? else {
+                return Ok::<_, rusqlite::Error>(None);
+            };
+            let series = crate::media::series_id(&row);
+            Ok(Some((series.clone(), !db.series_complete(profile, &series)?)))
+        }).await.map_err(|_| Error::internal())?;
+        let Some((series, incomplete)) = series_state else { return Err(Error::missing()); };
+        if incomplete {
+            crate::media::refresh_series(app.clone(), grant.clone(), series, false).await?;
+        }
+    }
     let events=app.events.clone();
     let changed=app.store.run(move |db|{
         let Some(row)=db.with_parental_lock(grant.adult_session.is_none(),|db|db.entry(grant.profile,"series",&input.id))? else{return Ok::<_,rusqlite::Error>(false);};

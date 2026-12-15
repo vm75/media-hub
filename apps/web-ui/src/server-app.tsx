@@ -8,7 +8,7 @@ import { ServerPlayback } from './server-playback';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
+import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -1164,7 +1164,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
           const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
           return <div key={item.id} className={`channel-row${selected ? ' selected' : ''}`}>
           <button aria-label={item.title} aria-description={number && `Channel ${number}`} aria-current={selected || undefined}
-              onPointerDown={() => { heldClick.current = false; window.clearTimeout(holdTimer.current); holdTimer.current = window.setTimeout(() => { heldClick.current = true; setHeldItem(item); }, 550); }}
+              onPointerDown={() => { heldClick.current = false; window.clearTimeout(holdTimer.current); holdTimer.current = window.setTimeout(() => { heldClick.current = true; setHeldItem(item); }, HOLD_DURATION_MS); }}
               onPointerUp={() => window.clearTimeout(holdTimer.current)} onPointerLeave={() => window.clearTimeout(holdTimer.current)}
               onContextMenu={event => { event.preventDefault(); heldClick.current = true; setHeldItem(item); }}
               data-focus-id={'live:' + item.id} data-navigation="preview-on-focus"
@@ -1176,7 +1176,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
                 if (event.repeat) return;
                 heldClick.current = false;
                 window.clearTimeout(holdTimer.current);
-                holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; heldClick.current = true; setHeldItem(item); }, 550);
+                holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; heldClick.current = true; setHeldItem(item); }, HOLD_DURATION_MS);
               }}
               onKeyUp={event => {
                 if (event.key !== 'Enter' || holdTimer.current === undefined) return;
@@ -1635,6 +1635,8 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const [confirmStart, setConfirmStart] = useState(false);
   const [episodeError, setEpisodeError] = useState('');
   const closeEpisode = () => { setTarget(undefined); setConfirmStart(false); setEpisodeError(''); };
+  useBackLayer(!!target, () => { if (!busy) closeEpisode(); });
+  useBackLayer(!!downloadSelection, () => setDownloadSelection(null));
   function playEpisode(row: Episode) {
     play(item, { kind: 'series', id: item.id, season: row.season, episode: row.id }, playerEpisodeLabel(row));
   }

@@ -182,50 +182,15 @@ export function Favorite({ title, active, portal, action, keyboard = false }: { 
   return <IconButton tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
+export const HOLD_DURATION_MS = 400;
+
 export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
   progress?: number; caption?: string | null; watched?: boolean; onHold?: () => void; passiveFavorite?: boolean;
 }) {
-  const holdTimer = useRef<number | undefined>(undefined);
-  const held = useRef(false);
-  const cancelHold = () => {
-    window.clearTimeout(holdTimer.current);
-    holdTimer.current = undefined;
-  };
-  useEffect(() => () => window.clearTimeout(holdTimer.current), []);
-  const startHold = () => {
-    if (!onHold) return;
-    cancelHold();
-    held.current = false;
-    holdTimer.current = window.setTimeout(() => {
-      holdTimer.current = undefined;
-      held.current = true;
-      onHold();
-    }, 550);
-  };
+  const handlers = useHoldAction(open, onHold);
   return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
-    <button className="card-link" data-focus-id={item.id} onClick={() => {
-      if (!held.current) open();
-      held.current = false;
-    }}
-      onKeyDown={onHold && (event => {
-        if (event.key !== 'Enter') return;
-        event.preventDefault();
-        if (!event.repeat) startHold();
-      })}
-      onKeyUp={onHold && (event => {
-        if (event.key !== 'Enter' || holdTimer.current === undefined) return;
-        event.preventDefault();
-        cancelHold();
-        open();
-      })}
-      onPointerDown={onHold && (event => { if (event.button === 0) startHold(); })}
-      onPointerUp={onHold && cancelHold} onPointerLeave={onHold && cancelHold}
-      onPointerCancel={onHold && cancelHold} onBlur={onHold && cancelHold}
-      onContextMenu={onHold && (event => {
-        event.preventDefault();
-        if (event.button === 2 || (event.button === 0 && event.detail === 0)) onHold();
-      })}>
+    <button className="card-link" data-focus-id={item.id} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}
@@ -259,15 +224,34 @@ export function useHoldAction(open?: (event: MouseEvent<HTMLButtonElement>) => v
   const held = useRef(false);
   const clear = () => { window.clearTimeout(timer.current); timer.current = undefined; };
   useEffect(() => () => window.clearTimeout(timer.current), []);
+  const resetAfterRelease = () => {
+    const cleanup = () => {
+      window.removeEventListener('pointerup', reset, true);
+      window.removeEventListener('keyup', reset, true);
+    };
+    const reset = () => {
+      cleanup();
+      window.setTimeout(() => { held.current = false; }, 0);
+    };
+    window.addEventListener('pointerup', reset, { once: true, capture: true });
+    window.addEventListener('keyup', reset, { once: true, capture: true });
+  };
+  const triggerHold = (fromRightClick = false) => {
+    if (!onHold || held.current) return;
+    clear();
+    held.current = true;
+    if (fromRightClick) window.setTimeout(() => { held.current = false; }, 0);
+    else resetAfterRelease();
+    onHold();
+  };
   const startHold = () => {
     if (!onHold) return;
     held.current = false;
     clear();
     timer.current = window.setTimeout(() => {
       timer.current = undefined;
-      held.current = true;
-      onHold();
-    }, 550);
+      triggerHold();
+    }, HOLD_DURATION_MS);
   };
   const holdHandlers = onHold ? {
     onKeyDown: (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -281,12 +265,17 @@ export function useHoldAction(open?: (event: MouseEvent<HTMLButtonElement>) => v
       clear();
       event.currentTarget.click();
     },
-    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => { if (event.button === 0) startHold(); },
+    onPointerDown: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (event.button === 0 || event.pointerType === 'touch') startHold();
+    },
     onPointerUp: clear,
     onPointerLeave: clear,
     onPointerCancel: clear,
     onBlur: clear,
-    onContextMenu: (event: React.MouseEvent) => { event.preventDefault(); held.current = true; clear(); onHold(); },
+    onContextMenu: (event: React.MouseEvent) => {
+      event.preventDefault();
+      if (event.button === 2 || (event.button === 0 && event.detail === 0)) triggerHold(event.button === 2);
+    },
   } : {};
   const activate = (event: MouseEvent<HTMLButtonElement>) => {
     if (held.current) { event.preventDefault(); held.current = false; return; }

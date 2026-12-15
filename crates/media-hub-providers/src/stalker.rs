@@ -721,6 +721,13 @@ impl Stalker {
         let details = self.request("vod","get_movie_details",vec![("movie_id",id.into())]).await?;
         if details.as_object().is_some_and(|fields| !fields.is_empty()) {
             Ok(details)
+        } else if let Some(first) = details
+            .as_array()
+            .filter(|rows| rows.len() == 1)
+            .and_then(|rows| rows.first())
+            .filter(|row| row.as_object().is_some_and(|fields| !fields.is_empty()))
+        {
+            Ok(first.clone())
         } else {
             Err(Error::Response("movie details unavailable"))
         }

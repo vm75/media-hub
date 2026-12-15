@@ -2237,6 +2237,33 @@ test('episode menu confirms start from here before changing watch state and play
   await expect.poll(actions).toEqual([{ kind: 'startfrom', ...target }, { kind: 'series', ...target }]);
 });
 
+test('episode pointer long-press and remote long-press context menu open popup and dismiss cleanly on back', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  const episode = page.getByRole('button', { name: 'Real episode', exact: true });
+  const box = (await episode.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  const dialog = page.getByRole('dialog', { name: 'Real episode', exact: true });
+  await expect(dialog).toBeVisible();
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => (window as any).mediaHubBack())).toBe(true);
+  await expect(dialog).toHaveCount(0);
+
+  // Android RemoteWebView FLAG_LONG_PRESS fallback dispatches contextmenu(button: 0, detail: 0).
+  await episode.focus();
+  await episode.evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 0, detail: 0 })));
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => (window as any).mediaHubBack())).toBe(true);
+  await expect(dialog).toHaveCount(0);
+
+  // Subsequent normal click still plays the episode without being swallowed by held state.
+  await episode.click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) => r.path === '/api/v1/playback'))).toBe(true);
+});
+
 test('Continue Watching removal sends a dismissal instead of marking watched', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('region', {name:'Continue Watching'}).getByRole('button', {name:/Authorized test movie/}).click({button:'right'});
