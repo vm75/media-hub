@@ -185,6 +185,8 @@ class RemoteIntegration(unittest.TestCase):
                             return message["scope_id"]
                         scope = register(first, tv); second_scope = register(isolated, second)
                         target = {"client_id":tv["client_id"],"scope_id":scope}
+                        wrong_scope = tool("search_media", {"client_id":tv["client_id"],"scope_id":"stale-scope","query":"Movie"}, error=True)
+                        self.assertEqual(wrong_scope["error"],"profile_changed")
                         admin("remove_grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"])
                         self.assertEqual(tool("list_clients", token=other["token"])["clients"], [])
                         tool("search_media", {"client_id":second["client_id"],"scope_id":second_scope,"query":"Movie"},
@@ -215,6 +217,7 @@ class RemoteIntegration(unittest.TestCase):
                         self.assertEqual([episode["episode"] for episode in episodes], ["201", "202", "203"])
                         self.assertEqual(portal.trace, provider_trace, "remote catalog search must use cached data")
                         def command(name, args, expected_action, media, state, generation, position=0, muted=False):
+                            nonlocal active_lease
                             receipt = tool(name, args)
                             self.assertEqual(tool(name,args)["request_id"], receipt["request_id"])
                             msg = json.loads(first.recv(timeout=5))
@@ -223,7 +226,26 @@ class RemoteIntegration(unittest.TestCase):
                             self.assertEqual(msg["request_id"], receipt["request_id"])
                             first.send(json.dumps({"v":1,"type":"command_ack","request_id":msg["request_id"],"accepted":True}))
                             execute = json.loads(first.recv(timeout=5)); self.assertEqual(execute["type"],"execute")
+                            if expected_action == "play":
+                                selection = {"kind":"movie","id":media["id"]} if media["kind"]=="movie" else {
+                                    "kind":"series","id":media["id"],"season":media["season"],"episode":media["episode"]}
+                                lease_key = "remote:" + msg["request_id"]
+                                lease = request("/api/v1/playback", selection, token="a"*64, method="POST",
+                                                headers={"Idempotency-Key":lease_key})
+                                active_lease = lease["id"]
+                                self.assertEqual(lease["resume"],0)
+                                progress = request(f"/api/v1/playback/{active_lease}",
+                                    {"position":45,"duration":100,"played":40,"finished":False}, token="a"*64,
+                                    method="PUT",headers={"Idempotency-Key":lease_key})
+                                self.assertEqual(progress,{"updated":True})
+                                self.assertEqual(request("/api/v1/watch?kind=movie&id=7",token="a"*64)["position"],45)
                             snapshot(state, media, generation, position, muted)
+                            if expected_action == "stop":
+                                self.assertIsNotNone(active_lease)
+                                stopped_lease = active_lease
+                                self.assertEqual(request(f"/api/v1/playback/{stopped_lease}",token="a"*64,method="DELETE"),{"closed":True})
+                                active_lease = None
+                                with self.assertRaises(HTTPError): request(f"/api/v1/playback/{stopped_lease}",token="a"*64)
                             first.send(json.dumps({"v":1,"type":"command_result","request_id":msg["request_id"],
                                 "status":"succeeded","playback_generation":generation,"reason":"observed"}))
                             deadline = time.monotonic()+5
@@ -234,6 +256,7 @@ class RemoteIntegration(unittest.TestCase):
                                 self.assertLess(time.monotonic(),deadline); time.sleep(.1)
                             tool("get_command_status", {"request_id":msg["request_id"]},token=other["token"],error=True)
                         media = {"kind":"movie","id":"7"}
+                        active_lease = None
                         play_args = dict(target,media_id=movie["media_id"],media_type="movie",idempotency_key="movie")
                         command("play_media",play_args,"play",media,"playing",1,1000)
                         conflict = tool("play_media", dict(play_args, start="beginning"), error=True)
@@ -246,6 +269,9 @@ class RemoteIntegration(unittest.TestCase):
                             command("control_playback",args,action,media if action!="stop" else None,state,gen,pos,mute)
                         ep = {"kind":"series","id":"2","season":"102","episode":"201"}
                         command("play_next_episode",dict(target,series_id=show["series_id"],idempotency_key="next"),"play",ep,"playing",3,1000)
+                        self.assertIsNotNone(active_lease)
+                        self.assertEqual(request(f"/api/v1/playback/{active_lease}",token="a"*64,method="DELETE"),{"closed":True})
+                        active_lease = None
                         stale = tool("control_playback", dict(target, action="pause", playback_generation=1,
                                                                idempotency_key="stale-generation"), error=True)
                         self.assertEqual(stale["error"], "stale_selection")

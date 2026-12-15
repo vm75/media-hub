@@ -219,6 +219,9 @@ mod tests {
             ("Game of thrown","Game of Thrones"),("Breaking bed","Breaking Bad"),("Amelie","Amélie")] {
             assert!(rank(&normalize(q),&normalize(t)).is_some(),"{q} -> {t}");
         }
+        assert_eq!(rank(&normalize("Interstellar"),&normalize("Interstellar")).unwrap().1,"normalized_exact");
+        assert_eq!(rank(&normalize("Intersteller"),&normalize("Interstellar")).unwrap().1,"typo");
+        assert_eq!(rank(&normalize("Robert"),&normalize("Rupert")),Some((650,"phonetic")));
         assert!(rank("interstellar","breaking bad").is_none());
         assert_eq!(normalize("  東京！"),"東京");
     }
@@ -234,6 +237,9 @@ mod tests {
                 ('b','movie','4','Interstellar','{}');
             INSERT INTO membership VALUES('a','movie','1','open'),('a','movie','2','open'),('a','movie','3','hidden');").unwrap();
         db.exclude(profile,"movie","hidden",true).unwrap();
+        let visible=db.remote_titles(profile,"Interstellar",Some("movie"),None,10).unwrap();
+        assert_eq!(visible.items.iter().map(|item|item.id.as_str()).collect::<Vec<_>>(),["1","2"]);
+        assert!(!visible.items.iter().any(|item|item.id=="3"||item.id=="4"));
         let r=db.remote_titles(profile,"Intersteller",Some("movie"),None,1).unwrap();
         assert_eq!(r.items.len(),1);assert!(r.ambiguous);
         let r=db.remote_titles(profile,"Interstellar",Some("movie"),Some(2014),10).unwrap();
