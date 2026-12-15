@@ -762,7 +762,7 @@ test('remote settings start disabled and expose opt-in controls', async ({page})
     expect(new Set(positions).size).toBe(1);
     const nameInput = panel.getByRole('textbox', { name: 'TV name' });
     const saveName = panel.getByRole('button', { name: 'Save name' });
-    const [inputBox, saveBox] = await Promise.all([nameInput.boundingBox(), saveName.boundingBox()]);
+    const [inputBox, saveBox] = await Promise.all([panel.locator('.remote-name-field').boundingBox(), saveName.boundingBox()]);
     expect(inputBox).not.toBeNull(); expect(saveBox).not.toBeNull();
     expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
     expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
@@ -770,7 +770,7 @@ test('remote settings start disabled and expose opt-in controls', async ({page})
   await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
   await expect(page.getByText('Not connected', {exact:true})).toBeVisible();
   const nameInput = panel.getByRole('textbox', { name: 'TV name' });
-  const inputBackground = await nameInput.evaluate(node => getComputedStyle(node).backgroundColor);
+  const inputBackground = await panel.locator('.remote-name-field').evaluate(node => getComputedStyle(node).backgroundColor);
   expect(inputBackground).not.toBe('rgb(239, 239, 239)');
   await page.getByRole('button',{name:'Enable remote control'}).click();
   await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeVisible();

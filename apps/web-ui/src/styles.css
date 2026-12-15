@@ -1159,8 +1159,10 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .remote-settings .remote-row-title { display: block; margin: 0; font-size: 16px; font-weight: 650; line-height: 1.35; }
 .remote-settings .remote-row-description { display: block; margin: 5px 0 0; color: var(--muted); font-size: 13px; line-height: 1.4; }
 .remote-settings .remote-name-controls { display: flex; flex: 0 1 570px; min-width: 0; align-items: center; gap: 10px; margin-left: auto; }
-.remote-settings .remote-name-input { display: block; flex: 1; width: 0; min-width: 0; min-height: 48px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); color: var(--text); font-size: 16px; font-weight: 500; }
-.remote-settings .remote-name-input:focus-visible { border-color: var(--accent); outline: 2px solid color-mix(in srgb, var(--accent) 38%, transparent); outline-offset: 1px; }
+.remote-settings .remote-name-field { display: flex; flex: 1; width: 0; min-width: 0; min-height: 62px; flex-direction: column; justify-content: center; gap: 3px; padding: 7px 14px; border: 1px solid #3a455d; border-radius: 12px; background: #10141f; transition: border-color .15s ease, box-shadow .15s ease; }
+.remote-settings .remote-name-field > span { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .09em; line-height: 1.2; }
+.remote-settings .remote-name-input { display: block; width: 100%; min-width: 0; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 16px; font-weight: 550; line-height: 1.4; }
+.remote-settings .remote-name-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent); }
 .remote-settings .remote-setting-row > .button { flex: none; min-width: 190px; margin-left: 16px; }
 .remote-settings .button[aria-disabled="true"] { opacity: .58; cursor: default; }
 .remote-settings .remote-notice { max-width: 760px; line-height: 1.5; }
@@ -1177,6 +1179,7 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 @media (max-width: 520px) {
   .remote-settings .remote-setting-row { flex-direction: column; align-items: stretch; gap: 10px; }
   .remote-settings .remote-name-controls { width: 100%; flex-basis: auto; margin-left: 0; }
+  .remote-settings .remote-name-field { min-height: 60px; }
   .remote-settings .remote-name-controls > .button { min-width: 0; min-height: 46px; margin: 0; }
   .remote-settings .remote-setting-row > .button { min-height: 46px; margin: 0; align-self: flex-start; }
 }

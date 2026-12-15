@@ -2440,7 +2440,7 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
   await expect(panel.getByRole('heading', { name: 'Remote control is off' })).toBeVisible();
   await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
   const nameInput = panel.getByRole('textbox', { name: 'TV name' });
-  const nameInputStyle = await nameInput.evaluate(node => ({
+  const nameInputStyle = await panel.locator('.remote-name-field').evaluate(node => ({
     background: getComputedStyle(node).backgroundColor,
     color: getComputedStyle(node).color,
     borderRadius: getComputedStyle(node).borderRadius,
@@ -2455,7 +2455,7 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
     expect(new Set(positions).size).toBe(1);
     const nameInput = panel.getByRole('textbox', { name: 'TV name' });
     const saveName = panel.getByRole('button', { name: 'Save name' });
-    const [inputBox, saveBox] = await Promise.all([nameInput.boundingBox(), saveName.boundingBox()]);
+    const [inputBox, saveBox] = await Promise.all([panel.locator('.remote-name-field').boundingBox(), saveName.boundingBox()]);
     expect(inputBox).not.toBeNull(); expect(saveBox).not.toBeNull();
     expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
     expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
