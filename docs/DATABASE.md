@@ -102,3 +102,5 @@ The additive migration stores Android TV installation identities, owner binding 
 ## Schema v23 — remote title candidate index
 
 A title-only FTS5 trigram index is backfilled during migration and maintained by catalog insert, update and delete triggers. It supports bounded candidate retrieval without upstream requests. Remote ranking uses the existing profile membership and locked visibility policy before returning results; ordinary browsing is unchanged. No provider URLs or commands are copied into the index.
+
+Schema v24 records the last validated profile for each remote device. This is discovery metadata only and never grants access; the existing owner binding and explicit agent profile permission must still be checked.

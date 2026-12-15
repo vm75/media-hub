@@ -99,6 +99,7 @@ struct PortalRuntime {
     allowed_media_origins: Vec<String>,
     active_id: String,
     entries: Vec<PortalEntry>,
+    remote_revision: u64,
 }
 
 pub struct Portal {
@@ -376,6 +377,7 @@ impl Portal {
             allowed_media_origins,
             active_id,
             entries,
+            remote_revision: 0,
         };
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
@@ -417,6 +419,11 @@ impl Portal {
 
     pub(crate) fn archive_scope(&self) -> String {
         Self::active_entry(&self.read_runtime()).identity.clone()
+    }
+
+    pub(crate) fn remote_scope(&self)->(String,u64) {
+        let runtime=self.read_runtime();
+        (Self::active_entry(&runtime).identity.clone(),runtime.remote_revision)
     }
 
     pub fn artwork_base(&self) -> String {
@@ -581,6 +588,7 @@ impl Portal {
                 runtime.active_id = previous;
                 return Err(PortalConfigError::Storage);
             }
+            runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
             self.update_stream_limit(&runtime);
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;
@@ -670,7 +678,10 @@ impl Portal {
                 runtime.entries[index] = previous;
                 return Err(error);
             }
-            if active { self.update_stream_limit(&runtime); }
+            if active {
+                runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+                self.update_stream_limit(&runtime);
+            }
             if reconnect {
                 let _ = self.commands.send(Command::Disconnect);
                 state.connected = false;
@@ -717,7 +728,10 @@ impl Portal {
             runtime.active_id = previous_active;
             return Err(error);
         }
-        if was_active { self.update_stream_limit(&runtime); }
+        if was_active {
+            runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+            self.update_stream_limit(&runtime);
+        }
         if was_active && state.connected {
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;

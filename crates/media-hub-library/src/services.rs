@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 23 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 24 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -241,6 +241,12 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     if version < 23 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("remote-search-schema.sql"))?;
+        tx.commit()?;
+    }
+    if version < 24 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE remote_devices ADD COLUMN last_profile INTEGER REFERENCES profiles(id) ON DELETE SET NULL;
+            PRAGMA user_version=24;")?;
         tx.commit()?;
     }
     Ok(())
@@ -594,7 +600,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),23);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),24);
     }
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {
@@ -603,6 +609,7 @@ mod migration_tests {
         db.execute_batch("CREATE TABLE adult_overrides(account TEXT,target TEXT,id TEXT,protected INTEGER);
             INSERT INTO adult_overrides VALUES('account','category','adult',0);
             INSERT INTO parental_pin VALUES(1,'saved-pin-hash');
+            ALTER TABLE remote_devices DROP COLUMN last_profile;
             PRAGMA user_version=17;").unwrap();
         migrate(&db).unwrap();
         assert_eq!(db.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name='adult_overrides'",[],|r|r.get::<_,i64>(0)).unwrap(),0);

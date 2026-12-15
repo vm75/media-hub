@@ -11,6 +11,8 @@ pub struct RemoteDevice {
     pub owner_session: Option<[u8; 32]>,
     pub credential_digest: [u8; 32],
     pub generation: i64,
+    pub last_profile: Option<i64>,
+    pub last_seen: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,14 +36,45 @@ impl Library {
 
     pub fn remote_devices(&self) -> Result<Vec<RemoteDevice>> {
         let mut stmt = self.db.prepare(
-            "SELECT id,installation,label,owner_client,base_profile,owner_binding,owner_session,credential_digest,generation
+            "SELECT id,installation,label,owner_client,base_profile,owner_binding,owner_session,credential_digest,generation,last_profile,last_seen
              FROM remote_devices WHERE revoked IS NULL ORDER BY id LIMIT 128")?;
         let rows = stmt.query_map([], |r| Ok(RemoteDevice {
             id:r.get(0)?, installation:r.get(1)?, label:r.get(2)?, owner_client:r.get(3)?,
             base_profile:r.get(4)?, owner_binding:r.get(5)?, owner_session:r.get(6)?,
-            credential_digest:r.get(7)?, generation:r.get(8)?,
+            credential_digest:r.get(7)?, generation:r.get(8)?,last_profile:r.get(9)?,last_seen:r.get(10)?,
         }))?;
         rows.collect()
+    }
+
+    pub fn touch_remote_device(&self,id:&str,generation:i64,profile:i64)->Result<bool> {
+        self.db.execute("UPDATE remote_devices SET last_profile=?3,last_seen=unixepoch()
+            WHERE id=?1 AND generation=?2 AND revoked IS NULL",params![id,generation,profile]).map(|n|n==1)
+    }
+
+    pub fn rename_remote_device(&self,id:&str,generation:i64,label:&str)->Result<bool> {
+        self.db.execute("UPDATE remote_devices SET label=?3 WHERE id=?1 AND generation=?2 AND revoked IS NULL",
+            params![id,generation,label]).map(|n|n==1)
+    }
+
+    pub fn remote_agent_current(&self,id:&str,generation:i64)->Result<bool> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM remote_agents WHERE id=?1 AND generation=?2 AND revoked IS NULL)",
+            params![id,generation],|r|r.get(0))
+    }
+
+    pub fn remote_agent_labels(&self)->Result<Vec<(String,String)>> {
+        let mut stmt=self.db.prepare("SELECT id,label FROM remote_agents WHERE revoked IS NULL ORDER BY id LIMIT 128")?;
+        let rows=stmt.query_map([],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        rows.collect()
+    }
+
+    pub fn rotate_remote_agent(&self,id:&str,digest:&[u8;32])->Result<bool> {
+        self.db.execute("UPDATE remote_agents SET credential_digest=?2,generation=generation+1
+            WHERE id=?1 AND revoked IS NULL",params![id,&digest[..]]).map(|n|n==1)
+    }
+
+    pub fn remove_remote_permission(&self,agent:&str,device:&str,profile:i64)->Result<bool> {
+        self.db.execute("DELETE FROM remote_agent_grants WHERE agent=?1 AND device=?2 AND profile=?3",
+            params![agent,device,profile]).map(|n|n==1)
     }
 
     /// Generation and current digest are a compare-and-swap guard. The server
@@ -115,7 +148,7 @@ mod tests {
         let other=db.profile("other","Default").unwrap();
         let device=RemoteDevice { id:"tv1".into(),installation:"install1".into(),label:"TV".into(),
             owner_client:"client".into(),base_profile:profile,owner_binding:[1;32],owner_session:None,
-            credential_digest:[2;32],generation:1 };
+            credential_digest:[2;32],generation:1,last_profile:None,last_seen:None };
         assert!(db.insert_remote_device(&device).unwrap());
         let mut second=device.clone();
         second.id="tv2".into(); second.installation="install2".into(); second.credential_digest=[3;32];

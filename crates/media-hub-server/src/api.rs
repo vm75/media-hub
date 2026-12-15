@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, oneshot};
 
 pub fn router(app: Shared) -> Router {
-    Router::new()
+    let router=Router::new()
         .route("/api/v1/health", get(health))
         .route("/api/v1/login", post(crate::login::login).delete(crate::login::logout))
         .route("/api/v1/password", get(crate::login::password_status).put(crate::login::set_password))
@@ -65,8 +65,9 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))
         .route("/api/v1/playback", post(crate::sessions::start))
         .route("/api/v1/playback/{id}", get(crate::sessions::describe).put(crate::sessions::checkpoint).delete(crate::sessions::stop))
-        .route_layer(middleware::from_fn(log_slow_request))
-        .with_state(app)
+        ;
+    let router=if app.remote.settings.enabled {router.merge(crate::remote::routes())} else {router};
+    router.route_layer(middleware::from_fn(log_slow_request)).with_state(app)
 }
 
 // Record latency without logging bearer tokens, query strings, IDs or stream URLs.
@@ -255,7 +256,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
     Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true,
-        "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true})))
+        "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 
 async fn portals(State(app): State<Shared>, headers: HeaderMap) -> Result<Response> {

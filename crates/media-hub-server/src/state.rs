@@ -83,6 +83,7 @@ pub struct App {
     pub artwork: crate::artwork::ArtworkRelay,
     pub browser_media: Option<crate::browser_media::BrowserMedia>,
     pub sessions: crate::sessions::Sessions,
+    pub(crate) remote: crate::remote::Runtime,
     pub events: Events,
     pub shutdown: watch::Sender<bool>,
 }
@@ -93,18 +94,18 @@ impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
         let youtube = crate::youtube::Youtube::new(&config.database)?;
         let download_dir = std::env::var_os("MEDIA_HUB_DOWNLOAD_DIR").map(std::path::PathBuf::from);
-        Self::new_with_services(config, download_dir, youtube)
+        Self::new_with_services(config, download_dir, youtube, crate::remote::Settings::load()?)
     }
 
     // Fixture configuration is explicit. Never mutate process environment
     // while Rust tests run concurrently or reuse an operator's credentials.
     #[cfg(test)]
     pub(crate) fn new_for_test(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
-        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?)
+        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::remote::Settings::default())
     }
 
     fn new_with_services(config: Config, download_dir: Option<std::path::PathBuf>,
-        youtube: crate::youtube::Youtube) -> Result<Shared, String> {
+        youtube: crate::youtube::Youtube, remote_settings: crate::remote::Settings) -> Result<Shared, String> {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
@@ -144,6 +145,10 @@ impl App {
         let mut library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
         drop(migration);
         library.enable_server_favorites();
+        if remote_settings.mcp && library.remote_agents().map_err(|_|"Cannot read remote agent credentials")?.is_empty() {
+            return Err("MCP requires at least one provisioned remote agent".into());
+        }
+        let remote = crate::remote::Runtime::new(remote_settings)?;
         let mut grants = Vec::new();
         for client in config.clients {
             let key = &accounts[&client.account].0;
@@ -210,7 +215,7 @@ impl App {
         }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), Default::default())).collect();
-        Ok(Arc::new(Self { youtube, login, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, remote, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
@@ -269,6 +274,22 @@ impl App {
     pub fn session_current(&self, grant: &Grant) -> bool {
         grant.session_key.as_ref().is_none_or(|key| self.login.valid(key))
             && (grant.adult_session.is_none() || self.parental.current(grant))
+    }
+
+    /// Recover only a current enrolled owner's existing grant, with the
+    /// selected profile verified against that exact connection and locked.
+    pub(crate) async fn remote_owner_grant(&self, device:&media_hub_library::RemoteDevice, profile:i64)->Option<Grant> {
+        let mut grant=self.grants.iter().find(|g|g.client==device.owner_client && g.base_profile==device.base_profile)?.clone();
+        let binding=self.password_binding(&grant.client)?;
+        if !bool::from(binding.ct_eq(&device.owner_binding)) {return None}
+        grant.session_key=device.owner_session;
+        grant.adult_session=None;
+        if !self.session_current(&grant) {return None}
+        let (account,client,base)=(self.portal(&grant).key.clone(),grant.client.clone(),grant.base_profile);
+        let selected=self.reads.run(move |db|db.connection_profiles(&account,&client,base)).await.ok()?
+            .into_iter().find(|p|p.id==profile)?;
+        grant.profile=selected.id;grant.profile_name=selected.name;
+        Some(grant)
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {

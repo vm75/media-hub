@@ -49,6 +49,10 @@ async fn run() -> Result<(), String> {
         println!("{}", login::hash_password(&password)?);
         return Ok(());
     }
+    if path == "--remote-admin" {
+        let config_path=std::env::args_os().nth(2).ok_or("Usage: media-hub-server --remote-admin CONFIG.json")?;
+        return remote::operator::run(std::path::Path::new(&config_path));
+    }
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;
     let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
