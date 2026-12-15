@@ -45,7 +45,7 @@ internal object RemoteProtocol {
         require(!command.approved && value.getInt("v") == 1 && value.getString("type") == "execute" &&
             value.getString("request_id") == command.id && value.getString("scope_id") == command.scope)
         val remaining = value.getLong("remaining_ms")
-        require(remaining in 1..(if (command.action == "play") 45_000L else 5_000L))
+        require(remaining in 1L..(if (command.action == "play") 45_000L else 5_000L))
         command.expires = minOf(command.expires, command.ackAt + remaining)
         require(now < command.expires)
         command.approved = true

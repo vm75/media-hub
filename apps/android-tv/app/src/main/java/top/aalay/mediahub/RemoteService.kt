@@ -65,6 +65,7 @@ class RemoteService : Service() {
     private var state = idle()
     private var lastPublished = 0L
     private var error: String? = null
+    private var lastLaunchAllowed = false
     private var preparing = false
     private var changing = false
     private var stopped = false
@@ -98,7 +99,7 @@ class RemoteService : Service() {
         if (config == null) {
             preparing = true
             main.postDelayed({ if (preparing && config == null) { publishStatus(); stopSelf() } }, 15_000)
-            return START_NOT_STICKY
+            return START_STICKY
         }
         connect()
         return START_STICKY
@@ -109,7 +110,7 @@ class RemoteService : Service() {
         manager.createNotificationChannel(NotificationChannel("remote_control", "Remote playback control", NotificationManager.IMPORTANCE_LOW))
         val stop = PendingIntent.getService(this, 0, Intent(this, RemoteService::class.java).setAction("disable"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val open = PendingIntent.getActivity(this, 1, Intent(this, TvActivity::class.java),
+        val open = PendingIntent.getActivity(this, 1, Intent().setClassName(packageName, "$packageName.TvActivity"),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val notification = Notification.Builder(this, "remote_control")
             .setSmallIcon(android.R.drawable.ic_media_play).setContentTitle("Media Hub remote control")
@@ -125,7 +126,7 @@ class RemoteService : Service() {
         return JSONObject().put("enabled", c != null).put("connected", scope != null)
             .put("backgroundLaunch", launchAllowed()).put("name", c?.name ?: "")
             .put("deviceId", c?.device ?: "").put("boot", c?.boot ?: false)
-            .put("profileId", c?.profile ?: 0).put("error", error ?: JSONObject.NULL)
+            .put("profileId", c?.profile ?: 0).put("grantRef", c?.grantRef ?: "").put("error", error ?: JSONObject.NULL)
     }
     private fun publishStatus(value: JSONObject = status()) {
         runCatching { store.publish(value) }
@@ -163,7 +164,7 @@ class RemoteService : Service() {
                 val profile = data.getLong("profile")
                 hostResumed = data.getBoolean("resumed")
                 hostReady = data.getBoolean("ready") && hostResumed
-                if (ref == null || profile <= 0) { hostReady = false; return }
+                if (ref == null || profile <= 0) { hostReady = false; publishStatus(); return }
                 if (ref != c.grantRef) { disable(msg.replyTo, null); return }
                 if (profile != c.profile) {
                     if (!suspended) {
@@ -179,6 +180,7 @@ class RemoteService : Service() {
                     if (pending?.claimed == true) finish("unknown", "outcome_unknown")
                     setIdle("unavailable")
                 }
+                if (lastLaunchAllowed != launchAllowed() && socket != null && pending == null) closeSocket()
                 connect()
                 val launchId = data.getString("launchId")
                 val p = pending
@@ -301,6 +303,7 @@ class RemoteService : Service() {
     private fun connect() {
         val c = config ?: return
         if (stopped || suspended || changing || socket != null || retry != null) return
+        lastLaunchAllowed = launchAllowed()
         val req = Request.Builder().url(c.origin + "/api/v1/remote/ws")
             .header("Authorization", "Bearer " + c.token).build()
         socket = http.newWebSocket(req, object : WebSocketListener() {
@@ -362,9 +365,9 @@ class RemoteService : Service() {
                 snapshot(true); publishStatus()
             }
             "command" -> {
-                val current = scope ?: error("Unregistered")
+                val current = scope ?: throw IllegalArgumentException("Unregistered")
                 val now = SystemClock.elapsedRealtime()
-                val command = RemoteProtocol.command(value, current, now) ?: error("Invalid command")
+                val command = RemoteProtocol.command(value, current, now) ?: throw IllegalArgumentException("Invalid command")
                 seen.entries.removeAll { it.value <= now }
                 if (pending != null || awaitingCleanup != null || command.id in seen || seen.size >= 128 ||
                     !canExecute(command, beforeApproval = true)) {
@@ -385,13 +388,13 @@ class RemoteService : Service() {
                 else if (command.action == "play") {
                     if (!launchAllowed()) { finish("failed", "launch_blocked"); return }
                     try {
-                        startActivity(Intent(this, TvActivity::class.java)
+                        startActivity(Intent().setClassName(packageName, "$packageName.TvActivity")
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             .putExtra("remote_request", command.id))
                     } catch (_: Exception) { finish("failed", "launch_blocked") }
                 }
             }
-            else -> error("Unsupported message")
+            else -> throw IllegalArgumentException("Unsupported message")
         }
     }
     private fun canExecute(command: RemoteProtocol.Command, beforeApproval: Boolean): Boolean {
@@ -457,6 +460,7 @@ class RemoteService : Service() {
         val position = value.getLong("position_ms")
         val duration = value.getLong("duration_ms")
         require(position in 0..86_400_000L && duration in 0..86_400_000L)
+        if (awaitingCleanup != null && pending == null && kind == "idle" && media == null) awaitingCleanup = null
         val changed = epoch != nextEpoch || state.optJSONObject("media")?.toString() != media?.toString()
         if (changed) { generation++; epoch = nextEpoch }
         val transition = changed || state.optString("state") != kind || state.optBoolean("muted") != value.getBoolean("muted")

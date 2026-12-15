@@ -159,10 +159,11 @@ pub(crate) async fn upgrade(State(app):State<Shared>,headers:HeaderMap,ws:WebSoc
 #[serde(tag="type",rename_all="snake_case",deny_unknown_fields)]
 enum Incoming {
     Register{v:u8,profile_id:i64,app_version:String,capabilities:Vec<String>},
-    PlaybackState{v:u8,scope_id:String,sequence:u64,playback_generation:u64,state:String,muted:bool,position_ms:u64,duration_ms:u64,media:Option<Media>,#[serde(default)] ready:bool},
+    PlaybackState{v:u8,scope_id:String,sequence:u64,playback_generation:u64,state:String,muted:bool,position_ms:u64,duration_ms:u64,media:Option<Media>,#[serde(default="default_ready")] ready:bool},
     CommandAck{v:u8,request_id:String,accepted:bool},
     CommandResult{v:u8,request_id:String,status:String,playback_generation:Option<u64>,reason:Option<String>},
 }
+fn default_ready()->bool{true}
 fn capability(s:&str)->bool{matches!(s,"play"|"pause"|"resume"|"stop"|"mute"|"unmute"|"seek"|"background_launch")}
 async fn send(socket:&mut WebSocket,value:Value)->bool{
     tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Text(value.to_string().into()))).await.is_ok_and(|r|r.is_ok())
@@ -233,9 +234,8 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
                                 let Some(l)=registry.live.get_mut(&device.id) else{break};
                                 if l.target!=target{break}
                                 if l.playback.as_ref().is_some_and(|(old,_)|old.sequence>=sequence){break}
-                                let first=l.playback.is_none();
                                 l.playback=Some((playback,Instant::now()));
-                                if first||ready {registry.broker.ready(&target);}
+                                if ready {registry.broker.ready(&target);}
                             }
                             Incoming::CommandAck{v:1,request_id,accepted}=>{
                                 if !api::identifier(&request_id){break}
@@ -288,7 +288,17 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
             let allowed=authorization::action_current(&app,&target,&principal,&action).await.is_ok();
             let dispatched={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.dispatch(
                 &target,&id,allowed,Instant::now())};
-            if dispatched.is_some() && !send(&mut socket,wire_command(&target,&id,&action)).await{break}
+            if dispatched.is_some() {
+                let mut command=wire_command(&target,&id,&action);
+                if let Action::Play{selection,..}=&action {
+                    if let Ok(display)=lookup::display_selection(&app,&active,selection).await {
+                        if let Some(title)=display["title"].as_str() {
+                            command["payload"]["title"]=json!(title.chars().take(256).collect::<String>());
+                        }
+                    }
+                }
+                if !send(&mut socket,command).await{break}
+            }
         }
     }
     if remove(&app,&device.id,Some(&target.scope)) {

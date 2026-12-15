@@ -2,6 +2,7 @@ package top.aalay.mediahub
 
 import android.annotation.SuppressLint
 import android.graphics.Color
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -44,6 +45,7 @@ private const val PAGE = "$ORIGIN/assets/ui/index.html"
 @UnstableApi
 class TvActivity : ComponentActivity() {
     private val updates = TvUpdates(this)
+    private val remote by lazy { RemoteHost(this) }
     private var web: WebView? = null
     private lateinit var player: TvPlayer
     private lateinit var server: TvServer
@@ -52,6 +54,8 @@ class TvActivity : ComponentActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) remote.launchHint(intent.getStringExtra("remote_request"))
+        intent.removeExtra("remote_request")
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(10, 13, 20)) }
         setContentView(root)
         hideBars()
@@ -70,7 +74,7 @@ class TvActivity : ComponentActivity() {
         val video = layoutInflater.inflate(R.layout.video, root, false) as PlayerView
         video.visibility = View.INVISIBLE
         root.addView(video, FrameLayout.LayoutParams(1, 1))
-        server = TvServer(this)
+        server = TvServer(this, remote)
         player = TvPlayer(this, video, root, server::mediaPolicy)
         val bundled = WebViewAssetLoader.AssetsPathHandler(this)
         val assetName = Regex("assets/[a-zA-Z0-9_.-]+\\.(js|css|ttf|png)")
@@ -105,6 +109,7 @@ class TvActivity : ComponentActivity() {
                     )
 
                 override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    remote.resetUi()
                     player.resetPage()
                     server.disconnect()
                     server.releaseAll()
@@ -117,6 +122,7 @@ class TvActivity : ComponentActivity() {
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     Log.w(TAG, "WebView renderer exited: crashed=${detail.didCrash()}, priority=${detail.rendererPriorityAtExit()}")
                     if (web === view) {
+                        remote.resetUi()
                         player.resetPage()
                         server.disconnect()
                     server.releaseAll()
@@ -262,14 +268,22 @@ class TvActivity : ComponentActivity() {
         if (hasFocus) hideBars()
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        remote.launchHint(intent.getStringExtra("remote_request"))
+        intent.removeExtra("remote_request")
+    }
+
     override fun onResume() {
         super.onResume()
+        remote.resume()
         updates.resume()
         web?.onResume()
-        if (::player.isInitialized) player.foreground()
+        if (::player.isInitialized) player.foreground(!remote.hasLaunchHint())
     }
 
     override fun onPause() {
+        remote.pause()
         resetExitPrompt()
         if (::player.isInitialized) player.background()
         web?.onPause()
@@ -277,6 +291,7 @@ class TvActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        remote.close()
         if (::player.isInitialized) player.close()
         if (::server.isInitialized) server.close()
         destroyWebView()

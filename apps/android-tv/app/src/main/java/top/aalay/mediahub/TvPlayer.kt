@@ -330,10 +330,10 @@ internal class TvPlayer(private val activity: Activity, private val video: Playe
         player.playWhenReady = resumed && value
     }
 
-    fun foreground() {
+    fun foreground(allowResume: Boolean = true) {
         resumed = true
         if (active) {
-            setPlaying(resumePlayback)
+            setPlaying(allowResume && resumePlayback)
             handler.removeCallbacks(tick)
             handler.post(tick)
         }
