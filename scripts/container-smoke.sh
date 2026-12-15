@@ -16,7 +16,7 @@ project="mediahub-smoke-$$"
 export MEDIA_HUB_IMAGE=localhost/media-hub:smoke
 export MEDIA_HUB_ENV_FILE="$tmp/fixture.env"
 export MEDIA_HUB_BIND_ADDRESS=127.0.0.1
-export MEDIA_HUB_BIND_PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
+export MEDIA_HUB_BIND_PORT="$(uv run --no-project python -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')"
 printf 'MEDIA_HUB_TRACE=1\n' > "$MEDIA_HUB_ENV_FILE"
 compose() { "$engine" compose --env-file "$MEDIA_HUB_ENV_FILE" -p "$project" "$@"; }
 cleanup() { compose down -v --remove-orphans >/dev/null 2>&1 || true; rm -rf "$tmp"; }
