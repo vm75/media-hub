@@ -179,6 +179,22 @@ impl Library {
         Ok(RemoteTitles{items,ambiguous,candidate_limit_reached:exceeded})
     }
 
+    /// Freshness is conservative: all enabled real categories must have a
+    /// complete cached snapshot. Return no timestamp when nothing was cached.
+    pub fn remote_freshness(&mut self,profile:i64,kind:Option<&str>)->Result<(Option<i64>,bool)> {
+        self.with_parental_lock(true,|db|{
+            let adult=db.adult_category_visible_sql("c");
+            db.db.query_row(&format!("SELECT MIN(s.updated),COUNT(*)>0 AND
+                COALESCE(MIN(CASE WHEN s.complete=1 THEN 1 ELSE 0 END),0)=1
+                FROM profiles p JOIN categories c ON c.account=p.account
+                LEFT JOIN sync_state s ON s.account=c.account AND s.kind=c.kind AND s.category=c.id
+                WHERE p.id=?1 AND c.kind IN ('movie','series') AND (?2 IS NULL OR c.kind=?2)
+                AND c.id!='*' AND {adult} AND NOT EXISTS(SELECT 1 FROM exclusions x
+                WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.id)"),
+                params![profile,kind],|r|Ok((r.get(0)?,r.get(1)?)))
+        })
+    }
+
     pub fn remote_next_episode(&mut self,profile:i64,canonical_series:&str)->Result<RemoteNext> {
         self.with_parental_lock(true,|db| {
             if db.series_catalog_id(profile,canonical_series)?.is_none() {return Ok(RemoteNext::Inaccessible)}

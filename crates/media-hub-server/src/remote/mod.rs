@@ -3,6 +3,8 @@ pub(crate) mod broker;
 pub(crate) mod identity;
 pub(crate) mod operator;
 pub(crate) mod transport;
+pub(crate) mod lookup;
+pub(crate) mod authorization;
 use axum::{http::{header,HeaderMap,uri::Authority},routing::{get,post},Router};
 use crate::{api::Error,state::Shared};
 use std::sync::Mutex;
@@ -34,7 +36,8 @@ impl Settings {
     }
     pub fn check(&self,headers:&HeaderMap)->crate::api::Result<()> {
         if !self.enabled {return Err(Error::missing())}
-        let mut hosts=headers.get_all(header::HOST).iter();
+        let all_hosts=headers.get_all(header::HOST);
+        let mut hosts=all_hosts.iter();
         let matched=hosts.next().and_then(|v|v.to_str().ok()).zip(self.host.as_deref())
             .is_some_and(|(got,want)|got.eq_ignore_ascii_case(want));
         // Native clients and configured bearer agents do not send Origin.
@@ -61,7 +64,8 @@ impl Runtime {
 }
 
 pub(crate) fn bearer(headers:&HeaderMap)->crate::api::Result<&str>{
-    let mut all=headers.get_all(header::AUTHORIZATION).iter();
+    let values=headers.get_all(header::AUTHORIZATION);
+    let mut all=values.iter();
     let token=all.next().and_then(|v|v.to_str().ok()).and_then(|v|v.strip_prefix("Bearer "))
         .filter(|t|crate::config::valid_token(t)).ok_or_else(Error::unauthorized)?;
     if all.next().is_some() {return Err(Error::unauthorized())}

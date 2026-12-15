@@ -19,7 +19,7 @@ pub(crate) enum Selection {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag="action", rename_all="snake_case", deny_unknown_fields)]
 pub(crate) enum Action {
-    Play { selection:Selection },
+    Play { selection:Selection, next_series:Option<String> },
     Pause { generation:u64 },
     Resume { generation:u64 },
     Stop { generation:u64 },
@@ -56,6 +56,7 @@ pub(crate) struct Receipt {
 pub(crate) struct Target {
     pub device:String,
     pub scope:String,
+    pub profile:i64,
 }
 
 struct Record {
@@ -105,7 +106,7 @@ impl Broker {
         if let Some(old)=self.devices.get(&target.device) {
             if old.scope==target.scope {return Err("stale_selection");}
             let scope=old.scope.clone();
-            self.disconnect(&Target {device:target.device.clone(),scope},now);
+            self.disconnect(&Target {device:target.device.clone(),scope,profile:target.profile},now);
         }
         self.devices.insert(target.device,Device {scope:target.scope,queue:VecDeque::new(),active:None,ready:false});
         Ok(())
@@ -205,15 +206,41 @@ impl Broker {
     }
 
     pub fn result(&mut self,target:&Target,id:&str,succeeded:bool,now:Instant) -> bool {
+        self.finish_result(target,id,if succeeded {Phase::Succeeded} else {Phase::Failed},
+            if succeeded {None} else {Some("playback_error")},now)
+    }
+
+    pub fn finish_result(&mut self,target:&Target,id:&str,phase:Phase,reason:Option<&'static str>,now:Instant)->bool {
         self.reap(now);
         let Some(d)=self.devices.get_mut(&target.device) else{return false};
         if d.scope!=target.scope || d.active.as_deref()!=Some(id) {return false}
         let Some(r)=self.records.get_mut(id) else{return false};
         if r.phase!=Phase::Executing {return false}
-        r.finish(if succeeded {Phase::Succeeded} else {Phase::Failed},
-            if succeeded {None} else {Some("playback_error")},now);
+        if !matches!(phase,Phase::Succeeded|Phase::Failed|Phase::Cancelled|Phase::Unknown){return false}
+        r.finish(phase,reason,now);
         d.active=None;
+        if phase==Phase::Unknown {d.ready=false;}
         true
+    }
+
+    pub fn active_record(&mut self,target:&Target,id:&str,phase:Phase,now:Instant)->Option<(String,Action)> {
+        self.reap(now);
+        let d=self.devices.get(&target.device)?;
+        if d.scope!=target.scope || d.active.as_deref()!=Some(id) {return None}
+        let r=self.records.get(id)?;
+        (r.phase==phase).then(||(r.agent.clone(),r.action.clone()))
+    }
+
+    pub fn executing(&mut self,id:&str,now:Instant)->Option<(String,Target,Action)> {
+        self.reap(now);
+        let r=self.records.get(id)?;
+        (r.phase==Phase::Executing).then(||(r.agent.clone(),r.target.clone(),r.action.clone()))
+    }
+
+    pub fn record_target(&mut self,agent:&str,id:&str,now:Instant)->Option<Target> {
+        self.reap(now);
+        let r=self.records.get(id)?;
+        (r.agent==agent).then(||r.target.clone())
     }
 
     pub fn status(&mut self,agent:&str,id:&str,now:Instant) -> Option<Receipt> {
@@ -263,7 +290,7 @@ impl Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn target(scope:&str)->Target {Target{device:"tv".into(),scope:scope.into()}}
+    fn target(scope:&str)->Target {Target{device:"tv".into(),scope:scope.into(),profile:1}}
     fn action()->Action {Action::Pause{generation:1}}
     fn setup(now:Instant)->(Broker,Target) {
         let mut b=Broker::default(); let t=target("scope"); b.register(t.clone(),now).unwrap(); assert!(b.ready(&t)); (b,t)

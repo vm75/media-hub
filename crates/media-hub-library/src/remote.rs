@@ -46,6 +46,11 @@ impl Library {
         rows.collect()
     }
 
+    pub fn remote_device_current(&self,id:&str,generation:i64)->Result<bool> {
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM remote_devices WHERE id=?1 AND generation=?2 AND revoked IS NULL)",
+            params![id,generation],|r|r.get(0))
+    }
+
     pub fn touch_remote_device(&self,id:&str,generation:i64,profile:i64)->Result<bool> {
         self.db.execute("UPDATE remote_devices SET last_profile=?3,last_seen=unixepoch()
             WHERE id=?1 AND generation=?2 AND revoked IS NULL",params![id,generation,profile]).map(|n|n==1)

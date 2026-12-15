@@ -7,7 +7,7 @@ use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use std::{collections::HashMap,sync::Arc,time::{Duration,Instant}};
 use tokio::sync::Notify;
-use super::{broker::{Action,Broker,Target},identity};
+use super::{broker::{Action,Broker,Phase,Selection,Target},identity,authorization,lookup};
 
 const FRAME:usize=64*1024;
 const STALE:Duration=Duration::from_secs(90);
@@ -22,7 +22,7 @@ pub(crate) struct Media {
     pub episode:Option<String>,
 }
 impl Media {
-    fn valid(&self)->bool {
+    pub(crate) fn valid(&self)->bool {
         api::identifier(&self.id) && match self.kind.as_str(){
             "movie"=>self.season.is_none()&&self.episode.is_none(),
             "series"=>self.season.as_deref().is_some_and(api::identifier)&&self.episode.as_deref().is_some_and(api::identifier),
@@ -70,10 +70,10 @@ pub(crate) struct Registry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Enrollment {installation:String,label:String}
+pub(crate) struct Enrollment {installation:String,label:String}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rename {label:String}
+pub(crate) struct Rename {label:String}
 fn label(s:&str)->bool{!s.trim().is_empty()&&s.len()<=128&&!s.chars().any(char::is_control)}
 fn valid_installation(s:&str)->bool{s.len()==36&&s.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')}
 pub(crate) async fn enroll(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<Enrollment>)->Result<Json<Value>>{
@@ -137,18 +137,21 @@ pub(crate) async fn rename(State(app):State<Shared>,headers:HeaderMap,Json(input
     if let Some(live)=app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).live.get_mut(&id){live.device.label=name;}
     Ok(Json(json!({"ok":true})))
 }
-pub(crate) fn remove(app:&Shared,id:&str,scope:Option<&str>){
+pub(crate) fn remove(app:&Shared,id:&str,scope:Option<&str>)->bool{
     let mut registry=app.remote.registry.lock().unwrap_or_else(|e|e.into_inner());
     if registry.live.get(id).is_some_and(|l|scope.is_none_or(|s|s==l.target.scope)) {
         if let Some(l)=registry.live.remove(id){
             registry.broker.disconnect(&l.target,Instant::now());
             l.notify.notify_one();
+            return true;
         }
     }
+    false
 }
 pub(crate) async fn upgrade(State(app):State<Shared>,headers:HeaderMap,ws:WebSocketUpgrade)->Result<Response>{
     let _permit=app.remote.requests.try_acquire().map_err(|_|Error::busy())?;
     let device=authenticate_device(&app,&headers).await?;
+    drop(_permit);
     Ok(ws.max_frame_size(FRAME).max_message_size(FRAME).on_upgrade(move|socket|session(app,device,socket)))
 }
 
@@ -156,17 +159,17 @@ pub(crate) async fn upgrade(State(app):State<Shared>,headers:HeaderMap,ws:WebSoc
 #[serde(tag="type",rename_all="snake_case",deny_unknown_fields)]
 enum Incoming {
     Register{v:u8,profile_id:i64,app_version:String,capabilities:Vec<String>},
-    PlaybackState{v:u8,scope_id:String,sequence:u64,playback_generation:u64,state:String,muted:bool,position_ms:u64,duration_ms:u64,media:Option<Media>},
+    PlaybackState{v:u8,scope_id:String,sequence:u64,playback_generation:u64,state:String,muted:bool,position_ms:u64,duration_ms:u64,media:Option<Media>,#[serde(default)] ready:bool},
     CommandAck{v:u8,request_id:String,accepted:bool},
-    CommandResult{v:u8,request_id:String,status:String,playback_generation:Option<u64>},
+    CommandResult{v:u8,request_id:String,status:String,playback_generation:Option<u64>,reason:Option<String>},
 }
 fn capability(s:&str)->bool{matches!(s,"play"|"pause"|"resume"|"stop"|"mute"|"unmute"|"seek"|"background_launch")}
 async fn send(socket:&mut WebSocket,value:Value)->bool{
     tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Text(value.to_string().into()))).await.is_ok_and(|r|r.is_ok())
 }
 async fn current(app:&Shared,live:&Live)->bool{
-    let rows=match app.reads.run(|db|db.remote_devices()).await{Ok(r)=>r,Err(_)=>return false};
-    if !rows.iter().any(|d|d.id==live.device.id&&d.generation==live.device.generation){return false}
+    let (id,generation)=(live.device.id.clone(),live.device.generation);
+    if !app.reads.run(move|db|db.remote_device_current(&id,generation)).await.unwrap_or(false){return false}
     let Some(grant)=app.remote_owner_grant(&live.device,live.grant.profile).await else{return false};
     app.portal(&grant).remote_scope()==live.portal
 }
@@ -184,7 +187,7 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
     if app_version.is_empty()||app_version.len()>32||capabilities.len()>8||!capabilities.iter().all(|s|capability(s)){return}
     let Some(grant)=app.remote_owner_grant(&device,profile_id).await else{return};
     let Ok(scope)=identity::secret() else{return};
-    let target=Target{device:device.id.clone(),scope};
+    let target=Target{device:device.id.clone(),scope,profile:profile_id};
     let notify=Arc::new(Notify::new());
     let live=Live{device:device.clone(),target:target.clone(),portal:app.portal(&grant).remote_scope(),grant,
         capabilities,playback:None,seen:Instant::now(),notify:notify.clone()};
@@ -210,7 +213,7 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
             _=notify.notified()=>{},
             _=tick.tick()=>{
                 if ping.elapsed()>=HEARTBEAT {
-                    if tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Ping(Vec::new().into()))).await.is_err(){break}
+                    if !tokio::time::timeout(Duration::from_secs(2),socket.send(Message::Ping(Vec::new().into()))).await.is_ok_and(|r|r.is_ok()){break}
                     ping=Instant::now();
                 }
             },
@@ -222,7 +225,7 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
                     Message::Text(text)=>{
                         let Ok(message)=serde_json::from_str::<Incoming>(&text) else{break};
                         match message {
-                            Incoming::PlaybackState{v:1,scope_id,sequence,playback_generation,state,muted,position_ms,duration_ms,media}=>{
+                            Incoming::PlaybackState{v:1,scope_id,sequence,playback_generation,state,muted,position_ms,duration_ms,media,ready}=>{
                                 if scope_id!=target.scope{break}
                                 let playback=Playback{sequence,playback_generation,state,muted,position_ms,duration_ms,media};
                                 if !playback.valid(){break}
@@ -230,13 +233,40 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
                                 let Some(l)=registry.live.get_mut(&device.id) else{break};
                                 if l.target!=target{break}
                                 if l.playback.as_ref().is_some_and(|(old,_)|old.sequence>=sequence){break}
+                                let first=l.playback.is_none();
                                 l.playback=Some((playback,Instant::now()));
-                                registry.broker.ready(&target);
+                                if first||ready {registry.broker.ready(&target);}
                             }
-                            // Command messages are integrated by the broker adapter
-                            // once the delivery/observed-state protocol is wired.
-                            Incoming::CommandAck{v:1,request_id,accepted}=>{let _=(request_id,accepted);break}
-                            Incoming::CommandResult{v:1,request_id,status,playback_generation}=>{let _=(request_id,status,playback_generation);break}
+                            Incoming::CommandAck{v:1,request_id,accepted}=>{
+                                if !api::identifier(&request_id){break}
+                                let record={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.active_record(
+                                    &target,&request_id,Phase::Dispatched,Instant::now())};
+                                if let Some((principal,action))=record {
+                                    let allowed=accepted && authorization::action_current(&app,&target,&principal,&action).await.is_ok();
+                                    let remaining={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.ack(
+                                        &target,&request_id,accepted,allowed,Instant::now())};
+                                    if let Some(remaining_ms)=remaining {
+                                        if !send(&mut socket,json!({"v":1,"type":"execute","request_id":request_id,
+                                            "scope_id":target.scope,"remaining_ms":remaining_ms})).await{break}
+                                    }
+                                }
+                            }
+                            Incoming::CommandResult{v:1,request_id,status,playback_generation,reason}=>{
+                                if !api::identifier(&request_id){break}
+                                let mut registry=app.remote.registry.lock().unwrap_or_else(|e|e.into_inner());
+                                let Some((_,action))=registry.broker.active_record(&target,&request_id,Phase::Executing,Instant::now()) else{continue};
+                                let observed=registry.live.get(&device.id).and_then(|l|l.playback.as_ref())
+                                    .is_some_and(|(p,t)|t.elapsed()<Duration::from_secs(5) && playback_generation==Some(p.playback_generation)
+                                        && outcome_observed(p,&action));
+                                let (phase,reason)=match status.as_str(){
+                                    "succeeded" if observed=>(Phase::Succeeded,None),
+                                    "succeeded"|"unknown"=>(Phase::Unknown,Some("outcome_unknown")),
+                                    "cancelled"=>(Phase::Cancelled,Some("command_cancelled")),
+                                    "failed"=>(Phase::Failed,Some(safe_reason(reason.as_deref()))),
+                                    _=>break,
+                                };
+                                registry.broker.finish_result(&target,&request_id,phase,reason,Instant::now());
+                            }
                             _=>break,
                         }
                     }
@@ -253,8 +283,56 @@ async fn session(app:Shared,device:RemoteDevice,mut socket:WebSocket){
             if !current(&app,&active).await{break}
             validated=Instant::now();
         }
+        let next={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.next(&target,Instant::now())};
+        if let Some((id,principal,action))=next {
+            let allowed=authorization::action_current(&app,&target,&principal,&action).await.is_ok();
+            let dispatched={app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).broker.dispatch(
+                &target,&id,allowed,Instant::now())};
+            if dispatched.is_some() && !send(&mut socket,wire_command(&target,&id,&action)).await{break}
+        }
     }
-    remove(&app,&device.id,Some(&target.scope));
-    let d=device.clone();
-    let _=app.store.run(move|db|db.touch_remote_device(&d.id,d.generation,profile_id)).await;
+    if remove(&app,&device.id,Some(&target.scope)) {
+        let d=device.clone();
+        let _=app.store.run(move|db|db.touch_remote_device(&d.id,d.generation,profile_id)).await;
+    }
+}
+
+pub(crate) fn get_live(app:&Shared,device:&str)->Option<Live>{
+    app.remote.registry.lock().unwrap_or_else(|e|e.into_inner()).live.get(device)
+        .filter(|l|l.seen.elapsed()<STALE).cloned()
+}
+
+fn wire_command(target:&Target,id:&str,action:&Action)->Value{
+    let (name,payload)=match action {
+        Action::Play{selection:Selection::Movie{id,beginning},..}=>("play",json!({"kind":"movie","id":id,
+            "start":if *beginning{"beginning"}else{"resume"}})),
+        Action::Play{selection:Selection::Episode{id,season,episode,beginning},..}=>("play",json!({"kind":"series","id":id,
+            "season":season,"episode":episode,"start":if *beginning{"beginning"}else{"resume"}})),
+        Action::Pause{generation}=>("pause",json!({"playback_generation":generation})),
+        Action::Resume{generation}=>("resume",json!({"playback_generation":generation})),
+        Action::Stop{generation}=>("stop",json!({"playback_generation":generation})),
+        Action::Mute{generation}=>("mute",json!({"playback_generation":generation})),
+        Action::Unmute{generation}=>("unmute",json!({"playback_generation":generation})),
+        Action::Seek{generation,position_ms}=>("seek",json!({"playback_generation":generation,"position_ms":position_ms})),
+    };
+    json!({"v":1,"type":"command","scope_id":target.scope,"request_id":id,"action":name,"payload":payload})
+}
+fn safe_reason(reason:Option<&str>)->&'static str{
+    match reason {
+        Some("launch_blocked")=>"launch_blocked",Some("portal_busy")=>"portal_busy",
+        Some("playback_active")=>"playback_active",Some("profile_changed")=>"profile_changed",
+        Some("stale_selection")=>"stale_selection",Some("no_active_player")=>"no_active_player",
+        Some("command_timeout")=>"command_timeout",_=>"playback_error",
+    }
+}
+fn outcome_observed(p:&Playback,action:&Action)->bool{
+    match action {
+        Action::Play{selection,..}=>p.state=="playing"&&p.position_ms>0&&p.media.as_ref().is_some_and(|m|lookup::matches_media(selection,m)),
+        Action::Pause{generation}=>p.state=="paused"&&p.playback_generation==*generation,
+        Action::Resume{generation}=>p.state=="playing"&&p.playback_generation==*generation,
+        Action::Stop{..}=>p.state=="idle"&&p.media.is_none(),
+        Action::Mute{generation}=>p.muted&&p.playback_generation==*generation,
+        Action::Unmute{generation}=>!p.muted&&p.playback_generation==*generation,
+        Action::Seek{generation,position_ms}=>p.position_ms.abs_diff(*position_ms)<=2000&&p.playback_generation==*generation,
+    }
 }
