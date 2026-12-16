@@ -298,19 +298,25 @@ Implement the following subphases in order, using the shared React UI and platfo
   - Publish the production image to GHCR and Docker Hub as vm75/media-hub and the signed APK to GitHub Releases only on stable semantic version tags. Provide release signing, deployment and Google OAuth production-publishing instructions.
   - Acceptance: verify native `cargo run` and regression tests without a container runtime; verify automatic `.env` loading and equivalent settings in both execution modes, Docker Compose and Podman Compose including rootless operation, build/start/stop/restart, writable persistent volumes, data retention and absence of secrets in images/logs. Record any platform-specific prerequisites or limitations.
 
-#### A5.6 — Authenticated MCP server
+#### A5.6 — Authenticated MCP server (accepted December 16, 2026)
+
+Owner-confirmed complete. See the [verification record](A5.6-VERIFICATION.md); outstanding release checks carry forward to A6 without blocking milestone acceptance.
 
 - Separate milestone following A5.5, with independent implementation and acceptance.
 - MCP: provide an authenticated server-side Model Context Protocol interface reusing existing application services for catalog browsing/search, favorites, watch history, watched/Watch Next actions and supported playback controls. Enforce account/profile scope, parental restrictions, and existing playback lease limits; distinguish read-only operations from explicit mutations. Do not expose provider secrets, raw tokens or unauthorized media URLs. Document supported tools, configuration and client setup; do not introduce a second media library or player.
 - Acceptance: verify authorized tool discovery and operations, rejected unauthenticated and out-of-scope requests, parental restrictions, profile isolation, playback lease enforcement, and regression tests. Document setup and remaining limitations.
 
-#### A5.7 — Playback hardening and conditional desktop wrapper
+#### A5.7 — Playback hardening and conditional desktop wrapper (accepted December 15, 2026)
+
+Owner-confirmed complete on December 16. See the [hardening record](A5.7-HARDENING.md); remaining qualification checks carry forward to A6. A desktop wrapper remains conditional, not a required deliverable.
 
 - Investigate browser playback compatibility, missing artwork and authorized multi-client/provider concurrency limits. Keep the current single-stream guard until verified. Resolve or document findings before deciding whether a desktop wrapper is needed.
 - Only if browser playback investigation demonstrates an unresolved limitation, evaluate a minimal wrapper with a suitable media adapter. Reuse the same UI and server; do not revive separate native desktop development. Skip if browser playback suffices.
 - Acceptance: record browser compatibility, artwork source/relay/cache findings, authorized concurrency and real-device playback results; pass applicable regression tests. Document the wrapper decision and verify the wrapper if implemented.
 
-#### A5.8 — Local Library
+#### A5.8 — Local Library (deferred indefinitely)
+
+Not a prerequisite for A6 or a scheduled feature. The following scope is retained only for possible future reconsideration.
 
 - Support server-local Jellyfin-organized folders, multiple user-configured libraries, existing per-folder metadata and artwork, and incremental scans. Do not require a Jellyfin server. Support authorized playback on both clients; preserve user files.
 
@@ -331,14 +337,14 @@ Targets below are proposed engineering budgets, not measured results. Adjust onl
 | Playback | Hardware decoding where device/codec supports it; test 1080p and supported 4K inputs, startup, seek, buffering, tracks, subtitle rendering, aspect, fullscreen and audio sync. |
 | Protocol | All existing Python/Rust regression suites plus new differential fixtures and authorized smoke tests; no unapproved request differences. |
 | API/storage | Contract tests, permissions, isolation, migration, idempotency, cancellation, stale events, restart and partial failures. |
-| Transfers/library | Restart queue, scan unavailable roots, range/seek playback, cancellation, removal without accidental deletion. |
+| Transfers/library | Restart queue, range/seek playback, cancellation, removal without accidental deletion. Local Library root-scan checks are deferred with A5.8. |
 | Reliability | Extended real-device session and channel switching with stable memory, no orphaned playback leases and no unreleased provider links. |
 
 CI: keep the current Rust checks and existing Python regression suite; add server-only build/test and generated contract checks; shared UI type-check/build and Playwright tests; Android build/lint/instrumentation; browser playback and interaction checks. Use real Chromecast and supported browsers for playback acceptance. Never put real portal credentials or production data in CI.
 
 ## 13. Immediate next tasks
 
-1. Qualify A5.2a from accepted A5.2, following the scope in section 11 and the roadmap.
+1. Proceed to A6 release qualification; carry forward documented outstanding checks from earlier milestones. Do not schedule A5.8 unless the owner explicitly reopens it.
 2. Reuse the production shared UI, Rust server and mockup; verify both clients with appropriate tests.
 3. Record capability limitations and new defects in [known issues](KNOWN-ISSUES.md), without broad UI refactoring.
 4. Follow the [roadmap](ROADMAP.md) for the subsequent phases.
