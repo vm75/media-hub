@@ -1152,3 +1152,27 @@ mod tests {
         assert_eq!(q(&l, b).len(), 1);
     }
 }
+
+#[cfg(test)]
+mod catalog_namespace_tests {
+    use super::*;
+    #[test]
+    fn provider_profiles_preserve_identity_and_do_not_share_state() {
+        let mut db=Library::open(":memory:").unwrap();
+        let p=db.profile("logical","Default").unwrap();
+        let owner=db.establish_catalog_owner("logical",Some("a")).unwrap();
+        assert_eq!(owner.as_deref(),Some("a"));
+        let a=catalog_namespace("logical","a",owner.as_deref());
+        let b=catalog_namespace("logical","b",owner.as_deref());
+        assert_ne!(a,b);
+        let pa=db.catalog_profile("logical",&a,p).unwrap();
+        let pb=db.catalog_profile("logical",&b,p).unwrap();
+        assert_eq!(pa,p);
+        assert_ne!(pa,pb);
+        assert_eq!(db.catalog_profile("logical",&b,p).unwrap(),pb);
+        assert_eq!(db.profile_account(pb).unwrap(),b);
+        assert_eq!(db.establish_catalog_owner("logical",Some("b")).unwrap(),owner);
+        assert_eq!(db.establish_catalog_owner("ambiguous",None).unwrap(),None);
+        assert_eq!(db.establish_catalog_owner("ambiguous",Some("a")).unwrap(),None);
+    }
+}

@@ -407,8 +407,10 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
     let locked=grant.adult_session.is_none();
     let kind=q.kind.as_deref().map(api::kind).transpose()?.map(kind_name);
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search_kind(grant.catalog_profile(), &q.q, limit, q.offset,kind)))
+    let profile = grant.catalog_profile();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search_kind(profile, &q.q, limit, q.offset,kind)))
         .await.map_err(|_| Error::internal())?;
+    if !app.catalog_current(&grant) { return Err(Error::missing()); }
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
     Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, &artwork_base, &portal)).collect::<Vec<_>>(),"limit":limit})))
@@ -475,8 +477,10 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
 pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
     let locked=grant.adult_session.is_none();
-    let rows=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries(grant.catalog_profile(),None,true,200,0)))
+    let profile = grant.catalog_profile();
+    let rows=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries(profile,None,true,200,0)))
         .await.map_err(|_|Error::internal())?;
+    if !app.catalog_current(&grant) { return Err(Error::missing()); }
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
     Ok(Json(json!(rows.into_iter().map(|r| api::entry(&app, r, &artwork_base, &portal)).collect::<Vec<_>>())))
@@ -531,7 +535,6 @@ async fn favorite_work(app: &Shared, grant: &Grant, kind: media_hub_providers::s
 pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: media_hub_providers::stalker::Kind) -> Result<bool> {
     let _trace=media_hub_core::diagnostics::Span::new("favorites.reconcile");
     media_hub_core::diagnostics::log(format_args!("favorites reconcile kind={}",kind_name(kind)));
-    let portal=app.portal(grant);
     let account=grant.catalog_account().to_owned();
     let vod=kind!=media_hub_providers::stalker::Kind::Live;
     let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))

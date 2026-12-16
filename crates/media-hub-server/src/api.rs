@@ -931,13 +931,15 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     let kind = kind_name(kind(&query.kind)?);
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let locked=grant.adult_session.is_none();
+    let profile = grant.catalog_profile();
     let (row,hidden,tracked,progress) = app.reads.run(move |db| {
-        let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.catalog_profile(),kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
-        let hidden=kind=="series" && db.watch_next_hidden(grant.catalog_profile(),&crate::media::series_id(&row))?;
-        let tracked=kind=="series" && db.watch_next_tracked(grant.catalog_profile(),&crate::media::series_id(&row))?;
-        let progress=db.resume_progress(grant.catalog_profile(),kind,&query.id)?;
+        let Some(row)=db.with_parental_lock(locked,|db|db.entry(profile,kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
+        let hidden=kind=="series" && db.watch_next_hidden(profile,&crate::media::series_id(&row))?;
+        let tracked=kind=="series" && db.watch_next_tracked(profile,&crate::media::series_id(&row))?;
+        let progress=db.resume_progress(profile,kind,&query.id)?;
         Ok(Some((row,hidden,tracked,progress)))
     }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    if !app.catalog_current(&grant) { return Err(Error::missing()); }
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
     let mut value=entry_with_extras(&app,row,&artwork_base,&portal,progress,None);

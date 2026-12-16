@@ -90,3 +90,21 @@ test('abandoned browse reads cancel transport and can be retried', async () => {
   await api.catalog('movie', 0, '1');
   expect(requests).toBe(3);
 });
+
+
+test('category invalidation retains unrelated warm indexes and pages', async () => {
+  const api = new ServerApi({ async request() { return { status: 200, data: { items: [] } }; } });
+  const a = await api.catalogIndex('movie', 'a', 'name', true);
+  const b = await api.catalogIndex('movie', 'b', 'name', true);
+  const all = await api.catalogIndex('movie', '', 'name', true);
+  const tv = await api.catalogIndex('series', 'a', 'name', true);
+  await api.catalog('movie', 0, 'a');
+  await api.catalog('movie', 0, 'b');
+  api.invalidate('catalog', undefined, { kind: 'movie', category: 'a' });
+  expect(await api.catalogIndex('movie', 'a', 'name', true)).not.toBe(a);
+  expect(await api.catalogIndex('movie', 'b', 'name', true)).toBe(b);
+  expect(await api.catalogIndex('movie', '', 'name', true)).not.toBe(all);
+  expect(await api.catalogIndex('series', 'a', 'name', true)).toBe(tv);
+  expect(api.hasBrowsePage('movie', 'a', 'name', true, 0, 100)).toBe(false);
+  expect(api.hasBrowsePage('movie', 'b', 'name', true, 0, 100)).toBe(true);
+});

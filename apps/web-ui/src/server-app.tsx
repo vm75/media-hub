@@ -178,7 +178,7 @@ function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
     const kind=key.split(':')[0];
     catalogScopes[key]=(catalogScopes[key]??0)+1;
     if(key.includes(':')) {
-      catalogScopes[kind+':all']=(catalogScopes[kind+':all']??0)+1;
+      catalogScopes[kind+':*']=(catalogScopes[kind+':*']??0)+1;
     }
   }
   const bumpFavorites = topics.has('favorites');
@@ -509,7 +509,13 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       if (event.topic === 'parental') {
         if (api.isAdultUnlocked()) { api.clearAdultSession(); parentalChanged(false); return; }
       }
-      if (event.topic === 'portals') { setIdentityRevision(value => value + 1); }
+      if (event.topic === 'portals') {
+        api.clearAdultSession();
+        lastLiveChannels.clear();
+        parentalChanged(false);
+        setIdentityRevision(value => value + 1);
+        return;
+      }
       if (event.topic === 'profiles') { setIdentityRevision(value => value + 1); return; }
       api.invalidate(event.topic, event.item, event.catalog_scope);
       const scope=event.catalog_scope;
@@ -1396,7 +1402,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   }, [full]);
   const catalogRevision = (kind === 'live' ? revisions.liveCatalog : kind === 'movie' ? revisions.movieCatalog : revisions.seriesCatalog)
     + (revisions.catalogScopes[kind]??0)
-    + (revisions.catalogScopes[kind+':'+(category && category!=='favorites'?encodeURIComponent(category):'all')]??0);
+    + (revisions.catalogScopes[kind+':'+(category && category!=='favorites'?encodeURIComponent(category):'*')]??0);
   const capabilities = useLoad('browse-capabilities', 0, () => api.capabilities());
   const indexKey=JSON.stringify([prefKey,kind,category,sort,pinFavorites,revisions.parental,revisions.portals]);
   const index = useLoad(indexKey,catalogRevision,signal=>api.catalogIndex(kind,category,sort,pinFavorites,signal),
@@ -1469,7 +1475,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
   const query=category==='favorites'?'':fallbackQuery;
-  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query]), catalogRevision, limit,
+  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query,revisions.parental,revisions.portals]), catalogRevision, limit,
     offset => !query && api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
     async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
       : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact);
