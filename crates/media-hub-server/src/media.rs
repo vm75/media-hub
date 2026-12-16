@@ -9,8 +9,9 @@ use tokio::sync::oneshot;
 
 pub async fn visible(app: &Shared, grant: &Grant, kind: &str, id: &str) -> Result<Entry> {
     if !api::identifier(id) { return Err(Error::invalid()); }
+    if !app.catalog_current(grant){return Err(Error::missing());}
     let locked=grant.adult_session.is_none();
-    let (profile, kind, id) = (grant.profile, kind.to_owned(), id.to_owned());
+    let (profile, kind, id) = (grant.catalog_profile(), kind.to_owned(), id.to_owned());
     app.reads.run(move |db| db.with_parental_lock(locked,|db|db.entry(profile, &kind, &id)))
         .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)
 }
@@ -28,7 +29,7 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
-    let scope = portal.archive_scope();
+    let scope = grant.catalog_scope().0.clone();
     let key = (scope.clone(),row.item.kind.clone(),row.item.id.clone());
     portal.metadata.run(key, load_details(app,grant,row,scope)).await
 }
@@ -38,7 +39,7 @@ async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> R
     let artwork_base = portal.artwork_base();
     let mut acquired = None;
     let mut connection = loop {
-        let (account, kind, id) = (portal.key.clone(), row.item.kind.clone(), row.item.id.clone());
+        let (account, kind, id) = (grant.catalog_account().to_owned(), row.item.kind.clone(), row.item.id.clone());
         let cached = app.reads.run(move |db| db.cached_metadata(&account, &kind, &id))
             .await.map_err(|_| Error::internal())?;
         if let Some(raw) = cached {
@@ -53,7 +54,7 @@ async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> R
         if let Some(guard) = acquired { break guard; }
         media_hub_core::diagnostics::log(format_args!("details cache miss"));
         acquired = Some(portal.lock().await?);
-        if scope != portal.archive_scope() { return Err(Error::missing()); }
+        if portal.remote_scope()!=*grant.catalog_scope() || scope != portal.archive_scope() { return Err(Error::missing()); }
     };
     tokio::spawn(async move {
         let kind = row.item.kind.clone();
@@ -61,12 +62,12 @@ async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> R
         let catalog_artwork = api::entry_artwork(&row.item.raw, &artwork_base);
 
         // The persistent metadata cache was checked above. Report actual connection errors.
-        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
+        portal.connect(&mut connection, grant.catalog_profile()).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
-        portal.commands.send(Command::DetailsReply(grant.profile, row, reply)).map_err(|_| Error::portal())?;
+        portal.commands.send(Command::DetailsReply(grant.catalog_profile(), row, reply)).map_err(|_| Error::portal())?;
         let text = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         drop(connection);
-        let account = portal.key.clone();
+        let account = grant.catalog_account().to_owned();
         let cached = app.store.run(move |db| db.cached_metadata(&account, &kind, &id))
             .await.map_err(|_| Error::internal())?;
         let artwork = cached.and_then(|raw| api::entry_artwork(&raw, &artwork_base)).or(catalog_artwork);
@@ -81,13 +82,13 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     let grant = api::auth(&app, &headers).await?;
     visible(&app, &grant, "live", &q.id).await?;
     let portal = app.portal(&grant);
-    let (account, channel) = (portal.key.clone(), q.id.clone());
+    let (account, channel) = (grant.catalog_account().to_owned(), q.id.clone());
     let cached = app.reads.run(move |db| db.guide(&account, &channel))
         .await.map_err(|_| Error::internal())?;
     if !q.force && cached.as_ref().is_some_and(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
         return Ok(Json(guide_json(cached.expect("fresh guide"))));
     }
-    let scope = portal.archive_scope();
+    let scope = grant.catalog_scope().0.clone();
     let result = portal.epg.run((scope.clone(),q.id.clone(),q.force),
         refresh_epg(app,grant,q,scope.clone())).await;
     match result {
@@ -107,19 +108,19 @@ async fn refresh_epg(app_for_task: Shared, grant: Grant, q: EpgQuery, scope: Str
     // Tuning often owns the session when the guide opens. Queue behind it,
     // including explicit retries, and let navigation cancel the pending ticket.
     let mut connection = portal.lock().await?;
-    if scope != portal.archive_scope() { return Err(Error::missing()); }
+    if portal.remote_scope()!=*grant.catalog_scope() || scope != portal.archive_scope() { return Err(Error::missing()); }
     tokio::spawn(async move {
         if !q.force {
-            let (account, channel) = (portal.key.clone(), q.id.clone());
+            let (account, channel) = (grant.catalog_account().to_owned(), q.id.clone());
             let cached = app_for_task.reads.run(move |db| db.guide(&account, &channel))
                 .await.map_err(|_| Error::internal())?;
             if let Some(g) = cached.filter(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
                 return Ok(Json(guide_json(g)));
             }
         }
-        portal.connect(&mut connection, grant.profile).await.map_err(Error::provider_failure)?;
+        portal.connect(&mut connection, grant.catalog_profile()).await.map_err(Error::provider_failure)?;
         let (reply, done) = oneshot::channel();
-        portal.commands.send(Command::Epg { account: portal.key.clone(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
+        portal.commands.send(Command::Epg { account: grant.catalog_account().to_owned(), channel: q.id, force:q.force, reply }).map_err(|_| Error::portal())?;
         let g = done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
         Ok(Json(guide_json(g)))
     }).await.map_err(|_| Error::internal())?
@@ -148,7 +149,7 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let grant = api::auth(&app,&headers).await?;
     archive_channel(&app, &grant, &q.id).await?;
     let portal = app.portal(&grant);
-    let scope = portal.archive_scope();
+    let scope = grant.catalog_scope().0.clone();
     let key = (scope.clone(), q.id.clone(), q.date.clone());
     let cached=cached_archive(&app,&scope,&q).await?;
     if !q.force {
@@ -179,12 +180,12 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
 async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQuery, background: bool,
     mut connection: crate::scheduler::Guard<crate::portals::Connection>) -> Result<Value> {
     let portal=app.portal(grant);
-    if portal.archive_scope()!=scope { return Err(Error::missing()); }
+    if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope()!=scope { return Err(Error::missing()); }
     if !q.force {
         if let Some((value,true))=cached_archive(app,scope,&q).await? {return Ok(value);}
     }
     let mut pages = Default::default();
-    let profile = grant.profile;
+    let profile = grant.catalog_profile();
     let rows = loop {
         let worker = portal.clone();
         let (channel, date) = (q.id.clone(), q.date.clone());
@@ -203,7 +204,7 @@ async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQue
         };
         drop(connection);
         connection = if background { portal.background_lock().await } else { portal.lock().await? };
-        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
     };
     let value=json!({"items":rows.into_iter().map(|p|json!({"id":p.id,"title":p.title,"start":p.start,"end":p.end})).collect::<Vec<_>>()});
     let (scope,id,date,payload)=(scope.to_owned(),q.id,q.date,value.to_string());
@@ -237,7 +238,7 @@ pub(crate) async fn archive_program(
             }).await?
         }
     };
-    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
     let item = value["items"].as_array().and_then(|items| items.iter().find(|item| item["id"] == program))
         .ok_or_else(Error::missing)?;
     Ok(media_hub_providers::stalker::ArchiveProgram {
@@ -266,8 +267,8 @@ async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Op
 
 async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>) -> Result<Vec<media_hub_library::SeriesNode>> {
     let portal = app.portal(grant);
-    let scope = portal.archive_scope();
-    if let Some(list) = cached_series_list(app, &portal.key, movie, season).await? {
+    let scope = grant.catalog_scope().0.clone();
+    if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
         return Ok(list);
     }
     let read = season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned()));
@@ -275,12 +276,12 @@ async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Op
         let mut pages = Box::default();
         loop {
             let mut connection = portal.lock().await?;
-            if portal.archive_scope() != scope { return Err(Error::missing()); }
-            if let Some(list) = cached_series_list(app, &portal.key, movie, season).await? {
+            if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
+            if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
                 return Ok(list.len());
             }
             let worker = portal.clone();
-            let profile = grant.profile;
+            let profile = grant.catalog_profile();
             let movie = movie.to_owned();
             let season = season.map(str::to_owned);
             let step = crate::scheduler::run_page(async move {
@@ -296,14 +297,14 @@ async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Op
             }
         }
     }).await?;
-    if portal.archive_scope() != scope { return Err(Error::missing()); }
-    cached_series_list(app, &portal.key, movie, season).await?.ok_or_else(Error::missing)
+    if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
+    cached_series_list(app, grant.catalog_account(), movie, season).await?.ok_or_else(Error::missing)
 }
 
 pub(crate) async fn playback_episode(app: &Shared, grant: &Grant, movie: String, season: String, id: String) -> Result<(media_hub_core::Episode, String)> {
     let portal = app.portal(grant);
-    let scope = portal.archive_scope();
-    let (account, m, s, e) = (portal.key.clone(), movie.clone(), season.clone(), id.clone());
+    let scope = grant.catalog_scope().0.clone();
+    let (account, m, s, e) = (grant.catalog_account().to_owned(), movie.clone(), season.clone(), id.clone());
     let cached = app.reads.run(move |db| db.cached_series_episode(&account, &m, &s, &e))
         .await.map_err(|_| Error::internal())?;
     let node = if let Some(node) = cached {
@@ -314,7 +315,7 @@ pub(crate) async fn playback_episode(app: &Shared, grant: &Grant, movie: String,
         ensure_series_list(app, grant, &movie, Some(&season)).await?
             .into_iter().find(|entry| entry.id == id).ok_or_else(Error::missing)?
     };
-    if portal.archive_scope() != scope { return Err(Error::missing()); }
+    if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
     Ok((media_hub_core::Episode { movie, season, id, number: node.number }, node.title))
 }
 
@@ -327,13 +328,13 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
-    let mut status = series_status(&app, grant.profile, &id).await?;
+    let mut status = series_status(&app, grant.catalog_profile(), &id).await?;
     let mut refresh_failed = false;
     if !status.complete {
         // Complete cold or partially populated hierarchies using the same
         // worker and persistence as an explicit refresh.
         match refresh_series(app.clone(), grant.clone(), id.clone(), true).await {
-            Ok(_) => status = series_status(&app, grant.profile, &id).await?,
+            Ok(_) => status = series_status(&app, grant.catalog_profile(), &id).await?,
             Err(error) if status.episodes.is_empty() => return Err(error),
             Err(_) => refresh_failed = true,
         }
@@ -346,10 +347,10 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
 
 pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_incomplete: bool) -> Result<usize> {
     let portal = app.portal(&grant);
-    let scope = portal.archive_scope();
+    let scope = grant.catalog_scope().0.clone();
     portal.series.run((scope.clone(), id.clone(), SeriesRead::Hierarchy), async {
         let connection = portal.lock().await?;
-        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
         sync_hierarchy(app, grant, id, only_if_incomplete, connection).await
     }).await
 }
@@ -359,14 +360,14 @@ async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplet
     let portal = app.portal(&grant);
     if only_if_incomplete {
         // Another client may have completed the hierarchy while we waited.
-        let status = series_status(&app, grant.profile, &id).await?;
+        let status = series_status(&app, grant.catalog_profile(), &id).await?;
         if status.complete { return Ok(status.episodes.len()); }
     }
-    let scope = portal.archive_scope();
-    let profile = grant.profile;
+    let scope = grant.catalog_scope().0.clone();
+    let profile = grant.catalog_profile();
     let mut sync = Box::default();
     loop {
-        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
         let worker = portal.clone();
         let series = id.clone();
         let events = app.events.clone();
@@ -406,7 +407,7 @@ pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
     let locked=grant.adult_session.is_none();
     let kind=q.kind.as_deref().map(api::kind).transpose()?.map(kind_name);
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search_kind(grant.profile, &q.q, limit, q.offset,kind)))
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search_kind(grant.catalog_profile(), &q.q, limit, q.offset,kind)))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
@@ -430,13 +431,13 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     media_hub_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
     let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
     let locked=grant.adult_session.is_none();
-    let account = portal.key.clone();
+    let account = grant.catalog_account().to_owned();
     let kind_filter = q.kind.clone();
     let (rows, progresses, season_counts) = app.reads.run(move |db| {
-        let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, kind_filter.as_deref(), false, limit, q.offset, sort))?;
+        let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.catalog_profile(), kind_filter.as_deref(), false, limit, q.offset, sort))?;
         let movie_ids=rows.iter().filter(|r|r.item.kind=="movie").map(|r|r.item.id.clone()).collect::<Vec<_>>();
         let series_ids=rows.iter().filter(|r|r.item.kind=="series").map(series_id).collect::<Vec<_>>();
-        let progresses=db.resume_progresses_for_ids(grant.profile,"movie",&movie_ids)?;
+        let progresses=db.resume_progresses_for_ids(grant.catalog_profile(),"movie",&movie_ids)?;
         let season_counts=db.cached_season_counts_for_ids(&account,&series_ids)?;
         Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
     }).await.map_err(|_| Error::internal())?;
@@ -461,8 +462,8 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
     let portal = app.portal(&grant);
     let locked=grant.adult_session.is_none();
     let changed = app.store.run(move |db| {
-        if db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&q.id))?.is_none(){return Ok(false);}
-        db.favorite(grant.profile,kind,&q.id,q.value)?;
+        if db.with_parental_lock(locked,|db|db.entry(grant.catalog_profile(),kind,&q.id))?.is_none(){return Ok(false);}
+        db.favorite(grant.catalog_profile(),kind,&q.id,q.value)?;
         events.publish_item(grant.account, grant.profile, "favorites", kind, q.id);
         Ok::<_,rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
@@ -474,7 +475,7 @@ pub async fn favorite(State(app): State<Shared>, headers: HeaderMap, Json(q): Js
 pub async fn portal_favorites(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant=api::auth(&app,&headers).await?;
     let locked=grant.adult_session.is_none();
-    let rows=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries(grant.profile,None,true,200,0)))
+    let rows=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.server_favorite_entries(grant.catalog_profile(),None,true,200,0)))
         .await.map_err(|_|Error::internal())?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
@@ -493,7 +494,7 @@ pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap
         let portal=app.portal(&grant);
         let events=app.events.clone();
         app.store.run(move |db| {
-            db.favorite(grant.profile,kind_name(kind),&id,!row.favorite)?;
+            db.favorite(grant.catalog_profile(),kind_name(kind),&id,!row.favorite)?;
             events.publish_item(grant.account, grant.profile, "favorites", kind_name(kind), id);
             Ok::<_,rusqlite::Error>(())
         }).await.map_err(|_|Error::internal())?;
@@ -506,19 +507,19 @@ pub async fn refresh_portal_favorites(State(app):State<Shared>,headers:HeaderMap
 
 async fn favorite_work(app: &Shared, grant: &Grant, kind: media_hub_providers::stalker::Kind, background: bool) -> Result<(usize,bool)> {
     let portal = app.portal(grant);
-    let scope = portal.archive_scope();
+    let scope = grant.catalog_scope().0.clone();
     let mut work = Box::default();
     let mut first = true;
     loop {
         let mut connection = if !background { portal.lock().await? }
             else if first { portal.try_background_lock().ok_or_else(Error::busy)? }
             else { portal.background_lock().await };
-        if portal.archive_scope() != scope { return Err(Error::missing()); }
+        if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
         first = false;
-        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
+        portal.connect(&mut connection,grant.catalog_profile()).await.map_err(Error::provider_failure)?;
         let (reply,done) = oneshot::channel();
         portal.commands.send(Command::ReconcileFavorites {
-            account: portal.key.clone(), default_profile: background.then_some(grant.base_profile), kind, work, reply,
+            account: grant.catalog_account().to_owned(), default_profile: background.then_some(grant.catalog_base_profile()), kind, work, reply,
         }).map_err(|_| Error::portal())?;
         work = match done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
             Ok(done) => return Ok(done),
@@ -531,13 +532,13 @@ pub(crate) async fn reconcile_once(app: &Shared, grant: &Grant, kind: media_hub_
     let _trace=media_hub_core::diagnostics::Span::new("favorites.reconcile");
     media_hub_core::diagnostics::log(format_args!("favorites reconcile kind={}",kind_name(kind)));
     let portal=app.portal(grant);
-    let account=portal.key.clone();
+    let account=grant.catalog_account().to_owned();
     let vod=kind!=media_hub_providers::stalker::Kind::Live;
     let importing=app.reads.run(move |db| db.needs_favorite_import(&account,vod))
         .await.map_err(|_|Error::internal())?;
     let result = favorite_work(app,grant,kind,true).await.map(|(_,complete)|complete);
     if importing {
-        let account=portal.key.clone();
+        let account=grant.catalog_account().to_owned();
         if app.reads.run(move |db| db.needs_favorite_import(&account,vod)).await == Ok(false) {
             app.events.publish(grant.account.clone(),Some(grant.base_profile),"favorites");
         }
@@ -559,10 +560,11 @@ pub async fn maintain_favorites(app: Shared, grant: Grant) {
             _=tokio::time::sleep(delay)=>{},
         }
         if *shutdown.borrow() { break; }
+        let Ok(bound)=app.bind_catalog(grant.clone()).await else{continue;};
         let mut complete=true;
         for kind in [media_hub_providers::stalker::Kind::Movie,media_hub_providers::stalker::Kind::Live] {
             if *shutdown.borrow() { return; }
-            match reconcile_once(&app,&grant,kind).await {
+            match reconcile_once(&app,&bound,kind).await {
                 Ok(done)=>complete &= done,
                 Err(_)=>{ complete=false; media_hub_core::diagnostics::log(format_args!("portal favorites sync deferred")); }
             }

@@ -194,7 +194,7 @@ pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
     if let Some(token)=headers.get("x-adult-session").and_then(|v|v.to_str().ok()){
         grant.adult_session=app.parental.authorize(&grant,token);
     }
-    Ok(grant)
+    app.bind_catalog(grant).await
 }
 
 async fn scoped(app: &Shared, headers: &HeaderMap, id: &str) -> Result<Grant> {
@@ -393,7 +393,7 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let locked=grant.adult_session.is_none();
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.cached_categories(grant.profile, kind)))
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.cached_categories(grant.catalog_profile(), kind)))
         .await.map_err(|_| Error::internal())?;
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
@@ -403,7 +403,7 @@ async fn catalog_counts(State(app): State<Shared>, headers: HeaderMap, Query(que
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let locked=grant.adult_session.is_none();
-    let counts = app.count_reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.profile, kind))).await.map_err(|_| Error::internal())?;
+    let counts = app.count_reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.catalog_profile(), kind))).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"all": counts.all, "favorites": counts.favorites, "categories": counts.categories})))
 }
 
@@ -418,10 +418,10 @@ async fn category_visibility(State(app): State<Shared>, headers: HeaderMap, Json
     let events = app.events.clone();
     let locked=grant.adult_session.is_none();
     let updated = app.store.run(move |db| {
-        if !db.with_parental_lock(locked,|db|db.cached_categories(grant.profile, kind))?.iter().any(|row| row.id == input.id) {
+        if !db.with_parental_lock(locked,|db|db.cached_categories(grant.catalog_profile(), kind))?.iter().any(|row| row.id == input.id) {
             return Ok(false);
         }
-        db.exclude(grant.profile, kind, &input.id, input.hidden)?;
+        db.exclude(grant.catalog_profile(), kind, &input.id, input.hidden)?;
         events.publish(grant.account, Some(grant.profile), "catalog");
         Ok::<_, rusqlite::Error>(true)
     }).await.map_err(|_| Error::internal())?;
@@ -470,13 +470,14 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     diagnostics::log(format_args!("catalog order sort={sort:?} pin_favorites={pin}"));
     let locked=grant.adult_session.is_none();
     let portal = app.portal(&grant);
-    let account = portal.key.clone();
+    let account = grant.catalog_account().to_owned();
+    let profile=grant.catalog_profile();
     let (rows, progresses, season_counts) = app.reads.run(move |db| {
-        let rows = db.with_parental_lock(locked,|db|db.server_catalog(grant.profile, kind, query.category.as_deref(),
+        let rows = db.with_parental_lock(locked,|db|db.server_catalog(profile, kind, query.category.as_deref(),
             &query.q, limit, query.offset, sort, pin))?;
         let progresses = if kind == "movie" {
             let ids: Vec<_> = rows.iter().map(|row| row.item.id.clone()).collect();
-            db.resume_progresses_for_ids(grant.profile, kind, &ids)?
+            db.resume_progresses_for_ids(profile, kind, &ids)?
         } else { Default::default() };
         let season_counts = if kind == "series" {
             let ids: Vec<_> = rows.iter().map(crate::media::series_id).collect();
@@ -484,6 +485,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         } else { Default::default() };
         Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
     }).await.map_err(|_| Error::internal())?;
+    if !app.catalog_current(&grant){return Err(stale_catalog());}
     let artwork_base = portal.artwork_base();
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
@@ -533,8 +535,8 @@ async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query
     let pin=q.pin_favorites.unwrap_or(true);
     let locked=grant.adult_session.is_none();
     let portal=app.portal(&grant);
-    let scope=portal.remote_scope();
-    let profile=grant.profile;
+    let scope=grant.catalog_scope().clone();
+    let profile=grant.catalog_profile();
     let category=q.category;
     let revision_scope=scope.clone();
     let result=app.reads.run(move |db| {
@@ -561,9 +563,9 @@ async fn catalog_items(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<C
     let pin=q.pin_favorites.unwrap_or(true);
     let locked=grant.adult_session.is_none();
     let portal=app.portal(&grant);
-    let scope=portal.remote_scope();
-    let profile=grant.profile;
-    let account=portal.key.clone();
+    let scope=grant.catalog_scope().clone();
+    let profile=grant.catalog_profile();
+    let account=grant.catalog_account().to_owned();
     let revision_scope=scope.clone();
     let result=app.reads.run(move |db| {
         let Some(snapshot)=db.with_parental_lock(locked,|db|db.server_catalog_snapshot(profile,kind,q.category.as_deref(),sort,pin,Some(&q.ids)))?
@@ -616,9 +618,9 @@ async fn adjacent_live_channel(State(app): State<Shared>, headers: HeaderMap, Qu
     let adjacent = app.reads.run(move |db| {
         let mut rows = db.with_parental_lock(locked, |db| {
             if query.category.as_deref() == Some("favorites") {
-                db.server_favorite_entries_sorted(grant.profile, Some("live"), false, u32::MAX, 0, sort)
+                db.server_favorite_entries_sorted(grant.catalog_profile(), Some("live"), false, u32::MAX, 0, sort)
             } else {
-                db.server_catalog(grant.profile, "live", query.category.as_deref(), "", u32::MAX, 0, sort, query.pin_favorites.unwrap_or(true))
+                db.server_catalog(grant.catalog_profile(), "live", query.category.as_deref(), "", u32::MAX, 0, sort, query.pin_favorites.unwrap_or(true))
             }
         })?;
         if let Some(filter) = query.filter {
@@ -641,7 +643,7 @@ async fn adjacent_live_channel(State(app): State<Shared>, headers: HeaderMap, Qu
 async fn authorize_catalog_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<&str>)->Result<()> {
     if let Some(id)=category {
         if id=="*"||!identifier(id){return Err(Error::invalid());}
-        let (id,profile,locked)=(id.to_owned(),grant.profile,grant.adult_session.is_none());
+        let (id,profile,locked)=(id.to_owned(),grant.catalog_profile(),grant.adult_session.is_none());
         let visible=app.reads.run(move |db|db.with_parental_lock(locked,|db|db.cached_categories(profile,kind_name(kind))))
             .await.map_err(|_|Error::internal())?;
         if !visible.iter().any(|row|row.id==id&&!row.hidden){return Err(Error::missing());}
@@ -661,7 +663,7 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
 
 async fn refresh_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>,background:bool,refresh_live:bool,notify:bool,required:bool)->Result<usize>{
     let portal=app.portal(grant);
-    let scope=portal.remote_scope();
+    let scope=grant.catalog_scope().clone();
     let key=(scope.0.clone(),scope.1,kind_name(kind),category.clone());
     if background && portal.catalog_jobs.cooling_down(&key){return Err(Error::busy());}
     let _demand=required.then(||portal.catalog_jobs.require(key.clone()));
@@ -696,8 +698,8 @@ async fn refresh_categories(app:&Shared,portal:&Portal,grant:&Grant,kind:Kind,ba
     if portal.remote_scope()!=scope{return Err(Error::missing());}
     if !portal.catalog_jobs.demanded(job_key){return Err(Error::catalog_canceled());}
     let owner=app.portal(grant);
-    let key=portal.key.clone();
-    let profile=grant.profile;
+    let key=grant.catalog_account().to_owned();
+    let profile=grant.catalog_profile();
     let rows=crate::scheduler::run_page(async move{
         owner.connect(&mut guard,profile).await.map_err(Error::provider_failure)?;
         let(reply,result)=oneshot::channel();
@@ -706,7 +708,7 @@ async fn refresh_categories(app:&Shared,portal:&Portal,grant:&Grant,kind:Kind,ba
         drop(guard);
         Ok(rows)
     }).await?;
-    let (key,account,profile,events)=(portal.key.clone(),grant.account.clone(),grant.profile,app.events.clone());
+    let (key,account,profile,events)=(grant.catalog_account().to_owned(),grant.account.clone(),grant.catalog_profile(),app.events.clone());
     let owner=app.portal(grant);
     app.store.run(move|db|owner.with_catalog_scope(&scope,||{
         let rows=db.register_catalog_categories(&key,&scope.0,profile,kind_name(kind),rows)?;
@@ -721,7 +723,7 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
     let _trace = diagnostics::Span::new("catalog.refresh_items");
     diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
     let scope=(job_key.0.clone(),job_key.1);
-    let key=portal.key.clone();
+    let key=grant.catalog_account().to_owned();
     let kind_text=kind_name(kind);
     let mut pages=Box::default();
     if kind!=Kind::Live {
@@ -731,12 +733,12 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
             if let Some(restored)=media_hub_providers::stalker::CatalogPages::restore(&checkpoint,raw,kind){
                 pages=Box::new(restored);
             } else {
-                let (key,identity,category)=(portal.key.clone(),scope.0.clone(),category.clone());
+                let (key,identity,category)=(grant.catalog_account().to_owned(),scope.0.clone(),category.clone());
                 app.store.run(move |db|db.discard_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
             }
         } else {
             // Expired checkpoints may still have staging rows.
-            let (key,identity,category)=(portal.key.clone(),scope.0.clone(),category.clone());
+            let (key,identity,category)=(grant.catalog_account().to_owned(),scope.0.clone(),category.clone());
             app.store.run(move |db|db.discard_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
         }
     }
@@ -754,7 +756,7 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
         let owner=app.portal(grant);
         let account=key.clone();
         let id=category.clone();
-        let profile=grant.profile;
+        let profile=grant.catalog_profile();
         let response=crate::scheduler::run_page(async move {
             owner.connect(&mut guard,profile).await.map_err(Error::provider_failure)?;
             let (reply,result)=oneshot::channel();
@@ -830,7 +832,7 @@ async fn sync(State(app):State<Shared>,headers:HeaderMap,input:Option<Json<SyncI
     }
     authorize_catalog_scope(&app,&grant,kind,input.category.as_deref()).await?;
     let portal=app.portal(&grant);
-    let scope=portal.remote_scope();
+    let scope=grant.catalog_scope().clone();
     let key=(scope.0,scope.1,kind_name(kind),input.category.clone());
     let (id,job,created)=portal.catalog_jobs.admit(&grant,key,input.intent.as_deref().unwrap_or("refresh"))?;
     let status=job.status();
@@ -854,7 +856,7 @@ async fn sync_status(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<St
     authorize_catalog_scope(&app,&grant,kind,job.key.3.as_deref()).await?;
     let mut status=job.status();
     if let Some(category)=job.key.3.clone(){
-        let (profile,locked,key)=(grant.profile,grant.adult_session.is_none(),portal.key.clone());
+        let (profile,locked,key)=(grant.catalog_profile(),grant.adult_session.is_none(),grant.catalog_account().to_owned());
         let (available,complete)=app.reads.run(move |db|db.with_parental_lock(locked,|db|{
             let counts=db.catalog_counts(profile,kind_name(kind))?;
             Ok::<_,rusqlite::Error>((counts.categories.get(&category).copied().unwrap_or(0),db.category_synced(&key,kind_name(kind),&category)?))
@@ -893,24 +895,25 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
         let _trace = diagnostics::Span::new("catalog.background_sync");
         let mut shutdown = app.shutdown.subscribe();
         if *shutdown.borrow() { return; }
+        let Ok(grant)=app.bind_catalog(grant).await else{return;};
         tokio::select! {
             _ = shutdown.changed() => {},
             _ = async {
-                let scope=portal.remote_scope();
+                let scope=grant.catalog_scope().clone();
                 let _=app.store.run(|db|db.prune_catalog_scans()).await;
                 for kind in [Kind::Live,Kind::Movie,Kind::Series]{
                     if portal.remote_scope()!=scope{return;}
-                    let (account,identity)=(portal.key.clone(),scope.0.clone());
+                    let (account,identity)=(grant.catalog_account().to_owned(),scope.0.clone());
                     let categories_fresh=app.reads.run(move|db|db.catalog_categories_fresh(&account,&identity,kind_name(kind))).await.unwrap_or(false);
                     if !categories_fresh{
                         let _=refresh_scope(&app,&grant,kind,None,true,false,true,true).await;
                     }
-                    let account=portal.key.clone();
+                    let account=grant.catalog_account().to_owned();
                     let rows=app.reads.run(move|db|db.enabled_catalog_categories(&account,kind_name(kind))).await.unwrap_or_default();
                     let mut refresh_live=kind==Kind::Live;
                     for category in rows{
                         if portal.remote_scope()!=scope{return;}
-                        let (account,id)=(portal.key.clone(),category.clone());
+                        let (account,id)=(grant.catalog_account().to_owned(),category.clone());
                         if app.reads.run(move|db|db.category_fresh(&account,kind_name(kind),&id)).await.unwrap_or(false){continue;}
                         if refresh_scope(&app,&grant,kind,Some(category),true,refresh_live,true,true).await.is_ok(){refresh_live=false;}
                     }
@@ -929,10 +932,10 @@ async fn watch(State(app): State<Shared>, headers: HeaderMap, Query(query): Quer
     if !identifier(&query.id) { return Err(Error::invalid()); }
     let locked=grant.adult_session.is_none();
     let (row,hidden,tracked,progress) = app.reads.run(move |db| {
-        let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.profile,kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
-        let hidden=kind=="series" && db.watch_next_hidden(grant.profile,&crate::media::series_id(&row))?;
-        let tracked=kind=="series" && db.watch_next_tracked(grant.profile,&crate::media::series_id(&row))?;
-        let progress=db.resume_progress(grant.profile,kind,&query.id)?;
+        let Some(row)=db.with_parental_lock(locked,|db|db.entry(grant.catalog_profile(),kind,&query.id))? else{return Ok::<_,rusqlite::Error>(None);};
+        let hidden=kind=="series" && db.watch_next_hidden(grant.catalog_profile(),&crate::media::series_id(&row))?;
+        let tracked=kind=="series" && db.watch_next_tracked(grant.catalog_profile(),&crate::media::series_id(&row))?;
+        let progress=db.resume_progress(grant.catalog_profile(),kind,&query.id)?;
         Ok(Some((row,hidden,tracked,progress)))
     }).await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
     let portal = app.portal(&grant);
@@ -950,7 +953,7 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
     let grant=auth(&app,&headers).await?;
     if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest"|"add") {return Err(Error::invalid());}
     if input.action == "latest" {
-        let (id, locked, profile) = (input.id.clone(), grant.adult_session.is_none(), grant.profile);
+        let (id, locked, profile) = (input.id.clone(), grant.adult_session.is_none(), grant.catalog_profile());
         let series_state = app.reads.run(move |db| {
             let Some(row) = db.with_parental_lock(locked, |db| db.entry(profile, "series", &id))? else {
                 return Ok::<_, rusqlite::Error>(None);
@@ -965,12 +968,12 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
     }
     let events=app.events.clone();
     let changed=app.store.run(move |db|{
-        let Some(row)=db.with_parental_lock(grant.adult_session.is_none(),|db|db.entry(grant.profile,"series",&input.id))? else{return Ok::<_,rusqlite::Error>(false);};
+        let Some(row)=db.with_parental_lock(grant.adult_session.is_none(),|db|db.entry(grant.catalog_profile(),"series",&input.id))? else{return Ok::<_,rusqlite::Error>(false);};
         let series=crate::media::series_id(&row);
         match input.action.as_str(){
-            "hide"=>db.set_watch_next_hidden(grant.profile,&series,true)?,
-            "restore" | "add"=>db.add_watch_next(grant.profile,&series)?,
-            "latest"=>{if !db.catch_up_watch_next(grant.profile,&series)? {return Ok(false);}},
+            "hide"=>db.set_watch_next_hidden(grant.catalog_profile(),&series,true)?,
+            "restore" | "add"=>db.add_watch_next(grant.catalog_profile(),&series)?,
+            "latest"=>{if !db.catch_up_watch_next(grant.catalog_profile(),&series)? {return Ok(false);}},
             _=>unreachable!(),
         }
         events.publish_item(grant.account, grant.profile, "watch", "series", input.id);
@@ -1013,31 +1016,31 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
     let events = app.events.clone();
     let changed = app.store.run(move |db| {
         if is_series {
-            let Some(series) = db.entry(grant.profile, "series", &id)? else { return Ok(false); };
+            let Some(series) = db.entry(grant.catalog_profile(), "series", &id)? else { return Ok(false); };
             let series = crate::media::series_id(&series);
             if start {
-                if !db.start_from(grant.profile,&series,season.as_deref().unwrap(),episode.as_deref().unwrap())? {return Ok(false);}
+                if !db.start_from(grant.catalog_profile(),&series,season.as_deref().unwrap(),episode.as_deref().unwrap())? {return Ok(false);}
                 events.publish_item(grant.account,grant.profile,"watch","series",id);
                 return Ok(true);
             }
-            let status = db.series_status(grant.profile, &series)?;
+            let status = db.series_status(grant.catalog_profile(), &series)?;
             if let Some(episode) = episode {
                 let Some(row) = status.episodes.into_iter().find(|row|
                     Some(row.episode.season.as_str()) == season.as_deref() && row.episode.id == episode)
                     else { return Ok(false); };
-                if dismiss {db.dismiss_resume(grant.profile,"episode",&row.episode.watch_id)?;}
-                else {db.mark(grant.profile, "episode", &row.episode.watch_id, watched)?;}
+                if dismiss {db.dismiss_resume(grant.catalog_profile(),"episode",&row.episode.watch_id)?;}
+                else {db.mark(grant.catalog_profile(), "episode", &row.episode.watch_id, watched)?;}
             } else {
                 // Bulk actions require a complete provider traversal. Future uploads remain unwatched.
                 if !status.complete { return Ok(false); }
-                if db.mark_series(grant.profile, &series, season.as_deref(), None, watched)? == 0 {
+                if db.mark_series(grant.catalog_profile(), &series, season.as_deref(), None, watched)? == 0 {
                     return Ok(false);
                 }
             }
         } else {
-            if db.entry(grant.profile, "movie", &id)?.is_none() { return Ok(false); }
-            if dismiss {db.dismiss_resume(grant.profile,"movie",&id)?;}
-            else {db.mark(grant.profile, "movie", &id, watched)?;}
+            if db.entry(grant.catalog_profile(), "movie", &id)?.is_none() { return Ok(false); }
+            if dismiss {db.dismiss_resume(grant.catalog_profile(),"movie",&id)?;}
+            else {db.mark(grant.catalog_profile(), "movie", &id, watched)?;}
         }
         events.publish_item(grant.account, grant.profile, "watch", if is_series { "series" } else { "movie" }, id);
         Ok::<_, rusqlite::Error>(true)
@@ -1066,21 +1069,21 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         let progresses = if matches!(view, PersonalView::LiveHistory) {
             Default::default()
         } else {
-            db.resume_progresses(grant.profile, None)?
+            db.resume_progresses(grant.catalog_profile(), None)?
         };
         let mut rows = Vec::new();
         let watch_next = matches!(view, PersonalView::ContinueSeries);
         let mut seen_series = std::collections::HashSet::new();
         let candidate_limit = if watch_next { u32::MAX } else { 50 };
-        for mut row in db.personal_items(grant.profile, view, candidate_limit)? {
+        for mut row in db.personal_items(grant.catalog_profile(), view, candidate_limit)? {
             let mut known_catalog_id = None;
             if matches!(view, PersonalView::ContinueSeries) {
                 let series = crate::media::series_id(&row.entry);
                 if !seen_series.insert(series.clone()) { continue; }
-                let Some(mut next) = db.watch_next_episode(grant.profile, &series)? else { continue; };
-                known_catalog_id = db.series_catalog_id(grant.profile, &series)?;
+                let Some(mut next) = db.watch_next_episode(grant.catalog_profile(), &series)? else { continue; };
+                known_catalog_id = db.series_catalog_id(grant.catalog_profile(), &series)?;
                 if let Some(id) = &known_catalog_id {
-                    if let Some(entry) = db.entry(grant.profile, "series", id)? { row.entry = entry; }
+                    if let Some(entry) = db.entry(grant.catalog_profile(), "series", id)? { row.entry = entry; }
                 }
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
                 next.entry.item.raw = row.entry.item.raw;
@@ -1088,7 +1091,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
             }
             let catalog_id = match (known_catalog_id, &row.episode) {
                 (Some(id), _) => Some(id),
-                (None, Some(e)) => db.series_catalog_id(grant.profile, &e.0)?,
+                (None, Some(e)) => db.series_catalog_id(grant.catalog_profile(), &e.0)?,
                 (None, None) => None,
             };
             let progress = progresses.get(&(row.entry.item.kind.clone(), row.entry.item.id.clone())).copied();

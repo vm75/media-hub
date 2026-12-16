@@ -129,7 +129,7 @@ pub async fn get(
     if !q.logo_only {
         let detail = if q.detail {
             let (account, kind, id) = (
-                portal.key.clone(),
+                grant.catalog_account().to_owned(),
                 row.item.kind.clone(),
                 row.item.id.clone(),
             );

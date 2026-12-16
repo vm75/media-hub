@@ -13,6 +13,16 @@ pub use epg::*;
 pub use personalization::*;
 pub use services::*;
 pub use transfers::*;
+/// The stable account owns logical profiles. Catalog namespaces never share
+/// provider IDs across identities. Legacy storage can be reused only when
+/// its ownership was established before a switch.
+pub fn catalog_namespace_prefix(account:&str)->String {
+    use sha2::{Digest,Sha256};
+    format!("catalog-v1/{:x}/",Sha256::digest(account.as_bytes()))
+}
+pub fn catalog_namespace(account:&str,identity:&str,legacy_owner:Option<&str>)->String{
+    if legacy_owner==Some(identity){account.to_owned()}else{format!("{}{identity}",catalog_namespace_prefix(account))}
+}
 pub struct Library {
     db: Connection,
     server_favorites: bool,
@@ -187,6 +197,27 @@ impl Library {
             params![account, name],
             |r| r.get(0),
         )
+    }
+    pub fn establish_catalog_owner(&mut self,account:&str,known_identity:Option<&str>)->Result<Option<String>>{
+        // An explicit NULL means the old catalog is ambiguous and must never
+        // be attributed to whichever provider happens to be active later.
+        self.db.execute("INSERT OR IGNORE INTO catalog_legacy_owner VALUES(?1,?2)",params![account,known_identity])?;
+        self.db.query_row("SELECT identity FROM catalog_legacy_owner WHERE account=?1",[account],|r|r.get(0))
+    }
+    pub fn catalog_profile(&mut self,logical_account:&str,namespace:&str,logical:i64)->Result<i64>{
+        if self.profile_account(logical)?!=logical_account{return Err(rusqlite::Error::InvalidQuery);}
+        if namespace==logical_account{return Ok(logical);}
+        let tx=self.db.transaction()?;
+        let existing=tx.query_row("SELECT profile FROM catalog_profile_map WHERE logical_profile=?1 AND namespace=?2",params![logical,namespace],|r|r.get::<_,i64>(0)).optional()?;
+        let profile=if let Some(profile)=existing {profile}else{
+            let name=format!("catalog profile {logical}");
+            tx.execute("INSERT OR IGNORE INTO profiles(account,name) VALUES(?1,?2)",params![namespace,name])?;
+            let profile=tx.query_row("SELECT id FROM profiles WHERE account=?1 AND name=?2",params![namespace,name],|r|r.get::<_,i64>(0))?;
+            tx.execute("INSERT INTO catalog_profile_map VALUES(?1,?2,?3)",params![logical,namespace,profile])?;
+            profile
+        };
+        tx.commit()?;
+        Ok(profile)
     }
     pub fn profile_account(&self, profile: i64) -> Result<String> {
         self.db.query_row(

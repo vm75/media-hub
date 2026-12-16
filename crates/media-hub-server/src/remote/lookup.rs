@@ -42,12 +42,12 @@ async fn visible(app:&Shared,live:&Live,kind:&str,id:&str)->Result<media_hub_lib
 }
 async fn hierarchy(app:&Shared,live:&Live,id:&str)->Result<(String,media_hub_library::SeriesStatus)>{
     let row=visible(app,live,"series",id).await?;
-    let canonical=media::series_id(&row);let key=canonical.clone();let profile=live.grant.profile;
+    let canonical=media::series_id(&row);let key=canonical.clone();let profile=live.grant.catalog_profile();
     let status=app.reads.run(move|db|db.series_status(profile,&key)).await.map_err(|_|"storage_error")?;
     Ok((canonical,status))
 }
 pub(crate) async fn titles(app:&Shared,live:&Live,query:String,kind:Option<String>,year:Option<i64>,limit:usize)->Result<Value>{
-    let profile=live.grant.profile;
+    let profile=live.grant.catalog_profile();
     let (rows,(updated,complete))=app.reads.run(move|db|Ok::<_,rusqlite::Error>((
         db.remote_titles(profile,&query,kind.as_deref(),year,limit)?,
         db.remote_freshness(profile,kind.as_deref())?))).await.map_err(|_|"storage_error")?;
@@ -102,7 +102,7 @@ pub(crate) async fn next(app:&Shared,live:&Live,token:&str)->Result<(Selection,S
 }
 async fn next_for_id(app:&Shared,live:&Live,id:&str)->Result<Selection>{
     let row=visible(app,live,"series",id).await?;
-    let canonical=media::series_id(&row);let profile=live.grant.profile;
+    let canonical=media::series_id(&row);let profile=live.grant.catalog_profile();
     match app.reads.run(move|db|db.remote_next_episode(profile,&canonical)).await.map_err(|_|"storage_error")?{
         RemoteNext::Inaccessible=>Err("stale_selection"),
         RemoteNext::Incomplete=>Err("catalog_incomplete"),

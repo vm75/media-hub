@@ -77,16 +77,22 @@ pub struct Transfers {
 
 impl Transfers {
     pub fn open(root: PathBuf, store: Store, portal: PortalSender) -> Result<Self, String> {
-        Self::open_inner(root, store, portal, None, None)
+        Self::open_inner(root, store, portal, None, None, None)
     }
 
     /// Server workers are permanently scoped to a portal and share its playback permit.
     pub fn open_scoped(root: PathBuf, store: Store, portal: PortalSender, account: String,
         permit: std::sync::Arc<crate::playback::StreamLimit>) -> Result<Self, String> {
-        Self::open_inner(root, store, portal, Some(account), Some(permit))
+        Self::open_inner(root, store, portal, Some(account), None, Some(permit))
     }
 
-    fn open_inner(root: PathBuf, store: Store, portal: PortalSender, scope: Option<String>,
+    pub fn open_catalog_scoped(root:PathBuf,store:Store,portal:PortalSender,account:String,
+        permit:std::sync::Arc<crate::playback::StreamLimit>)->Result<Self,String>{
+        let prefix=media_hub_library::catalog_namespace_prefix(&account);
+        Self::open_inner(root,store,portal,Some(account),Some(prefix),Some(permit))
+    }
+
+    fn open_inner(root: PathBuf, store: Store, portal: PortalSender, scope: Option<String>, namespace_prefix:Option<String>,
         permit: Option<std::sync::Arc<crate::playback::StreamLimit>>) -> Result<Self, String> {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
@@ -118,6 +124,7 @@ impl Transfers {
             store: store.clone(),
             portal,
             scope,
+            namespace_prefix,
             permit,
         };
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -371,6 +378,7 @@ struct Worker {
     store: Store,
     portal: PortalSender,
     scope: Option<String>,
+    namespace_prefix:Option<String>,
     permit: Option<std::sync::Arc<crate::playback::StreamLimit>>,
 }
 
@@ -378,10 +386,11 @@ impl Worker {
     async fn recover(&self) -> Result<(), String> {
         let root = self.root.clone();
         let scope = self.scope.clone();
+        let prefix=self.namespace_prefix.clone();
         self.store
             .run(move |db| {
                 for (account, job) in db.interrupted_transfers()? {
-                    if scope.as_ref().is_some_and(|scope| scope != &account) { continue; }
+                    if scope.as_ref().is_some_and(|scope| scope != &account) && !prefix.as_ref().is_some_and(|p|account.starts_with(p)){continue;}
                     let bytes = published_size(&root, &job);
                     if bytes > 0 {
                         db.recover_published_transfer(job.id, bytes)?;
@@ -397,7 +406,7 @@ impl Worker {
                     }
                     let _ = fs::remove_file(partial_path(&root, job.id));
                 }
-                if let Some(scope) = scope { db.cancel_account_recordings(&scope) }
+                if let Some(scope) = scope { if let Some(prefix)=prefix{db.cancel_catalog_recordings(&scope,&prefix)}else{db.cancel_account_recordings(&scope)} }
                 else { db.cancel_pending_recordings(None) }
             })
             .await
@@ -410,7 +419,7 @@ impl Worker {
                 return;
             }
             if let Some(account) = current.account {
-                if self.scope.as_ref().is_some_and(|scope| scope != &account) { return; }
+                if self.scope.as_ref().is_some_and(|scope| scope != &account) && !self.namespace_prefix.as_ref().is_some_and(|p|account.starts_with(p)){tokio::time::sleep(POLL).await;continue;}
                 let _permit = if let Some(permit) = &self.permit {
                     // Never interrupt a Play request just to poll an empty queue.
                     let scope = account.clone();

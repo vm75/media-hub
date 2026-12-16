@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 26 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 27 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -268,6 +268,14 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
         let tx=db.unchecked_transaction()?;
         tx.execute_batch("CREATE TABLE IF NOT EXISTS catalog_categories_refresh(account TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,fetched INTEGER NOT NULL,PRIMARY KEY(account,scope,kind));
             PRAGMA user_version=26;")?;
+        tx.commit()?;
+    }
+    if version<27{
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS catalog_legacy_owner(account TEXT PRIMARY KEY NOT NULL,identity TEXT);
+            CREATE TABLE IF NOT EXISTS catalog_profile_map(logical_profile INTEGER NOT NULL REFERENCES profiles(id),namespace TEXT NOT NULL,
+                profile INTEGER NOT NULL UNIQUE REFERENCES profiles(id),PRIMARY KEY(logical_profile,namespace));
+            PRAGMA user_version=27;")?;
         tx.commit()?;
     }
     Ok(())
@@ -622,7 +630,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),26);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),27);
     }
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {

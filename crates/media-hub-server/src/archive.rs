@@ -36,7 +36,7 @@ pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap) -> R
     let grant = api::auth(&app,&headers).await?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
-    let profile = grant.profile;
+    let profile = grant.catalog_profile();
     let locked = grant.adult_session.is_none();
     let rows = app.reads.run(move |db|db.with_parental_lock(locked,|db|
         db.server_catalog(profile,"live",None,"",u32::MAX,0,BrowseSort::ChannelNumber,true)))
@@ -79,7 +79,8 @@ fn start(app: Shared, grant: Grant, force: bool) {
         let _permit = permit;
         let mut shutdown = app.shutdown.subscribe();
         if *shutdown.borrow() { return; }
-        let scope = portal.archive_scope();
+        let Ok(grant)=app.bind_catalog(grant).await else{return;};
+        let scope=grant.catalog_scope().0.clone();
         let Ok((day,_,yesterday)) = app.reads.run(|db|db.archive_clock()).await else { return; };
         if !force {
             let key=scope.clone();
@@ -89,7 +90,7 @@ fn start(app: Shared, grant: Grant, force: bool) {
                 _=>{}
             }
         }
-        let account=portal.key.clone();
+        let account=grant.catalog_account().to_owned();
         let Ok(rows)=app.reads.run(move |db|db.archive_candidates(&account)).await else { return; };
         let candidates: Vec<_>=rows.into_iter().filter_map(|(id,raw)| {
             let raw: Value=serde_json::from_str(&raw).ok()?;
@@ -106,13 +107,13 @@ fn start(app: Shared, grant: Grant, force: bool) {
                         _=shutdown.changed()=>return,
                         lock=portal.background_lock()=>lock,
                     };
-                    if portal.archive_scope()!=scope { completed=false; break 'channels; }
-                    if portal.connect(&mut connection,grant.base_profile).await.is_err() {
+                    if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope()!=scope { completed=false; break 'channels; }
+                    if portal.connect(&mut connection,grant.catalog_base_profile()).await.is_err() {
                         break 'channels;
                     }
                     let (reply, done)=oneshot::channel();
                     if portal.commands.send(Command::ArchiveProbe {
-                        profile:grant.base_profile,channel:id.clone(),date:yesterday.clone(),page,reply
+                        profile:grant.catalog_base_profile(),channel:id.clone(),date:yesterday.clone(),page,reply
                     }).is_err() { break 'channels; }
                     // Wait only for one provider page, then release the lock.
                     done.await

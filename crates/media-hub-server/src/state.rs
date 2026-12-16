@@ -8,6 +8,14 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{broadcast, watch};
 
 #[derive(Clone)]
+pub(crate) struct CatalogBinding{
+    pub scope:(String,u64),
+    pub account:String,
+    pub profile:i64,
+    pub base_profile:i64,
+}
+
+#[derive(Clone)]
 pub struct Grant {
     pub client: String,
     pub account: String,
@@ -17,6 +25,13 @@ pub struct Grant {
     digest: [u8; 32],
     pub session_key: Option<[u8;32]>,
     pub adult_session: Option<[u8;32]>,
+    pub(crate) catalog:Option<CatalogBinding>,
+}
+impl Grant{
+    pub(crate) fn catalog_profile(&self)->i64{self.catalog.as_ref().expect("catalog-bound grant").profile}
+    pub(crate) fn catalog_base_profile(&self)->i64{self.catalog.as_ref().expect("catalog-bound grant").base_profile}
+    pub(crate) fn catalog_account(&self)->&str{&self.catalog.as_ref().expect("catalog-bound grant").account}
+    pub(crate) fn catalog_scope(&self)->&(String,u64){&self.catalog.as_ref().expect("catalog-bound grant").scope}
 }
 
 #[derive(Clone, Serialize)]
@@ -157,6 +172,12 @@ impl App {
         let mut library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
         drop(migration);
         library.enable_server_favorites();
+        let mut legacy_owners=HashMap::new();
+        for (id,(key,_,_,_,_,entries)) in &accounts{
+            let known=(entries.len()==1&&entries[0].identity==*key).then(||entries[0].identity.as_str());
+            let owner=library.establish_catalog_owner(key,known).map_err(|_|"Cannot establish catalog provenance")?;
+            legacy_owners.insert(id.clone(),owner);
+        }
         if remote_settings.mcp && library.remote_agents().map_err(|_|"Cannot read remote agent credentials")?.is_empty() {
             return Err("MCP requires at least one provisioned remote agent".into());
         }
@@ -173,7 +194,7 @@ impl App {
             };
             grants.push(Grant {
                 client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
-                profile_name: profile.name, digest: token_digest(&client.token), session_key: None, adult_session:None,
+                profile_name: profile.name, digest: token_digest(&client.token), session_key: None, adult_session:None, catalog:None,
             });
         }
         let mut migrated = HashSet::new();
@@ -205,8 +226,10 @@ impl App {
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
         let count_reads = count_reads.unwrap_or_else(|| store.clone());
         drop(readers);
-        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, settings_path, managed_path, allowed_origins, active_id, entries))|
-            (id.clone(), Arc::new(Portal::new(key, id, settings_path, managed_path, allowed_origins, active_id, entries, store.clone())))).collect();
+        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, settings_path, managed_path, allowed_origins, active_id, entries))|{
+            let owner=legacy_owners.remove(&id).flatten();
+            (id.clone(), Arc::new(Portal::new(key,id,settings_path,managed_path,allowed_origins,active_id,entries,owner,store.clone())))
+        }).collect();
         let mut transfers = HashMap::new();
         let mut transfer_root_lock = None;
         if let Some(root) = download_dir {
@@ -222,7 +245,7 @@ impl App {
             lock.try_lock().map_err(|_| "Download directory is already in use")?;
             transfer_root_lock = Some(lock);
             for (id, portal) in &portals {
-                let worker = media_hub_core::transfers::Transfers::open_scoped(root.clone(), store.clone(),
+                let worker = media_hub_core::transfers::Transfers::open_catalog_scoped(root.clone(), store.clone(),
                     portal.commands.clone(),portal.key.clone(),portal.stream_limit.clone())?;
                 transfers.insert(id.clone(),worker);
             }
@@ -316,7 +339,15 @@ impl App {
         let selected=self.reads.run(move |db|db.connection_profiles(&account,&client,base)).await.ok()?
             .into_iter().find(|p|p.id==profile)?;
         grant.profile=selected.id;grant.profile_name=selected.name;
-        Some(grant)
+        self.bind_catalog(grant).await.ok()
+    }
+
+    pub(crate) async fn bind_catalog(&self,mut grant:Grant)->crate::api::Result<Grant>{
+        grant.catalog=Some(self.portal(&grant).bind_catalog(grant.profile,grant.base_profile).await.map_err(|_|crate::api::Error::internal())?);
+        Ok(grant)
+    }
+    pub(crate) fn catalog_current(&self,grant:&Grant)->bool{
+        grant.catalog.as_ref().is_some_and(|binding|self.portal(grant).remote_scope()==binding.scope)
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {
