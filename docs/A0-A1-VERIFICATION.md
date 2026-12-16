@@ -27,8 +27,9 @@ npm --prefix apps/web-ui ci
 npm --prefix apps/web-ui run build
 npm --prefix apps/web-ui test
 
-# Reuse the original Playwright suite and exports against the shared client.
-(cd mockup && npm ci && npm exec playwright test -- --config ../apps/web-ui/playwright.reference.config.mjs)
+# Run the approved mockup checks as in Android TV CI.
+npm --prefix mockup ci
+npm --prefix mockup test
 ```
 
 Install Chromium with `npm --prefix apps/web-ui exec playwright -- install chromium` or set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to an existing Chromium. The five pinned pixel comparisons were captured using Playwright Chromium on Linux with the reference fonts available.

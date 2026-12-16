@@ -26,7 +26,7 @@ Use the approved mockup as the visual baseline. Develop common features once in 
 | A5.2a | Global parental PIN and session-scoped adult channel access; persistent Watch Next opt-out and latest watched action; unified profile favorites with portal union. [Verification](A5.2a-VERIFICATION.md). |
 | A5.5 | Containerization — native Cargo development/testing, shared `.env`, one Containerfile and compose.yaml for Docker and Podman including rootless, and persistent data; [verification](A5.5-VERIFICATION.md), [release APK and OAuth production](ANDROID-RELEASE.md). |
 | A5.6 | Authenticated MCP server for agent-controlled Android TV playback — [implementation plan](A5.6-IMPLEMENTATION.md). |
-| A5.7 | **Accepted December 15, 2026.** Performance is acceptable. Remaining physical TV and authorized provider checks are recorded as follow-up qualification items in the [hardening plan](A5.7-HARDENING.md). |
+| A5.7 | **Accepted December 15, 2026.** See the [hardening record](A5.7-HARDENING.md) for remaining checks. A later report of stalls in large catalogs prompted a [proposed implementation plan](PERFORMANCE-IMPLEMENTATION.md). |
 | A5.8 | Local Library — server-local folders organized for Jellyfin, including multiple libraries and existing folder metadata/artwork; scan and play from both clients. No Jellyfin server dependency. |
 | A6 | Release qualification: both clients, real media, recovery, security, performance and stability. |
 

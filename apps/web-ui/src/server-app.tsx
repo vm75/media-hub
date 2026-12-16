@@ -10,7 +10,7 @@ import { RemoteSettings } from './remote-settings';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand } from './ui';
+import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -105,14 +105,14 @@ function useLoad<T>(key: string, revision: number, load: (signal: AbortSignal) =
   return result.key === key ? result : { key, loading: enabled };
 }
 
-function useSlowOperation(pending: boolean, identity?: string) {
+function useSlowOperation(pending: boolean) {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     setSlow(false);
     if (!pending) return;
     const timer = window.setTimeout(() => setSlow(true), 3000);
     return () => window.clearTimeout(timer);
-  }, [pending, identity]);
+  }, [pending]);
   return pending && slow;
 }
 
@@ -2405,8 +2405,6 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
   const browserFullscreen = useFullscreenState();
   const play = !!(state?.playWhenReady && state.status !== 'error' && state.status !== 'ended');
   const failed = !state || state.status === 'error';
-  const busyStatus = !!state && ['loading', 'buffering'].includes(state.status);
-  const slowPlayback = useSlowOperation(busyStatus, selectionKey + ':' + state?.status);
   const seekableMode = selection.kind !== 'live';
 
   useEffect(() => {
@@ -2472,9 +2470,7 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
 
   const retryButton = <Button onClick={() => send?.({ type: 'retry' })}>Retry</Button>;
   const status = failed ? <div className="tv-status" role="alert">{state?.error ?? 'Playback unavailable'} {(!live || full) && retryButton}</div>
-    : busyStatus ? <div className="tv-status" role="status">{state.androidCompatibility ? 'Opening with Android compatibility playback…' : state.localConversion
-      ? (slowPlayback ? 'Converting on this device is taking longer than usual. You can change channels.' : 'Converting on this device…')
-      : slowPlayback ? (state.status === 'loading' ? 'Still waiting to open the stream. You can go back or change channels.' : 'The stream is taking longer than usual to buffer. You can go back or change channels.') : state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div> : null;
+    : <PlaybackProgress state={state} />;
 
   const positionMs = state?.positionMs ?? 0;
   const durationMs = state?.durationMs ?? 0;

@@ -138,6 +138,8 @@ Trace lines include epoch milliseconds, operation IDs, request method and route 
 
 ### Live TV compatibility playback
 
+The player shows **Loading…** while opening a stream and **Buffering…** while waiting for media. The labels follow player state and stay short during longer waits.
+
 Live TV opens in Media3. After a decoder error, eight seconds of continuous buffering or eight seconds without a first frame while a video track is playing, the app can retry once with libVLC software decoding on the current lease. The player shows **Opening with Android compatibility playback…** during the handoff. Switching channels starts a new Media3 session. To try libVLC manually, open a channel in fullscreen and select **Use compatibility playback** in **Playback settings**.
 
 This fallback applies to portals with **Allow unencrypted provider media and artwork** enabled because libVLC follows redirects and playlist links internally. libVLC deinterlaces and decodes on the TV device. The server continues to issue the playback lease. The fallback supports live playback, volume, aspect and audio selection. Subtitles and seeking are unavailable in this mode.

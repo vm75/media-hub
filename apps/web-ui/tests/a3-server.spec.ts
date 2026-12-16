@@ -493,7 +493,7 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect.poll(async () => (await loads()).length).toBe(2);
   const video = page.locator('.live-preview .native-video');
   const status = video.getByRole('status');
-  await expect(status).toHaveText('Opening stream…');
+  await expect(status).toHaveText('Loading…');
   const frame = (await video.boundingBox())!;
   const label = (await status.boundingBox())!;
   expect(label.x).toBeGreaterThanOrEqual(frame.x);
@@ -558,7 +558,9 @@ test('server search, series and live guide are not fixture data', async ({ page 
   const stalled = (await loads())[2].generation;
   await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), stalled);
   await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'buffering' }), stalled);
-  await page.clock.fastForward(30_001);
+  await page.clock.fastForward(4_000);
+  await expect(status).toHaveText('Buffering…');
+  await page.clock.fastForward(26_001);
   await expect(video.getByRole('alert')).toContainText('Playback stalled');
   await expect.poll(releases).toBe(previousReleases + 2);
   await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), stalled);
