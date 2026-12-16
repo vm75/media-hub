@@ -282,6 +282,27 @@ impl Library {
         tx.commit()?;
         Ok(categories)
     }
+    pub fn register_catalog_categories(&mut self,account:&str,scope:&str,profile:i64,kind:&str,names:Vec<(String,String)>)->Result<Vec<Category>>{
+        let rows=self.register_categories(account,profile,kind,names)?;
+        self.db.execute("INSERT INTO catalog_categories_refresh VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(account,scope,kind) DO UPDATE SET fetched=excluded.fetched",params![account,scope,kind])?;
+        Ok(rows)
+    }
+    pub fn catalog_categories_fresh(&self,account:&str,scope:&str,kind:&str)->Result<bool>{
+        self.db.query_row("SELECT fetched>=unixepoch()-21600 FROM catalog_categories_refresh WHERE account=?1 AND scope=?2 AND kind=?3",
+            params![account,scope,kind],|r|r.get(0)).optional().map(|v|v.unwrap_or(false))
+    }
+    pub fn enabled_catalog_categories(&self,account:&str,kind:&str)->Result<Vec<String>>{
+        // Live categories also establish cross-category parental membership.
+        let mut stmt=self.db.prepare_cached("SELECT c.id FROM categories c WHERE c.account=?1 AND c.kind=?2 AND c.id!='*'
+            AND (?2='live' OR EXISTS(SELECT 1 FROM profiles p WHERE p.account=c.account AND NOT EXISTS(
+                SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.id)))
+            ORDER BY c.name COLLATE NOCASE,c.id")?;
+        stmt.query_map(params![account,kind],|r|r.get(0))?.collect()
+    }
+    pub fn prune_catalog_scans(&mut self)->Result<usize>{
+        // Only expired staging rows are removed, never published snapshots.
+        self.db.execute("DELETE FROM catalog_scan WHERE rowid IN(SELECT rowid FROM catalog_scan WHERE updated<unixepoch()-604800 ORDER BY updated LIMIT 64)",[])
+    }
     pub fn category_synced(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
         Ok(self
             .db

@@ -106,3 +106,5 @@ A title-only FTS5 trigram index is backfilled during migration and maintained by
 Schema v24 records the last validated profile for each remote device. This is discovery metadata only and never grants access; the existing owner binding and explicit agent profile permission must still be checked.
 
 Schema v25 adds `catalog_scan` and `catalog_scan_rows`: per-provider/category validated VOD page checkpoints and staged raw observations. Cold VOD membership can be published incrementally; warm membership is reconciled only at successful completion. Recovery rechecks the previous page boundary before continuing. Live channels are not incrementally exposed while cross-category restrictions may be unresolved.
+
+Schema v26 adds per-provider category-discovery freshness. Maintenance rechecks coverage independently of category discovery and prunes expired staging checkpoints in bounded batches; published snapshots are not deleted by pruning.

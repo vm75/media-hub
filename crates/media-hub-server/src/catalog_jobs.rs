@@ -2,7 +2,7 @@
 use crate::api::{Error,Result};
 use crate::state::Grant;
 use serde_json::{json,Value};
-use std::{collections::{HashMap,VecDeque},sync::{Arc,Mutex}};
+use std::{collections::{HashMap,VecDeque},sync::{Arc,Mutex},time::{Duration,Instant}};
 
 pub type Key=(String,u64,&'static str,Option<String>);
 
@@ -39,10 +39,43 @@ impl Job {
 }
 struct Handle{client:String,profile:i64,intent:String,job:Arc<Job>}
 #[derive(Default)]
-struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>}
+struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>,required:HashMap<Key,usize>,cooldowns:HashMap<Key,(u32,Instant)>}
 #[derive(Default)]
 pub struct Jobs(Mutex<Registry>);
+pub struct Demand<'a>{jobs:&'a Jobs,key:Key}
+impl Drop for Demand<'_>{
+    fn drop(&mut self){
+        let mut state=self.jobs.0.lock().unwrap();
+        if let Some(count)=state.required.get_mut(&self.key){
+            *count-=1;
+            if *count==0{state.required.remove(&self.key);}
+        }
+    }
+}
 impl Jobs{
+    /// A maintenance or legacy caller must not be canceled by UI withdrawal.
+    pub fn require(&self,key:Key)->Demand<'_>{
+        *self.0.lock().unwrap().required.entry(key.clone()).or_default()+=1;
+        Demand{jobs:self,key}
+    }
+    pub fn demanded(&self,key:&Key)->bool{
+        let state=self.0.lock().unwrap();
+        state.required.contains_key(key)||state.handles.values().any(|h|h.job.key==*key&&h.job.active())
+    }
+    pub fn cooling_down(&self,key:&Key)->bool{
+        self.0.lock().unwrap().cooldowns.get(key).is_some_and(|(_,until)|*until>Instant::now())
+    }
+    pub fn record(&self,key:&Key,result:&Result<usize>){
+        let mut state=self.0.lock().unwrap();
+        if result.is_ok(){state.cooldowns.remove(key);return;}
+        if result.as_ref().err().is_some_and(|e|!e.catalog_retryable()){return;}
+        if state.cooldowns.len()>=256&&!state.cooldowns.contains_key(key){
+            if let Some(old)=state.cooldowns.iter().min_by_key(|(_,(_,until))|*until).map(|(k,_)|k.clone()){state.cooldowns.remove(&old);}
+        }
+        let count=state.cooldowns.get(key).map_or(1,|(n,_)|(*n+1).min(7));
+        state.cooldowns.insert(key.clone(),(count,Instant::now()+Duration::from_secs((5u64<<count).min(300))));
+    }
+
     pub fn admit(&self,grant:&Grant,key:Key,intent:&str)->Result<(String,Arc<Job>,bool)>{
         let mut state=self.0.lock().unwrap();
         state.jobs.retain(|_,job|job.active());
@@ -74,8 +107,9 @@ impl Jobs{
         state.order.retain(|other|other!=id);
         if !state.handles.values().any(|h|Arc::ptr_eq(&h.job,&handle.job)){
             let mut phase=handle.job.phase.lock().unwrap();
-            // Never interrupt a portal command or another maintenance scan.
-            if matches!(*phase,Phase::Queued){*phase=Phase::Canceled;}
+            // The active command owns its guard until its reply. Its scan
+            // checks demand before admitting another page.
+            if phase.active(){*phase=Phase::Canceled;}
         }
         true
     }

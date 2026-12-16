@@ -117,6 +117,8 @@ impl IntoResponse for Error {
 
 impl Error {
     pub(crate) fn guide_fallback(&self) -> bool { self.1.starts_with("portal_") }
+    pub(crate) fn catalog_retryable(&self)->bool {self.3 && self.1.starts_with("portal_")}
+    fn catalog_canceled()->Self {Self(StatusCode::CONFLICT,"catalog_canceled","Catalog refresh was withdrawn".into(),false)}
     pub(crate) fn message(&self) -> &str { &self.2 }
     pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false) }
     pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false) }
@@ -652,39 +654,65 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     let kind=kind(&input.kind)?;
     authorize_catalog_scope(&app,&grant,kind,input.category.as_deref()).await?;
     tokio::spawn(async move{
-        let count=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true).await?;
+        let count=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true,true).await?;
         Ok(Json(json!({"count":count})))
     }).await.map_err(|_|Error::internal())?
 }
 
-async fn refresh_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>,background:bool,refresh_live:bool,notify:bool)->Result<usize>{
+async fn refresh_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>,background:bool,refresh_live:bool,notify:bool,required:bool)->Result<usize>{
     let portal=app.portal(grant);
     let scope=portal.remote_scope();
     let key=(scope.0.clone(),scope.1,kind_name(kind),category.clone());
-    portal.catalog_flights.run(key.clone(),async{
-        if let Some(category)=category {
-            refresh_items(app,&portal,grant,kind,category,refresh_live,notify,background,key).await
-        }else{
-            let mut guard=if background {portal.background_lock().await}else{portal.lock().await?};
+    if background && portal.catalog_jobs.cooling_down(&key){return Err(Error::busy());}
+    let _demand=required.then(||portal.catalog_jobs.require(key.clone()));
+    let result=portal.catalog_flights.run(key.clone(),async{
+        let mut attempt=0;
+        loop{
             if portal.remote_scope()!=scope{return Err(Error::missing());}
-            portal.connect(&mut guard,grant.profile).await.map_err(Error::provider_failure)?;
-            refresh_categories(app,&portal,grant,kind).await.map(|rows|rows.len())
+            if !portal.catalog_jobs.demanded(&key){return Err(Error::catalog_canceled());}
+            let result=if let Some(category)=category.clone(){
+                refresh_items(app,&portal,grant,kind,category,refresh_live,notify,background,key.clone()).await
+            }else{
+                refresh_categories(app,&portal,grant,kind,background,&key).await
+            };
+            // Resume durable scans after a transient failure without holding
+            // portal admission during backoff. Background maintenance uses
+            // the registry cooldown instead of retrying in-place.
+            if background || attempt>=1 || !result.as_ref().err().is_some_and(Error::catalog_retryable){
+                break result;
+            }
+            attempt+=1;
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         }
-    }).await
+    }).await;
+    portal.catalog_jobs.record(&key,&result);
+    result
 }
 
-async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind) -> Result<Vec<media_hub_library::Category>> {
-    let _trace = diagnostics::Span::new("catalog.refresh_categories");
-    diagnostics::log(format_args!("catalog refresh categories kind={}", kind_name(kind)));
-    let (reply, result) = oneshot::channel();
-    portal.commands.send(Command::Categories(portal.key.clone(), kind, reply)).map_err(|_| Error::portal())?;
-    let rows = result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)?;
-    let (key, account, profile, events) = (portal.key.clone(), grant.account.clone(), grant.profile, app.events.clone());
-    app.store.run(move |db| {
-        let rows = db.register_categories(&key, profile, kind_name(kind), rows)?;
+async fn refresh_categories(app:&Shared,portal:&Portal,grant:&Grant,kind:Kind,background:bool,job_key:&crate::catalog_jobs::Key)->Result<usize>{
+    let _trace=diagnostics::Span::new("catalog.refresh_categories");
+    let scope=(job_key.0.clone(),job_key.1);
+    let mut guard=if background&&!portal.catalog_jobs.interested(job_key){portal.background_lock().await}else{portal.lock().await?};
+    if portal.remote_scope()!=scope{return Err(Error::missing());}
+    if !portal.catalog_jobs.demanded(job_key){return Err(Error::catalog_canceled());}
+    let owner=app.portal(grant);
+    let key=portal.key.clone();
+    let profile=grant.profile;
+    let rows=crate::scheduler::run_page(async move{
+        owner.connect(&mut guard,profile).await.map_err(Error::provider_failure)?;
+        let(reply,result)=oneshot::channel();
+        owner.commands.send(Command::Categories(key,kind,reply)).map_err(|_|Error::portal())?;
+        let rows=result.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
+        drop(guard);
+        Ok(rows)
+    }).await?;
+    let (key,account,profile,events)=(portal.key.clone(),grant.account.clone(),grant.profile,app.events.clone());
+    let owner=app.portal(grant);
+    app.store.run(move|db|owner.with_catalog_scope(&scope,||{
+        let rows=db.register_catalog_categories(&key,&scope.0,profile,kind_name(kind),rows)?;
         events.publish_catalog(account,kind_name(kind),None);
-        Ok::<_, rusqlite::Error>(rows)
-    }).await.map_err(|_| Error::internal())
+        Ok(rows.len())
+    })).await.map_err(|_|Error::internal())?.ok_or_else(Error::missing)
 }
 
 async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
@@ -715,12 +743,14 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
     let mut last_event=std::time::Instant::now()-std::time::Duration::from_secs(2);
     loop {
         if portal.remote_scope()!=scope {return Err(Error::missing());}
+        if !portal.catalog_jobs.demanded(&job_key){return Err(Error::catalog_canceled());}
         // A selected category joins or promotes the same scan; admission is
         // released after each provider page, before SQLite staging.
         let mut guard=if background && !portal.catalog_jobs.interested(&job_key) {
             portal.background_lock().await
         }else{portal.lock().await?};
         if portal.remote_scope()!=scope{return Err(Error::missing());}
+        if !portal.catalog_jobs.demanded(&job_key){return Err(Error::catalog_canceled());}
         let owner=app.portal(grant);
         let account=key.clone();
         let id=category.clone();
@@ -808,7 +838,7 @@ async fn sync(State(app):State<Shared>,headers:HeaderMap,input:Option<Json<SyncI
         tokio::spawn(async move{
             if !job.start(){return;}
             if portal.remote_scope()!=(job.key.0.clone(),job.key.1){job.finish(Err(Error::missing()));return;}
-            let result=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true).await;
+            let result=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true,false).await;
             job.finish(result);
         });
     }
@@ -850,7 +880,7 @@ pub async fn maintain_catalog(app: Shared, grant: Grant) {
         start_catalog_sync(app.clone(), grant.clone());
         tokio::select! {
             _ = shutdown.changed() => break,
-            _ = tokio::time::sleep(std::time::Duration::from_secs(3600)) => {}
+            _ = tokio::time::sleep(std::time::Duration::from_secs(60)) => {}
         }
     }
 }
@@ -866,42 +896,24 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
         tokio::select! {
             _ = shutdown.changed() => {},
             _ = async {
-                let mut categories = Vec::new();
-                for kind in [Kind::Live, Kind::Movie, Kind::Series] {
-                    let (profile, account) = (grant.profile, portal.key.clone());
-                    let warm = app.reads.run(move |db| {
-                        let rows = db.cached_categories(profile, kind_name(kind))?;
-                        if rows.is_empty() { return Ok::<_, rusqlite::Error>(false); }
-                        for row in rows {
-                            if !db.category_fresh(&account, kind_name(kind), &row.id)? { return Ok(false); }
-                        }
-                        Ok(true)
-                    }).await.unwrap_or(false);
-                    diagnostics::log(format_args!("catalog freshness kind={} warm={warm}",kind_name(kind)));
-                    if warm { continue; }
-                    let mut state = portal.background_lock().await;
-                    if portal.connect(&mut state, grant.profile).await.is_err() { return; }
-                    if let Ok(rows) = refresh_categories(&app, &portal, &grant, kind).await {
-                        categories.push((kind, rows));
+                let scope=portal.remote_scope();
+                let _=app.store.run(|db|db.prune_catalog_scans()).await;
+                for kind in [Kind::Live,Kind::Movie,Kind::Series]{
+                    if portal.remote_scope()!=scope{return;}
+                    let (account,identity)=(portal.key.clone(),scope.0.clone());
+                    let categories_fresh=app.reads.run(move|db|db.catalog_categories_fresh(&account,&identity,kind_name(kind))).await.unwrap_or(false);
+                    if !categories_fresh{
+                        let _=refresh_scope(&app,&grant,kind,None,true,false,true,true).await;
                     }
-                }
-                // Use the account's existing worker, issuing one request at a time so
-                // a foreground playback request can enter the queue between categories.
-                for (kind, rows) in categories {
-                    let mut refresh_live = kind == Kind::Live;
-                    let mut last_event = std::time::Instant::now() - std::time::Duration::from_secs(5);
-                    for category in rows {
-                        let (account, id) = (portal.key.clone(), category.id.clone());
-                        if app.reads.run(move |db| db.category_fresh(&account, kind_name(kind), &id))
-                            .await.unwrap_or(false) { continue; }
-                        // Yield the account lock between categories so playback and
-                        // foreground requests can acquire it before more background work.
-                        if refresh_scope(&app,&grant,kind,Some(category.id),true,refresh_live,last_event.elapsed().as_secs()>=5).await.is_ok() {
-                            refresh_live = false;
-                            if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
-                        }
+                    let account=portal.key.clone();
+                    let rows=app.reads.run(move|db|db.enabled_catalog_categories(&account,kind_name(kind))).await.unwrap_or_default();
+                    let mut refresh_live=kind==Kind::Live;
+                    for category in rows{
+                        if portal.remote_scope()!=scope{return;}
+                        let (account,id)=(portal.key.clone(),category.clone());
+                        if app.reads.run(move|db|db.category_fresh(&account,kind_name(kind),&id)).await.unwrap_or(false){continue;}
+                        if refresh_scope(&app,&grant,kind,Some(category),true,refresh_live,true,true).await.is_ok(){refresh_live=false;}
                     }
-                    // Each successful category commit emits its own event.
                 }
             } => {},
         }
