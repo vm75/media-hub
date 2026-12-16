@@ -1,26 +1,9 @@
 name: A2 server
 on:
-  push:
-    branches: [main, a2-server-foundation, a3-android-tv-core, a5.6]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-  pull_request:
-    paths:
-      - 'crates/**'
-      - 'tests/**'
-      - 'scripts/a56-p0-fixture.py'
-      - 'scripts/test-a56-p0-fixture.py'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - 'src/media_hub_tui/**'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/a2-server.yml'
-      - '!**/*.md'
+  workflow_call:
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: a2-server-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
