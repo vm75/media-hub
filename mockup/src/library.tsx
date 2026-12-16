@@ -65,7 +65,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
 export function Home() {
   const { profile, state, visible } = useSession();
   const card = useCards();
-  const recent = profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []);
+  const recent = (profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : [])).map(getMedia).filter(item => item.kind === 'Live TV' && item.category !== 'Adult' && visible(item));
   const resume = [...new Set(['breaking', 'light', 'dune', 'stranger', 'hidden', ...profile.history])];
   const tracked = profile.watchNext ?? (profile.name === 'Personal' ? defaultWatchNext : []);
   const latestUploads = videos.filter((item, index) => videos.findIndex(v => v.category === item.category) === index && (profile.progress[item.id] ?? 0) < 1 && !(profile.youtubeHiddenChannels ?? []).includes(item.category));
@@ -73,7 +73,7 @@ export function Home() {
   const dismissed = profile.dismissedContinue ?? [];
   const continuing = resume.map(getMedia).filter(item => visible(item) && !dismissed.includes(item.id) && profile.progress[item.id] > 0 && profile.progress[item.id] < 1 && (item.kind !== 'YouTube' || (state.google && state.includeContinue)));
   return <div className="home"><Heading title="Home" />
-    <Shelf title="Recently Opened Channels">{recent.length ? recent.map(getMedia).filter(visible).map(item => card(item, { menu: 'recent' })) : <Empty>No channels opened yet</Empty>}</Shelf>
+    <Shelf title="Recently Opened Channels">{recent.length ? recent.map(item => card(item, { menu: 'recent' })) : <Empty>No channels opened yet</Empty>}</Shelf>
     <Shelf title="Continue Watching">{continuing.length ? continuing.map(item => card(item, {
       menu: 'continue', play: true, progress: profile.progress[item.id],
       caption: `${({ breaking: 'S4 E6', stranger: 'S3 E2', dune: '2021' } as Record<string, string>)[item.id] ?? (item.kind === 'YouTube' ? item.category : item.meta)} · ${Math.round(profile.progress[item.id] * 100)}%${item.kind === 'YouTube' ? ' watched' : ''}`,

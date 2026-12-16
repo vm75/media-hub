@@ -29,12 +29,12 @@ function BrowseCard({ item, open, active, favorite }: { item: Media; open: () =>
 export function Home() {
   const { profile, state, visible } = useSession();
   const card = useCards();
-  const recent = profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []);
+  const recent = (profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : [])).map(getMedia).filter(item => item.kind === 'Live TV' && item.category !== 'Adult' && visible(item));
   const resume = [...new Set(['breaking', 'light', 'dune', 'stranger', 'hidden', ...profile.history])];
   const next = [['westworld', 'S2 E4'], ['calculus', ''], ['succession', 'S3 E5'], ['mandalorian', 'S2 E7'], ['slow', ''], ['expanse', 'S2 E5'], ['thrones', 'S1 E1']];
   const continuing = resume.map(getMedia).filter(item => visible(item) && profile.progress[item.id] > 0 && profile.progress[item.id] < 1 && (item.kind !== 'YouTube' || (state.google && state.includeContinue)));
   return <div className="home"><Heading title="Home" />
-    <Shelf title="Recently Opened Channels">{recent.length ? recent.map(getMedia).filter(visible).map(item => card(item)) : <Empty>No channels opened yet</Empty>}</Shelf>
+    <Shelf title="Recently Opened Channels">{recent.length ? recent.map(item => card(item)) : <Empty>No channels opened yet</Empty>}</Shelf>
     <Shelf title="Continue Watching">{continuing.length ? continuing.map(item => card(item, {
       play: true, progress: profile.progress[item.id],
       caption: `${({ breaking: 'S4 E6', stranger: 'S3 E2', dune: '2021' } as Record<string, string>)[item.id] ?? (item.kind === 'YouTube' ? item.category : item.meta)} · ${Math.round(profile.progress[item.id] * 100)}%${item.kind === 'YouTube' ? ' watched' : ''}`,

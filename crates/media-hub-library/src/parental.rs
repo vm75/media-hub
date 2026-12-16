@@ -35,6 +35,10 @@ impl Library {
     }
     pub(super) fn adult_item_visible_sql(&self)->String{
         if !self.adult_locked{return "1".into();}
+        self.non_adult_item_visible_sql()
+    }
+    /// History must use the protected-channel policy even during an unlocked session.
+    pub(super) fn non_adult_item_visible_sql(&self)->String{
         format!("(m.kind!='live' OR NOT ({}))",item_protected())
     }
     pub(super) fn adult_category_visible_sql(&self,alias:&str)->String{
