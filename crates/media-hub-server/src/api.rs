@@ -273,7 +273,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "scoped_catalog_sync": true,
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "result_windows":true, "scoped_catalog_sync": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 
@@ -555,7 +555,7 @@ fn snapshot_revision(scope:&(String,u64), profile:i64, locked:bool, kind:&str, c
     use sha2::{Digest,Sha256};
     format!("{:x}",Sha256::digest(json!([scope,profile,locked,kind,category,format!("{sort:?}"),pin,projection_digest]).to_string()))
 }
-fn stale_catalog()->Error {
+pub(crate) fn stale_catalog()->Error {
     Error(StatusCode::CONFLICT,"catalog_revision_changed","The catalog has changed. Reload the current list.".into(),true, None)
 }
 async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query<IndexQuery>)->Result<Json<Value>> {

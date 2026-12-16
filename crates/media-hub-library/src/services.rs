@@ -689,7 +689,7 @@ impl Library {
     pub fn search(&self,profile:i64,term:&str,limit:u32,offset:u32)->Result<Vec<Entry>> {
         self.search_kind(profile,term,limit,offset,None)
     }
-    pub fn search_kind(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<Vec<Entry>> {
+    fn search_sql(&self,term:&str,compact:bool)->(String,Option<String>){
         let portal_favorite = portal_favorite_sql();
         let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let adult=self.adult_item_visible_sql();
@@ -714,20 +714,33 @@ impl Library {
             ("","profiles p JOIN media m ON m.account=p.account LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id",
              "(instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)")
         };
-        let sql=format!("{prefix} SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),{portal_favorite}
+        let projection=if compact{"m.id,m.kind,m.title".to_owned()}else{
+            format!("m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_favorite}",series_watched_sql("p.id"))
+        };
+        let watch=if compact{""}else{"LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id"};
+        let sql=format!("{prefix} SELECT {projection}
             FROM {source}
             {favorite_join}
-            LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
+            {watch}
             WHERE p.id=?1 AND {adult} AND {matching} AND (?6 IS NULL OR m.kind=?6)
             AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
-            ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4").replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
+            ORDER BY (f.id IS NOT NULL) DESC,
+            CASE WHEN lower(m.title)=lower(?2) THEN 0 WHEN instr(lower(m.title),lower(?2))=1 THEN 1 ELSE 2 END,
+            m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4");
+        (sql,indexed.then_some(phrase))
+    }
+    pub fn search_kind(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<Vec<Entry>> {
+        let (sql,phrase)=self.search_sql(term,false);
         let mut stmt=self.db.prepare_cached(&sql)?;
         let parse=|r:&rusqlite::Row<'_>|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?});
-        if indexed {
-            stmt.query_map(params![profile,term,limit,offset,phrase,kind],parse)?.collect()
-        }else{
-            stmt.query_map(params![profile,term,limit,offset,Option::<String>::None,kind],parse)?.collect()
-        }
+        stmt.query_map(params![profile,term,limit,offset,phrase,kind],parse)?.collect()
+    }
+    pub fn search_window(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<(Vec<Entry>,usize,String)>{
+        let key=serde_json::json!(["search",term,kind]).to_string();
+        self.projected_window(profile,key,||{
+            let (sql,phrase)=self.search_sql(term,true);
+            self.ordered_digest(&sql,params![profile,term,u32::MAX,0,phrase,kind])
+        },||self.search_kind(profile,term,limit,offset,kind))
     }
     pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {
         self.db.execute("INSERT INTO metadata VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",params![account,kind,id,payload])?;

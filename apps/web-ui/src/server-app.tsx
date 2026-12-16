@@ -1176,15 +1176,18 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
 }
 
 // The compact index owns logical order; only viewport cards are hydrated.
-function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed, remoteQuery }: {
+function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed, remoteQuery, windowLoader, renderItem, initialOffset=0, scopeName, onWindowItems }: {
   index: CatalogIndex; titles: CatalogTitle[]; list: boolean; kind: ServerKind; api: ServerApi; category: string;
   sort: BrowseOrder; pinFavorites: boolean; revision: number; grantId: string; open: (item: ServerItem) => void;
   favorite: (item: ServerItem) => void; retry: () => void; seed?: ServerItem[]; remoteQuery?:string;
+  windowLoader?:(offset:number,token:string|undefined,signal:AbortSignal)=>Promise<CatalogWindow>;
+  renderItem?:(item:ServerItem,index:number)=>ReactNode;initialOffset?:number;scopeName?:string;
+  onWindowItems?:(items:ServerItem[])=>void;
 }) {
   const isFavorite = useFavoriteState();
   const host = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
-  const [anchor, setAnchor] = useViewState('catalog-anchor:' + JSON.stringify([kind, category, sort, pinFavorites]), 0);
+  const [anchor, setAnchor] = useViewState('catalog-anchor:' + JSON.stringify([scopeName??kind, category, sort, pinFavorites]), initialOffset);
   const [geometry, setGeometry] = useState({ columns: list ? 1 : 4, pitch: list ? 72 : 260, visible: 4 });
   const [topRow, setTopRow] = useState(Math.floor(anchor / geometry.columns));
   const [cards, setCards] = useState(() => new Map((seed ?? []).map(item => [item.id, item])));
@@ -1194,7 +1197,9 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const focusAnchor = useRef<string | undefined>(undefined);
   const [retainedFocus,setRetainedFocus]=useState<string>();
   const initial = useRef(true);
-  const remote=remoteQuery!==undefined;
+  const remote=remoteQuery!==undefined||!!windowLoader;
+  const loaderRef=useRef(windowLoader);loaderRef.current=windowLoader;
+  const windowItemsRef=useRef(onWindowItems);windowItemsRef.current=onWindowItems;
   const [windows,setWindows]=useState<{revision:number;token?:string;total?:number;pages:Map<number,ServerItem[]>}>(
     {revision,pages:new Map()});
   const scope = remote ? windows.token??'' : index.revision!;
@@ -1202,9 +1207,10 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const length=remote?(windows.total??0):titles.length;
   const atItem=(at:number):ServerItem|undefined=>remote?windows.pages.get(Math.floor(at/100)*100)?.[at%100]:undefined;
   const atTitle=(at:number):CatalogTitle|undefined=>remote?atItem(at):titles[at];
+  const titleKey=(at:number)=>remote?(atItem(at)?itemKey(atItem(at)!.kind,atItem(at)!.id):undefined):titles[at]?.id;
   const findTitle=(id:string)=>{
     if(!remote)return titles.findIndex(t=>t.id===id);
-    for(const [offset,rows] of windows.pages){const at=rows.findIndex(t=>t.id===id);if(at>=0)return offset+at;}
+    for(const [offset,rows] of windows.pages){const at=rows.findIndex(t=>itemKey(t.kind,t.id)===id);if(at>=0)return offset+at;}
     return -1;
   };
   const totalRows = Math.ceil(length / geometry.columns);
@@ -1231,33 +1237,34 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     let token=old.revision===revision?old.token:undefined;
     let total=old.total;
     if(token&&wanted.every(offset=>pages.has(offset)))return;
+    const load=(offset:number,token?:string)=>loaderRef.current
+      ?loaderRef.current(offset,token,controller.signal):api.catalogWindow(kind,category,remoteQuery!,offset,sort,pinFavorites,token,controller.signal);
     const run=async()=>{
       try{
         setFailed(false);
-        for(const offset of wanted){
-          if(pages.has(offset)&&token)continue;
-          let data:CatalogWindow;
-          try{data=await api.catalogWindow(kind,category,remoteQuery!,offset,sort,pinFavorites,token,controller.signal);}
-          catch(error){
-            if(!(error instanceof ServerError)||error.status!==409||!token)throw error;
-            // The server found an ordering change even if its event was lost.
-            // Discard the old generation and retry this one viewport once.
+        for(let attempt=0;attempt<2;attempt++){
+          try{
+            for(const offset of wanted){
+              if(pages.has(offset)&&token)continue;
+              const data=await load(offset,token);
+              if(!active)return;
+              token=data.revision;total=data.total;pages.set(offset,data.items);
+            }
+            break;
+          }catch(error){
+            if(!(error instanceof ServerError)||error.status!==409||!token||attempt===1)throw error;
             pages.clear();token=undefined;
-            data=await api.catalogWindow(kind,category,remoteQuery!,offset,sort,pinFavorites,undefined,controller.signal);
           }
-          if(!active)return;
-          token=data.revision;total=data.total;
-          pages.set(offset,data.items);
         }
         for(const offset of [...pages.keys()]){
           if(!wanted.includes(offset)&&pages.size>6)pages.delete(offset);
         }
-        if(active)setWindows({revision,token,total,pages});
+        if(active){setWindows({revision,token,total,pages});windowItemsRef.current?.([...pages.values()].flat());}
       }catch(error){if(active)setFailed(true);}
     };
     void run();
     return()=>{active=false;controller.abort();};
-  },[remote,remoteQuery,api,kind,category,sort,pinFavorites,revision,remotePages]);
+  },[remote,remoteQuery,api,kind,category,sort,pinFavorites,revision,remotePages,scopeName]);
   const lookup = useRef(cards);
   lookup.current = cards;
   const lastScope = useRef(scope);
@@ -1345,7 +1352,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     const button = buttons?.[Math.min(pending.current.column, buttons.length-1)];
     if (button) {
       pending.current = undefined;
-      button.focus({preventScroll:true});
+      if(renderItem)focusForDirection(button);else button.focus({preventScroll:true});
       button.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
     }
   });
@@ -1404,15 +1411,15 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
         if(next>=length && event.key==='ArrowDown' && Math.floor(at/geometry.columns)<totalRows-1) next=length-1;
         if(next<0 || next>=length || next===at) return;
         event.preventDefault();
-        const target=atTitle(next);
+        const target=titleKey(next);
         const column=Math.max(0,[...cell.querySelectorAll('button:not(:disabled)')].indexOf(event.target as HTMLButtonElement));
-        pending.current={id:target?.id,at:next,column};
+        pending.current={id:target,at:next,column};
         if(next<first || next>=last || !target) scrollToRow(Math.floor(next/geometry.columns));
         else {
-          const node=[...(grid.current?.querySelectorAll<HTMLElement>('[data-catalog-id]')??[])].find(el=>el.dataset.catalogId===target.id);
+          const node=[...(grid.current?.querySelectorAll<HTMLElement>('[data-catalog-id]')??[])].find(el=>el.dataset.catalogId===target);
           const buttons=node?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
           const button=buttons?.[Math.min(column,buttons.length-1)];
-          if(button){pending.current=undefined;button.focus({preventScroll:true});button.scrollIntoView({block:'nearest',behavior:'instant'});}
+          if(button){pending.current=undefined;if(renderItem)focusForDirection(button);else button.focus({preventScroll:true});button.scrollIntoView({block:'nearest',behavior:'instant'});}
         }
       }}>
       {positions.map(i => {
@@ -1421,9 +1428,9 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
           style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list?72:geometry.pitch}}/>;
         const hydrated=remote?atItem(i):cards.get(title.id);
         const item:ServerItem=hydrated ? {...hydrated,title:title.title} : {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
-        return <div key={title.id} data-catalog-index={i} data-catalog-id={title.id} className="catalog-cell"
+        return <div key={titleKey(i)} data-catalog-index={i} data-catalog-id={titleKey(i)} className="catalog-cell"
           style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
-          {list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
+          {renderItem?renderItem(item,i):list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
             leading={<RowArtwork src={artwork(grantId,item)} kind={kind}/>} open={()=>open(item)}
             trailing={hydrated && <Favorite title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>}/>
           : <ItemCard item={item} grantId={grantId} caption={kind==='series' ? (item.seasons ? item.seasons+' '+(item.seasons===1?'Season':'Seasons') : '') : null}
@@ -1569,15 +1576,16 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   },[index.value,text]);
   const [fallbackQuery,setFallbackQuery]=useState('');
   useEffect(()=>{
-    if(compact || category==='favorites') {setFallbackQuery('');return;}
+    if(compact || category==='favorites'&&capabilities.value?.result_windows!==true) {setFallbackQuery('');return;}
     const timer=window.setTimeout(()=>setFallbackQuery(text.trim()),250);
     return ()=>window.clearTimeout(timer);
-  },[text,category,compact]);
+  },[text,category,compact,capabilities.value?.result_windows]);
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
-  const query=category==='favorites'?'':fallbackQuery;
+  const query=category==='favorites'&&capabilities.value?.result_windows!==true?'':fallbackQuery;
   const oversized = !compact && index.value?.bounded === false && kind !== 'live' && category !== 'favorites';
-  const remoteWindow=oversized&&capabilities.value?.catalog_window===true;
+  const favoriteWindow=kind!=='live'&&category==='favorites'&&capabilities.value?.result_windows===true;
+  const remoteWindow=oversized&&capabilities.value?.catalog_window===true||favoriteWindow;
   const pageKey = JSON.stringify([indexKey, query]);
   const [pageCursor,setPageCursor] = useState({key:'',offset:0});
   const pageOffset = pageCursor.key === pageKey ? pageCursor.offset : 0;
@@ -1586,7 +1594,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   const pages = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query,revisions.parental,revisions.portals]), catalogRevision, limit,
     offset => !query && api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
     async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
-      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact&&!oversized);
+      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact&&!oversized&&!favoriteWindow);
   const result: CatalogPages = oversized ? {key:pageKey,revision:catalogRevision,offset:pageOffset+(pageResult.value?.items.length??0),done:(pageResult.value?.items.length??0)<catalogPageSize,loading:pageResult.loading,error:pageResult.error,value:pageResult.value?.items} : pages;
   const title = names[kind];
   const items = useMemo(() => {
@@ -1652,7 +1660,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   const categoryLabel = category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? (live ? allLabel : title);
   const count = counts.value && (category === 'favorites' ? counts.value.favorites
     : category ? counts.value.categories[category] ?? 0 : counts.value.all);
-  const more = !compact && !oversized && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
+  const more = !compact && !oversized && !remoteWindow && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
   const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); setManualJob(undefined); setRefreshing(false); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
@@ -1692,9 +1700,10 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
         {compact ? <VirtualCatalog key={indexKey+':'+list} index={index.value!} titles={compactTitles} list={list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
           seed={result.value} open={open} favorite={favorite} retry={retry}/>
-        : remoteWindow ? <VirtualCatalog key={pageKey+':'+list} index={index.value!} titles={[]} list={list} kind={kind}
+        : remoteWindow ? <VirtualCatalog key={pageKey+':'+list} index={index.value??{bounded:false,complete:true,items:[]}} titles={[]} list={list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
-          remoteQuery={query} open={open} favorite={favorite} retry={retry}/>
+          remoteQuery={query} windowLoader={favoriteWindow?(offset,token,signal)=>api.resultWindow('favorites',kind,query,offset,sort,token,signal):undefined}
+          open={open} favorite={favorite} retry={retry}/>
         : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selectedChannelId ?? remembered?.id ?? selected?.id} render={item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
           const selected = selectedChannelId === item.id;
@@ -2337,12 +2346,14 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   const showYouTube=type==='All'||type==='YouTube';
   const listRevision = page === 'Favorites' ? revisions.favorites : page === 'Watch History' ? revisions.history : revisions.movieCatalog + revisions.liveCatalog + revisions.seriesCatalog + Object.values(revisions.catalogScopes).reduce((a,b)=>a+b,0);
   const filterKind=type==='Live TV'?'live':type==='Movies'?'movie':type==='TV Shows'?'series':undefined;
+  const listCapabilities=useLoad('result-window-capabilities',0,()=>api.capabilities());
+  const sparseResults=listCapabilities.value?.result_windows===true&&page!=='Watch History'&&type!=='YouTube'&&(!isSearch||!!query);
   const [localLimit,setLocalLimit]=useState(catalogPageSize);
   useEffect(()=>setLocalLimit(catalogPageSize),[page,query,type]);
   const local=useCatalogPages(JSON.stringify([page,query,type,revisions.parental,revisions.portals]),listRevision,localLimit,
     ()=>false,async(offset,signal)=>page==='Favorites'?api.favorites(filterKind,offset,false,'name',signal,catalogPageSize)
       :query?(await api.search(query,offset,catalogPageSize,filterKind,signal)).items:[],
-    type!=='YouTube'&&page!=='Watch History');
+    type!=='YouTube'&&page!=='Watch History'&&!sparseResults);
   const history=useLoad('history',listRevision,()=>api.history(),page==='Watch History'&&type!=='YouTube');
   const result=page==='Watch History'?history:{...local,value:local.value?.map(item=>({item,episode:null,last_played:0} as HistoryRow))};
   // Remote search is explicitly submitted, avoiding a quota-expensive
@@ -2371,6 +2382,14 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   const imageFor=(row:YouTubeLibraryItem)=>row.artwork?(bridge.platform==='android'?'/artwork?'+new URLSearchParams({grant:grant.id,url:row.artwork}):row.artwork):undefined;
   const waitingForSubmit=isSearch&&connected&&showYouTube&&!!text.trim()&&remoteQuery!==text.trim();
   const showLocal=type!=='YouTube';
+  const renderLocal=({item,episode,catalog_id}:HistoryRow)=>{
+    const image=artwork(grantId,item,{catalogId:catalog_id});
+    return <Row key={itemKey(item.kind,item.id)} focusId={itemKey(item.kind,item.id)} title={item.title}
+      detail={media(item,grantId).meta||names[item.kind]}
+      leading={<RowArtwork src={image} fallback={logoArtwork(item)} kind={item.kind}/>}
+      open={()=>{if(item.kind==='episode'&&episode&&catalog_id)play(item,{kind:'series',id:catalog_id,season:episode[1],episode:episode[2]},item.title);else open(item);}}
+      trailing={item.kind!=='episode'&&(page==='Watch History'?<FavoriteIndicator active={item.favorite||!!item.portal_favorite}/>:<Favorite keyboard title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>)}/>;
+  };
   return <div className="list-page"><Heading title={page} />
     {isSearch && <div className="library-search" data-browse-toolbar="results"><form className="global-search-form" onSubmit={e=>{e.preventDefault();submit();}}>
       <Filter label="Search all media..." value={text} change={setText} />
@@ -2378,20 +2397,18 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
     </form></div>}
     <div className="library-tabs" data-browse-toolbar="results"><Tabs options={kinds} value={type} change={setType} /></div>
     <div data-browse-pane="library">
-    {showLocal&&<><Status result={result} retry={retry} />
-      <div className="rows"><WindowedRows items={rows} identify={row=>itemKey(row.item.kind,row.item.id)} render={({ item, episode, catalog_id }) => {
-        const image = artwork(grantId, item, { catalogId: catalog_id });
-        const fallback = logoArtwork(item);
-        return <Row key={itemKey(item.kind, item.id)} focusId={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta || names[item.kind]}
-          leading={<RowArtwork src={image} fallback={fallback} kind={item.kind} />}
-          open={() => {
-            if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
-            else open(item);
-          }} trailing={item.kind !== 'episode' && (page === 'Watch History' ? <FavoriteIndicator active={item.favorite || !!item.portal_favorite} /> : <Favorite keyboard title={item.title} active={isFavorite(item)} action={() => favorite(item)} />)} />;
-      }} /></div>
+    {showLocal&&<>{sparseResults?<div className="rows"><VirtualCatalog
+      key={JSON.stringify([page,type,query,revisions.parental,revisions.portals])}
+      index={{bounded:false,complete:true,items:[]}} titles={[]} list kind={filterKind??'movie'} api={api}
+      category="" sort="name" pinFavorites={false} revision={listRevision} grantId={grantId}
+      scopeName={'results:'+page+':'+type} remoteQuery={query}
+      windowLoader={(offset,token,signal)=>api.resultWindow(page==='Favorites'?'favorites':'search',filterKind,query,offset,'name',token,signal)}
+      renderItem={item=>renderLocal({item,episode:null,last_played:0})} open={open} favorite={favorite} retry={retry}/></div>:<>
+      <Status result={result} retry={retry}/>
+      <div className="rows"><WindowedRows items={rows} identify={row=>itemKey(row.item.kind,row.item.id)} render={renderLocal}/></div>
       {page!=='Watch History'&&!local.done&&!local.error&&!!local.value?.length&&<Button disabled={local.loading} onClick={()=>setLocalLimit(n=>n+catalogPageSize)}>More IPTV results</Button>}
-      {!rows.length && !result.loading && !result.error && <Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
-    </>}
+      {!rows.length&&!result.loading&&!result.error&&<Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
+      </>}</>}
     {showYouTube&&(connected||type==='YouTube')&&<section className={page==='Watch History'?'youtube-history youtube-list-section':'youtube-list-section'} aria-label="YouTube results">
       {type==='All'&&<h3>YouTube</h3>}
       {status.error?<Status result={status} retry={retry}/>:!connected?(!status.loading&&<Empty>Connect YouTube in Settings for this profile.</Empty>):<>

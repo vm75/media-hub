@@ -412,21 +412,35 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
 }
 
 #[derive(Deserialize)]
-pub struct SearchQuery { q: String, kind:Option<String>, limit: Option<u32>, #[serde(default)] offset: u32 }
+pub struct SearchQuery { q: String, kind:Option<String>, limit: Option<u32>, #[serde(default)] offset: u32,
+    #[serde(default)] window:bool,revision:Option<String> }
+fn window_revision(scope:&(String,u64),digest:&str)->String{
+    use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(json!([scope,digest]).to_string()))
+}
 
 pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
     let limit = q.limit.unwrap_or(50);
-    if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
+    if !(1..=200).contains(&limit) || q.q.len()>512 ||
+        q.revision.as_ref().is_some_and(|r|!q.window||r.len()!=64){return Err(Error::invalid());}
     let locked=grant.adult_session.is_none();
     let kind=q.kind.as_deref().map(api::kind).transpose()?.map(kind_name);
     let profile = grant.catalog_profile();
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search_kind(profile, &q.q, limit, q.offset,kind)))
-        .await.map_err(|_| Error::internal())?;
+    let window=q.window;let expected=q.revision.clone();
+    let (rows,info) = app.reads.run(move |db| db.with_parental_lock(locked,|db|{
+        if window{let (rows,total,digest)=db.search_window(profile,&q.q,limit,q.offset,kind)?;Ok::<_,rusqlite::Error>((rows,Some((total,digest))))}
+        else{Ok((db.search_kind(profile,&q.q,limit,q.offset,kind)?,None))}
+    })).await.map_err(|_| Error::internal())?;
     if !app.catalog_current(&grant) { return Err(Error::missing()); }
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
-    Ok(Json(json!({"items":rows.into_iter().map(|row| api::entry(&app, row, &artwork_base, &portal)).collect::<Vec<_>>(),"limit":limit})))
+    let mut value=json!({"items":rows.into_iter().map(|row| api::entry(&app, row, &artwork_base, &portal)).collect::<Vec<_>>(),"limit":limit});
+    if let Some((total,digest))=info{
+        let revision=window_revision(grant.catalog_scope(),&digest);
+        if expected.as_ref().is_some_and(|e|e!=&revision){return Err(api::stale_catalog());}
+        value["total"]=json!(total);value["revision"]=json!(revision);
+    }
+    Ok(Json(value))
 }
 
 #[derive(Deserialize)]
@@ -435,34 +449,47 @@ pub struct FavoriteQuery {
     sort: Option<String>,
     limit: Option<u32>,
     #[serde(default)] offset: u32,
+    #[serde(default)] window:bool,
+    #[serde(default)] q:String,
+    revision:Option<String>,
 }
 
 pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<FavoriteQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
     if let Some(kind) = q.kind.as_deref() { api::kind(kind)?; }
     let limit = q.limit.unwrap_or(200);
-    if !(1..=200).contains(&limit) { return Err(Error::invalid()); }
+    if !(1..=200).contains(&limit)||q.q.len()>512||q.revision.as_ref().is_some_and(|r|!q.window||r.len()!=64) { return Err(Error::invalid()); }
     let portal = app.portal(&grant);
     media_hub_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
     let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
     let locked=grant.adult_session.is_none();
     let account = grant.catalog_account().to_owned();
     let kind_filter = q.kind.clone();
-    let (rows, progresses, season_counts) = app.reads.run(move |db| {
-        let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.catalog_profile(), kind_filter.as_deref(), false, limit, q.offset, sort))?;
+    let profile=grant.catalog_profile();let window=q.window;let expected=q.revision.clone();
+    let (rows, progresses, season_counts,info) = app.reads.run(move |db| {
+        let (rows,info)=db.with_parental_lock(locked,|db|{
+            if window{let (rows,total,digest)=db.server_favorite_window(profile,kind_filter.as_deref(),&q.q,limit,q.offset,sort)?;Ok::<_,rusqlite::Error>((rows,Some((total,digest))))}
+            else{Ok((db.server_favorite_entries_sorted(profile,kind_filter.as_deref(),false,limit,q.offset,sort)?,None))}
+        })?;
         let movie_ids=rows.iter().filter(|r|r.item.kind=="movie").map(|r|r.item.id.clone()).collect::<Vec<_>>();
         let series_ids=rows.iter().filter(|r|r.item.kind=="series").map(series_id).collect::<Vec<_>>();
-        let progresses=db.resume_progresses_for_ids(grant.catalog_profile(),"movie",&movie_ids)?;
+        let progresses=db.resume_progresses_for_ids(profile,"movie",&movie_ids)?;
         let season_counts=db.cached_season_counts_for_ids(&account,&series_ids)?;
-        Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
+        Ok::<_, rusqlite::Error>((rows, progresses, season_counts,info))
     }).await.map_err(|_| Error::internal())?;
+    if !app.catalog_current(&grant){return Err(api::stale_catalog());}
     media_hub_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
     let artwork_base = portal.artwork_base();
-    Ok(Json(json!(rows.into_iter().map(|r| {
+    let items=rows.into_iter().map(|r| {
         let progress = progresses.get(&(r.item.kind.clone(), r.item.id.clone())).copied();
         let seasons = if r.item.kind == "series" { season_counts.get(&series_id(&r)).copied() } else { None };
         api::entry_with_extras(&app, r, &artwork_base, &portal, progress, seasons)
-    }).collect::<Vec<_>>())))
+    }).collect::<Vec<_>>();
+    if let Some((total,digest))=info{
+        let revision=window_revision(grant.catalog_scope(),&digest);
+        if expected.as_ref().is_some_and(|e|e!=&revision){return Err(api::stale_catalog());}
+        Ok(Json(json!({"items":items,"total":total,"revision":revision,"limit":limit})))
+    }else{Ok(Json(json!(items)))}
 }
 
 #[derive(Deserialize)]

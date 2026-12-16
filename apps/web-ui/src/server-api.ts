@@ -350,6 +350,9 @@ export class ServerApi {
     return this.call<{ items: ServerItem[] }>('POST', endpoint('catalog/items'),
       { kind, sort, pin_favorites: pinFavorites, ...(category && {category}), revision, ids }, undefined, signal);
   }
+  resultWindow(view:'favorites'|'search',kind:ServerKind|undefined,q:string,offset:number,sort:BrowseOrder,revision?:string,signal?:AbortSignal){
+    return this.request<CatalogWindow>('GET',endpoint(view,{...(kind&&{kind}),q,offset,limit:100,sort,window:true,...(revision&&{revision})}),undefined,undefined,signal);
+  }
   search(q: string, offset = 0, limit = 100, kind?:ServerKind, signal?:AbortSignal) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit, ...(kind&&{kind}) }),undefined,undefined,signal);
   }

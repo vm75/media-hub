@@ -813,6 +813,42 @@ impl Library {
         }))?;
         rows.collect()
     }
+    fn ordered_digest(&self,sql:&str,parameters:impl rusqlite::Params)->Result<(usize,String)>{
+        use sha2::{Digest,Sha256};
+        let mut stmt=self.db.prepare_cached(sql)?;
+        let mut rows=stmt.query(parameters)?;
+        let mut digest=Sha256::new();let mut total=0;
+        while let Some(row)=rows.next()?{
+            let id:String=row.get(0)?;let kind:String=row.get(1)?;let title:String=row.get(2)?;
+            digest.update(serde_json::json!([kind,id,title]).to_string().as_bytes());digest.update(b"\n");total+=1;
+        }
+        Ok((total,format!("{:x}",digest.finalize())))
+    }
+    fn projected_window(&self,profile:i64,key:String,project:impl FnOnce()->Result<(usize,String)>,
+        hydrate:impl FnOnce()->Result<Vec<Entry>>)->Result<(Vec<Entry>,usize,String)>{
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let key=serde_json::json!([account,profile,self.adult_locked,key]).to_string();
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let cached=self.window_digests.as_ref().and_then(|cache|{
+            let cache=cache.borrow();
+            cache.iter().find(|(v,k,_,_)|*v==version&&before==version&&k==&key).map(|(_,_,n,d)|(*n,d.clone()))
+        });
+        let (total,digest)=match cached{Some(hit)=>hit,None=>project()?};
+        let rows=hydrate()?;
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after{
+            if let Some(cache)=&self.window_digests{
+                let mut cache=cache.borrow_mut();cache.retain(|(v,k,_,_)|*v==version&&k!=&key);
+                cache.push_back((version,key.clone(),total,digest.clone()));while cache.len()>16{cache.pop_front();}
+            }
+        }
+        use sha2::{Digest,Sha256};
+        Ok((rows,total,format!("{:x}",Sha256::digest(serde_json::json!([key,digest]).to_string()))))
+    }
+
     /// Random-access rich window for catalogs exceeding the client index budget.
     /// Hash the ordered compact projection without retaining a full title array.
     /// A read-only connection may reuse that digest within the same SQLite data
