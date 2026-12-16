@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 27 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 28 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -276,6 +276,12 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE TABLE IF NOT EXISTS catalog_profile_map(logical_profile INTEGER NOT NULL REFERENCES profiles(id),namespace TEXT NOT NULL,
                 profile INTEGER NOT NULL UNIQUE REFERENCES profiles(id),PRIMARY KEY(logical_profile,namespace));
             PRAGMA user_version=27;")?;
+        tx.commit()?;
+    }
+    if version<28 {
+        let tx=db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS series_scope_refresh(account TEXT NOT NULL,series TEXT NOT NULL,season TEXT NOT NULL,fetched INTEGER NOT NULL,PRIMARY KEY(account,series,season));
+            PRAGMA user_version=28;")?;
         tx.commit()?;
     }
     Ok(())
@@ -630,7 +636,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None,search_projections:None };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),27);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),28);
     }
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {
@@ -817,6 +823,45 @@ impl Library {
     pub fn fresh_metadata(&self,account:&str,kind:&str,id:&str)->Result<Option<String>> {
         self.db.query_row("SELECT payload FROM metadata WHERE account=?1 AND kind=?2 AND id=?3 AND updated>=unixepoch()-3600",params![account,kind,id],|r|r.get(0)).optional()
     }
+    /// Publish validated observations without deleting a warm snapshot or
+    /// claiming completeness. A failed scan can leave useful new episodes.
+    pub fn merge_series_page(&mut self,account:&str,series:&str,season:Option<&str>,offset:usize,nodes:&[SeriesNode])->Result<()> {
+        let scope=season.unwrap_or("");
+        let tx=self.db.transaction()?;
+        // A partial replacement is not a completed/fresh scope.
+        tx.execute("DELETE FROM series_scope_refresh WHERE account=?1 AND series=?2 AND season=?3",params![account,series,scope])?;
+        let season_rank:i64=if let Some(season)=season {
+            tx.query_row("SELECT rank FROM series_nodes WHERE account=?1 AND series=?2 AND season='' AND id=?3",params![account,series,season],|r|r.get(0)).optional()?.unwrap_or(0)
+        }else{0};
+        for (index,node) in nodes.iter().enumerate() {
+            let rank=(offset+index) as i64;
+            let inserted=tx.execute("INSERT OR IGNORE INTO series_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)",params![account,series,scope,node.id,node.title,node.number,rank])?;
+            if let Some(season)=season {
+                let added=tx.execute("INSERT OR IGNORE INTO series_episodes VALUES(?1,?2,?3,?4,?5,?6,?7)",params![account,series,season,node.id,node.title,season_rank,rank])?;
+                let watch_id=serde_json::json!([series,season,node.id]).to_string();
+                tx.execute("INSERT OR IGNORE INTO episode_identity VALUES(?1,?2,?3,?4,?5)",params![account,series,season,node.id,watch_id])?;
+                if added>0 {tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2",params![account,series])?;}
+            }else if inserted>0 {
+                tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2 AND NOT EXISTS(SELECT 1 FROM series_scopes WHERE account=?1 AND series=?2 AND season=?3)",params![account,series,node.id])?;
+            }
+        }
+        tx.commit()
+    }
+
+    pub fn series_scope_fetched(&self,account:&str,series:&str,season:Option<&str>)->Result<Option<i64>> {
+        self.db.query_row("SELECT fetched FROM series_scope_refresh WHERE account=?1 AND series=?2 AND season=?3",params![account,series,season.unwrap_or("")],|r|r.get(0)).optional()
+    }
+
+    pub fn series_scope_fresh(&self,account:&str,series:&str,season:Option<&str>)->Result<bool> {
+        Ok(self.db.query_row("SELECT fetched>=unixepoch()-3600 AND fetched<=unixepoch() FROM series_scope_refresh WHERE account=?1 AND series=?2 AND season=?3",params![account,series,season.unwrap_or("")],|r|r.get(0)).optional()?.unwrap_or(false))
+    }
+
+    pub fn browse_series_seasons(&self,account:&str,series:&str)->Result<Vec<String>> {
+        let mut stmt=self.db.prepare("SELECT id FROM series_nodes WHERE account=?1 AND series=?2 AND season='' ORDER BY rank,id")?;
+        let rows=stmt.query_map(params![account,series],|r|r.get(0))?.collect::<Result<Vec<String>>>()?;
+        Ok(rows)
+    }
+
     pub fn cache_series_nodes(&mut self,account:&str,series:&str,season:Option<&str>,nodes:&[SeriesNode])->Result<()> {
         let scope=season.unwrap_or("");
         let tx=self.db.transaction()?;
@@ -825,6 +870,7 @@ impl Library {
             tx.execute("INSERT INTO series_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)",params![account,series,scope,n.id,n.title,n.number,rank as i64])?;
         }
         tx.execute("INSERT OR IGNORE INTO series_scopes VALUES(?1,?2,?3)",params![account,series,scope])?;
+        tx.execute("INSERT INTO series_scope_refresh VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(account,series,season) DO UPDATE SET fetched=excluded.fetched",params![account,series,scope])?;
         if let Some(season)=season {
             let season_rank:i64=tx.query_row("SELECT rank FROM series_nodes WHERE account=?1 AND series=?2 AND season='' AND id=?3",params![account,series,season],|r|r.get(0)).optional()?.unwrap_or(0);
             // A new episode makes existing full coverage uncertain until all seasons
@@ -839,6 +885,24 @@ impl Library {
         } else {
             let unknown:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=?1 AND n.series=?2 AND n.season='' AND NOT EXISTS(SELECT 1 FROM series_scopes c WHERE c.account=n.account AND c.series=n.series AND c.season=n.id))",params![account,series],|r|r.get(0))?;
             if unknown {tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2",params![account,series])?;}
+        }
+        // Only a verified, fresh season list and a verified list for every
+        // season may certify the full hierarchy. Never infer deletions from
+        // partial pages; leave legacy extras for an explicit full refresh.
+        let all_fresh:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM series_scope_refresh WHERE account=?1 AND series=?2 AND season='' AND fetched BETWEEN unixepoch()-3600 AND unixepoch())
+            AND NOT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=?1 AND n.series=?2 AND n.season='' AND NOT EXISTS(SELECT 1 FROM series_scope_refresh r WHERE r.account=n.account AND r.series=n.series AND r.season=n.id AND r.fetched BETWEEN unixepoch()-3600 AND unixepoch()))
+            AND NOT EXISTS(SELECT 1 FROM series_episodes e WHERE e.account=?1 AND e.series=?2 AND NOT EXISTS(SELECT 1 FROM series_nodes s JOIN series_nodes n ON n.account=s.account AND n.series=s.series AND n.season=s.id WHERE s.account=e.account AND s.series=e.series AND s.season='' AND s.id=e.season AND n.id=e.id))",
+            params![account,series],|r|r.get(0))?;
+        if all_fresh {
+            tx.execute("INSERT INTO series_coverage VALUES(?1,?2,1) ON CONFLICT(account,series) DO UPDATE SET complete=1",params![account,series])?;
+        } else {
+            // A validated scope that omitted old records must not leave an
+            // inaccurate full-coverage flag. Keep the old rows for recovery.
+            if let Some(season)=season {
+                tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2 AND EXISTS(SELECT 1 FROM series_episodes e WHERE e.account=?1 AND e.series=?2 AND e.season=?3 AND NOT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id))",params![account,series,season])?;
+            }else{
+                tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2 AND EXISTS(SELECT 1 FROM series_episodes e WHERE e.account=?1 AND e.series=?2 AND NOT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=e.account AND n.series=e.series AND n.season='' AND n.id=e.season))",params![account,series])?;
+            }
         }
         tx.commit()
     }
@@ -889,6 +953,20 @@ mod catalog_v2_tests {
         db.exclude(p,"movie","y",true).unwrap();
         assert_eq!(db.search(p,"alpha",20,0).unwrap().len(),1);
     }
+    #[test]
+    fn partial_series_pages_preserve_cache_and_do_not_claim_freshness() {
+        let mut db=Library::memory().unwrap();
+        let node=|id:&str|SeriesNode{id:id.into(),title:id.into(),number:None};
+        db.cache_series_nodes("a","s",None,&[node("season")]).unwrap();
+        db.merge_series_page("a","s",Some("season"),0,&[node("first")]).unwrap();
+        assert!(db.series_scope_fetched("a","s",Some("season")).unwrap().is_none());
+        assert!(db.cached_series_nodes("a","s",Some("season")).unwrap().is_none());
+        db.merge_series_page("a","s",Some("season"),1,&[node("second")]).unwrap();
+        db.cache_series_nodes("a","s",Some("season"),&[node("first"),node("second")]).unwrap();
+        assert!(db.series_scope_fresh("a","s",Some("season")).unwrap());
+        assert_eq!(db.cached_series_nodes("a","s",Some("season")).unwrap().unwrap().len(),2);
+    }
+
     #[test]
     fn series_cache_and_metadata_survive_reopen() {
         let path=std::env::temp_dir().join(format!("media-hub-m2-{}-{}.sqlite",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

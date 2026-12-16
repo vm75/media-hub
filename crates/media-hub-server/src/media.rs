@@ -1,6 +1,6 @@
 //! Scoped adapters for the existing catalog, metadata and personalization services.
 use crate::{api::{self, Error, Result}, state::{Grant, Shared}};
-use axum::{extract::{Query, State}, http::HeaderMap, Json};
+use axum::{extract::{Query, State}, http::{HeaderMap, StatusCode}, Json};
 use media_hub_core::{Command, kind_name};
 use media_hub_library::Entry;
 use serde::Deserialize;
@@ -58,7 +58,7 @@ async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> R
 
         if let Some(guard) = acquired { break guard; }
         media_hub_core::diagnostics::log(format_args!("details cache miss"));
-        acquired = Some(portal.lock().await?);
+        acquired = Some(portal.interactive_lock().await?);
         if portal.remote_scope()!=*grant.catalog_scope() || scope != portal.archive_scope() { return Err(Error::missing()); }
     };
     tokio::spawn(async move {
@@ -262,13 +262,21 @@ pub(crate) async fn archive_program(
 }
 
 #[derive(Deserialize)]
-pub struct SeriesQuery { id: String }
+pub struct SeriesQuery {
+    id: String,
+    #[serde(default)] browse: bool,
+    season: Option<String>,
+    #[serde(default)] force: bool,
+    #[serde(default)] full: bool,
+}
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) enum SeriesRead {
     Hierarchy,
     Seasons,
     Episodes(String),
+    RefreshSeasons,
+    RefreshEpisodes(String),
 }
 
 async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Option<&str>) -> Result<Option<Vec<media_hub_library::SeriesNode>>> {
@@ -278,19 +286,43 @@ async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Op
 }
 
 async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>) -> Result<Vec<media_hub_library::SeriesNode>> {
+    fetch_series_list(app, grant, movie, season, None).await
+}
+
+async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>, job: Option<&crate::catalog_jobs::Key>) -> Result<Vec<media_hub_library::SeriesNode>> {
+    let force=job.is_some();
     let portal = app.portal(grant);
     let scope = grant.catalog_scope().0.clone();
-    if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
-        return Ok(list);
+    if !force {
+        if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
+            return Ok(list);
+        }
     }
-    let read = season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned()));
+    let read = if force { season.map_or(SeriesRead::RefreshSeasons, |id| SeriesRead::RefreshEpisodes(id.to_owned())) }
+        else { season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned())) };
     portal.series.run((grant.catalog_scope().clone(), movie.to_owned(), read), async {
         let mut pages = Box::default();
         loop {
-            let mut connection = portal.lock().await?;
+            if !app.catalog_current(grant) { return Err(Error::missing()); }
+            let mut attempts=0;
+            let mut connection=loop {
+                if job.is_some_and(|key|!portal.series_jobs.demanded(key)){return Err(Error::catalog_canceled());}
+                if !app.catalog_current(grant){return Err(Error::missing());}
+                match portal.interactive_lock().await {
+                    Ok(guard)=>break guard,
+                    Err(error) if force && error.code()=="portal_busy" && attempts<3=>{
+                        attempts+=1;
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    }
+                    Err(error)=>return Err(error),
+                }
+            };
+            if job.is_some_and(|key|!portal.series_jobs.demanded(key)){return Err(Error::catalog_canceled());}
             if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
-            if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
-                return Ok(list.len());
+            if !force {
+                if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
+                    return Ok(list.len());
+                }
             }
             let worker = portal.clone();
             let profile = grant.catalog_profile();
@@ -340,6 +372,9 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
+    if q.browse {
+        return browse_series(&app,&grant,&id).await;
+    }
     let mut status = series_status(&app, grant.catalog_profile(), &id).await?;
     let mut refresh_failed = false;
     if !status.complete {
@@ -404,11 +439,84 @@ async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplet
     }
 }
 
-pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<Json<Value>> {
+fn series_job_key(grant:&Grant,id:&str,season:Option<&str>,full:bool)->crate::catalog_jobs::Key {
+    let (scope,generation)=grant.catalog_scope().clone();
+    (scope,generation,"series",Some(json!([id,season,full]).to_string()))
+}
+
+async fn browse_series(app:&Shared,grant:&Grant,id:&str)->Result<Json<Value>>{
+    let (account,movie,profile)=(grant.catalog_account().to_owned(),id.to_owned(),grant.catalog_profile());
+    let (status,mut seasons)=app.reads.run(move|db|{
+        let status=db.series_status(profile,&movie)?;
+        let seasons=db.browse_series_seasons(&account,&movie)?;
+        Ok::<_,rusqlite::Error>((status,seasons))
+    }).await.map_err(|_|Error::internal())?;
+    for episode in &status.episodes {
+        if !seasons.contains(&episode.episode.season){seasons.push(episode.episode.season.clone());}
+    }
+    if !app.catalog_current(grant){return Err(Error::missing());}
+    let portal=app.portal(grant);
+    let refreshes:Vec<_>=seasons.iter().map(|season|json!({"id":season,
+        "refresh":portal.series_jobs.status(&series_job_key(grant,id,Some(season),false))})).collect();
+    Ok(Json(json!({"browse":true,"complete":status.complete,"caught_up":status.caught_up(),
+        "seasons":refreshes,
+        "seasons_refresh":portal.series_jobs.status(&series_job_key(grant,id,None,false)),
+        "full_refresh":portal.series_jobs.status(&series_job_key(grant,id,None,true)),
+        "episodes":status.episodes.into_iter().map(|e|json!({"season":e.episode.season,"id":e.episode.id,
+        "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
+        "favorite":e.favorite})).collect::<Vec<_>>() })))
+}
+
+pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q): Json<SeriesQuery>) -> Result<(StatusCode,Json<Value>)> {
     let grant = api::auth(&app, &headers).await?;
     let row = visible(&app, &grant, "series", &q.id).await?;
-    let count = refresh_series(app, grant, series_id(&row), false).await?;
-    Ok(Json(json!({"count":count})))
+    let id=series_id(&row);
+    if !q.browse {
+        let count=refresh_series(app,grant,id,false).await?;
+        return Ok((StatusCode::OK,Json(json!({"count":count}))));
+    }
+    if q.full && q.season.is_some(){return Err(Error::invalid());}
+    if q.season.as_ref().is_some_and(|s|!api::identifier(s)){return Err(Error::invalid());}
+    let (account,movie,season,profile)=(grant.catalog_account().to_owned(),id.clone(),q.season.clone(),grant.catalog_profile());
+    let (known,fresh)=app.reads.run(move|db|{
+        let known=match season.as_deref(){
+            None=>true,
+            Some(season)=>db.browse_series_seasons(&account,&movie)?.iter().any(|s|s==season)
+                || db.series_status(profile,&movie)?.episodes.iter().any(|e|e.episode.season==season),
+        };
+        Ok::<_,rusqlite::Error>((known,db.series_scope_fresh(&account,&movie,season.as_deref())?))
+    }).await.map_err(|_|Error::internal())?;
+    if !known || !app.catalog_current(&grant){return Err(Error::missing());}
+    let portal=app.portal(&grant);
+    let key=series_job_key(&grant,&id,q.season.as_deref(),q.full);
+    if !q.force && !q.full && fresh {
+        return Ok((StatusCode::OK,Json(json!({"scheduled":false,"status":{"state":"completed"}}))));
+    }
+    if let Some(seconds)=portal.series_jobs.provider_cooldown(&key){return Err(Error::rate_limited(seconds));}
+    if !q.force && portal.series_jobs.cooling_down(&key){
+        return Ok((StatusCode::OK,Json(json!({"scheduled":false,"status":portal.series_jobs.status(&key)}))));
+    }
+    let (handle,job,created)=portal.series_jobs.admit(&grant,key.clone(),"refresh")?;
+    let status=job.status();
+    if created {
+        tokio::spawn(async move{
+            if !job.start(){return;}
+            let result=if !app.catalog_current(&grant){Err(Error::missing())}
+            else if q.full {refresh_series(app.clone(),grant.clone(),id,false).await}
+            else {fetch_series_list(&app,&grant,&id,q.season.as_deref(),Some(&key)).await.map(|rows|rows.len())};
+            portal.series_jobs.record(&key,&result);
+            job.finish(result);
+            app.events.publish(grant.account.clone(),None,"series");
+        });
+    }
+    Ok((StatusCode::ACCEPTED,Json(json!({"scheduled":true,"id":handle,"status":status}))))
+}
+
+pub async fn cancel_series_refresh(State(app):State<Shared>,headers:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->Result<Json<Value>>{
+    crate::login::check_origin(&headers)?;
+    let grant=api::auth(&app,&headers).await?;
+    if !app.portal(&grant).series_jobs.withdraw(&grant,&id){return Err(Error::missing());}
+    Ok(Json(json!({"withdrawn":true})))
 }
 
 #[derive(Deserialize)]

@@ -1240,6 +1240,31 @@ async fn opening_partial_series_completes_hierarchy_before_marking() {
     assert_eq!(next.as_array().unwrap().len(), 1);
     assert_eq!(next[0]["catalog_id"], "show-1");
 
+    let browse="/api/v1/series?id=show-1&browse=true";
+    let (status,cached)=request(&router,"GET",browse,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(cached["complete"],false);
+    assert_eq!(cached["episodes"].as_array().unwrap().len(),1);
+    assert_eq!(cached["seasons"].as_array().unwrap().len(),2);
+    let (status,_) = request(&router,"POST","/api/v1/series",Some(A),Some(json!({"id":"show-1","browse":true,"season":"not-authorized"}))).await;
+    assert_eq!(status,StatusCode::NOT_FOUND);
+    let (status,job)=request(&router,"POST","/api/v1/series",Some(A),Some(json!({"id":"show-1","browse":true,"season":"s2","force":true}))).await;
+    assert_eq!(status,StatusCode::ACCEPTED);
+    assert!(job["id"].is_string());
+    tokio::time::timeout(std::time::Duration::from_secs(5),async{
+        loop {
+            let (_,snapshot)=request(&router,"GET",browse,Some(A),None).await;
+            if snapshot["seasons"][1]["refresh"]["state"]=="completed" {
+                assert_eq!(snapshot["episodes"].as_array().unwrap().len(),2);
+                assert_eq!(snapshot["complete"],true);
+                break;
+            }
+            assert_ne!(snapshot["seasons"][1]["refresh"]["state"],"failed", "{snapshot}");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }).await.expect("selected-season refresh must complete without a whole-show crawl");
+    let (status,_) = request(&router,"POST","/api/v1/series",Some(A),Some(json!({"id":"show-1","browse":true,"season":"s2"}))).await;
+    assert_eq!(status,StatusCode::OK);
     let (status, hierarchy) = request(&router, "GET", "/api/v1/series?id=show-1", Some(A), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(hierarchy["complete"], true);

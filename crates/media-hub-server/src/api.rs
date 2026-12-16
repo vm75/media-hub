@@ -4,7 +4,7 @@ use axum::{
     middleware::{self, Next},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use media_hub_core::{diagnostics, kind_name, Command};
@@ -64,6 +64,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/transfers/{id}", put(crate::transfers::change).delete(crate::transfers::remove))
         .route("/api/v1/saved/stream/{client}/{ticket}", get(crate::transfers::stream))
         .route("/api/v1/series", get(crate::media::series).post(crate::media::sync_series))
+        .route("/api/v1/series/refresh/{id}", delete(crate::media::cancel_series_refresh))
         .route("/api/v1/search", get(crate::media::search))
         .route("/api/v1/favorites", get(crate::media::favorites).put(crate::media::favorite))
         .route("/api/v1/portal-favorites", get(crate::media::portal_favorites).post(crate::media::refresh_portal_favorites))

@@ -111,6 +111,7 @@ pub struct Portal {
     pub(crate) epg: crate::scheduler::Flights<((String,u64),String,bool),axum::Json<Value>>,
     pub(crate) guides: crate::scheduler::Flights<((String,u64),String,String),Value>,
     pub(crate) series: crate::scheduler::Flights<((String,u64),String,crate::media::SeriesRead),usize>,
+    pub(crate) series_jobs: crate::catalog_jobs::Jobs,
     pub(crate) archive_sync: Arc<Semaphore>,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
@@ -396,6 +397,7 @@ impl Portal {
             epg: Default::default(),
             guides: crate::scheduler::Flights::new(),
             series: crate::scheduler::Flights::new(),
+            series_jobs: Default::default(),
             archive_sync: Arc::new(Semaphore::new(1)),
             runtime: RwLock::new(runtime),
             commands,
@@ -598,7 +600,7 @@ impl Portal {
             let changed=self.catalog_jobs.changed();
             if self.remote_scope()!=(key.0.clone(),key.1){return Err(Error::missing());}
             if !self.catalog_jobs.demanded(key){return Err(Error::catalog_canceled());}
-            let priority=if background&&!self.catalog_jobs.interested(key){Priority::Background}else{Priority::Read};
+            let priority=if background&&!self.catalog_jobs.interested(key){Priority::Background}else{Priority::Catalog};
             tokio::select!{
                 _=changed=>continue,
                 guard=self.state.acquire(priority)=>{
@@ -609,6 +611,10 @@ impl Portal {
             }
         }
     }
+    pub(crate) async fn interactive_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state.acquire(crate::scheduler::Priority::Interactive).await.ok_or_else(crate::api::Error::busy)
+    }
+
     pub async fn lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
         self.state.acquire(crate::scheduler::Priority::Read).await.ok_or_else(crate::api::Error::busy)
     }

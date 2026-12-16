@@ -306,8 +306,15 @@ pub fn worker_with_store(
                         let account = store.run(move |db| db.profile_account(profile)).await?;
                         let portal = portal.as_mut().filter(|_| active_account.as_deref() == Some(&account))
                             .ok_or("Connect to this series' portal first")?;
+                        let offset=pages.observed_entries().len();
                         let Some(entries) = pages.advance(portal, &movie, season.as_deref()).await
-                            .map_err(|error| error.to_string())? else { return Ok(Err(pages)); };
+                            .map_err(|error| error.to_string())? else {
+                            let nodes:Vec<_>=pages.observed_entries()[offset..].iter().map(|e|media_hub_library::SeriesNode {
+                                id:e.id.clone(),title:e.title.clone(),number:e.number.clone(),
+                            }).collect();
+                            store.run(move |db|db.merge_series_page(&account,&movie,season.as_deref(),offset,&nodes)).await?;
+                            return Ok(Err(pages));
+                        };
                         let count = entries.len();
                         series::cache_list(store, account, movie, season, &entries).await?;
                         Ok(Ok(count))

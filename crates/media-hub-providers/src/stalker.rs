@@ -253,6 +253,8 @@ pub struct SeriesPages {
 }
 
 impl SeriesPages {
+    /// Observations accepted by OrderedPages, before the terminal list is taken.
+    pub fn observed_entries(&self) -> &[SeriesEntry] { &self.entries }
     pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
         if season == Some("") { return Err(Error::Configuration); }
         let data = portal.series_page(movie, season, self.pages.next()).await?;

@@ -10,7 +10,9 @@ use tokio::sync::Notify;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Priority {
     Playback,
+    Interactive,
     Read,
+    Catalog,
     Background,
 }
 
@@ -93,11 +95,13 @@ impl<T> Scheduler<T> {
         let _trace = Span::new("portal.lock_wait");
         let ticket = {
             let mut state = self.state.lock().unwrap();
-            // Reserve eight slots for starts and two for periodic jobs.
+            // Reserve queue capacity for playback and interactive requests.
             let limit = match priority {
                 Priority::Playback => 32,
+                Priority::Interactive => 28,
                 Priority::Read => 22,
-                Priority::Background => 24,
+                Priority::Catalog => 16,
+                Priority::Background => 12,
             };
             if state.waiting.len() >= limit {
                 return None;
@@ -116,8 +120,10 @@ impl<T> Scheduler<T> {
                 let changed = self.changed.notified();
                 {
                     let mut state = self.state.lock().unwrap();
-                    // Every eighth handoff serves the oldest waiter, regardless of class.
-                    let index = if state.grants % 8 == 7 {
+                    // Fairness among maintenance lanes must never delay playback
+                    // or a user waiting for episodes, details or selected content.
+                    let urgent = state.waiting.iter().any(|w| w.1 <= Priority::Interactive);
+                    let index = if state.grants % 8 == 7 && !urgent {
                         0
                     } else {
                         state
@@ -185,6 +191,30 @@ mod tests {
         let guard = queue.acquire(Priority::Playback).await.unwrap();
         assert_eq!(*guard, 1);
         assert!(queue.state.lock().unwrap().waiting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn interactive_overtakes_catalog_even_at_fairness_boundary() {
+        let queue = Scheduler::new(0);
+        let held = queue.try_lock().unwrap();
+        queue.state.lock().unwrap().grants = 7;
+        let enqueue = |priority| {
+            let queue = queue.clone();
+            tokio::spawn(async move { queue.acquire(priority).await.unwrap() })
+        };
+        let background = enqueue(Priority::Background);
+        tokio::task::yield_now().await;
+        let catalog = enqueue(Priority::Catalog);
+        tokio::task::yield_now().await;
+        let interactive = enqueue(Priority::Interactive);
+        tokio::task::yield_now().await;
+        let playback = enqueue(Priority::Playback);
+        tokio::task::yield_now().await;
+        drop(held);
+        drop(playback.await.unwrap());
+        drop(interactive.await.unwrap());
+        drop(catalog.await.unwrap());
+        drop(background.await.unwrap());
     }
 
     #[tokio::test]

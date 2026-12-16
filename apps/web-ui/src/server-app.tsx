@@ -2164,7 +2164,8 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const transfersEnabled = capabilities.value?.transfers === true;
   const details = useLoad('details-' + item.id, revisions.catalog, signal => api.details(kind, item.id, signal));
   const watch = useLoad('watch-' + item.id, revisions.series, () => api.watch(kind, item.id));
-  const series = useLoad('series-' + item.id, revisions.series, signal => api.series(item.id, signal), kind === 'series');
+  const [seriesPoll, setSeriesPoll] = useState(0);
+  const series = useLoad('series-' + item.id, revisions.series + seriesPoll, signal => api.browseSeries(item.id, signal), kind === 'series');
   const [season, setSeason] = useViewState('server-season', '');
   const [reverseEpisodes, setReverseEpisodes] = useState(() => localStorage.getItem(episodeOrderKey) === 'newest');
   const [busy, setBusy] = useState(false);
@@ -2185,8 +2186,53 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     return rows.map(row => (!pendingMark.season || row.season === pendingMark.season) &&
       (!pendingMark.episode || row.id === pendingMark.episode) ? { ...row, watched } : row);
   }, [series.value?.episodes, pendingMark]);
-  const seasons = useMemo(() => groupSeriesSeasons(displayedEpisodes), [displayedEpisodes]);
+  const seasons = useMemo(() => {
+    const grouped = groupSeriesSeasons(displayedEpisodes);
+    if (!series.value?.browse || !series.value.seasons) return grouped;
+    const ordered = new Map<string, Series['episodes']>();
+    for (const entry of series.value.seasons) ordered.set(entry.id, grouped.get(entry.id) ?? []);
+    for (const [id, rows] of grouped) if (!ordered.has(id)) ordered.set(id, rows);
+    return ordered;
+  }, [displayedEpisodes, series.value?.browse, series.value?.seasons]);
   const currentSeason = seasons.has(season) ? season : seasons.keys().next().value;
+  const scopeMode = series.value?.browse === true;
+  const scopeStatus = series.value?.seasons?.find(entry => entry.id === currentSeason)?.refresh;
+  const pending = (state?: string) => state === 'queued' || state === 'running';
+  const scopePending = pending(scopeStatus?.state) || pending(series.value?.seasons_refresh?.state);
+  const fullPending = pending(series.value?.full_refresh?.state);
+  const anyRefresh = scopePending || fullPending || !!series.value?.seasons?.some(entry => pending(entry.refresh.state));
+  const [scopeError, setScopeError] = useState('');
+  useEffect(() => {
+    if (!scopeMode) return;
+    let stopped = false;
+    let handle: string | undefined;
+    void api.refreshSeriesScope(item.id).then(result => {
+      handle = result.id;
+      if (stopped) { if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); return; }
+      setSeriesPoll(n => n + 1);
+    }, error => { if (!stopped) setScopeError(errorText(error)); });
+    return () => { stopped = true; if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); };
+  }, [api, item.id, scopeMode]);
+  useEffect(() => {
+    if (!scopeMode || !currentSeason) return;
+    let stopped = false;
+    let handle: string | undefined;
+    setScopeError('');
+    void api.refreshSeriesScope(item.id, currentSeason).then(result => {
+      handle = result.id;
+      if (stopped) { if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); return; }
+      setSeriesPoll(n => n + 1);
+    }, error => { if (!stopped) setScopeError(errorText(error)); });
+    return () => { stopped = true; if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); };
+  }, [api, item.id, scopeMode, currentSeason]);
+  useEffect(() => {
+    if (!scopeMode || !anyRefresh || series.loading) return;
+    const timer = window.setTimeout(() => setSeriesPoll(n => n + 1), 1500);
+    return () => window.clearTimeout(timer);
+  }, [scopeMode, anyRefresh, series.loading, seriesPoll]);
+  const refreshError = scopeError || (scopeStatus?.state === 'failed' ? scopeStatus.error : undefined)
+    || (series.value?.seasons_refresh?.state === 'failed' ? series.value.seasons_refresh.error : undefined)
+    || (series.value?.full_refresh?.state === 'failed' ? series.value.full_refresh.error : undefined);
   const episodes = useMemo(() => (currentSeason && seasons.get(currentSeason)) || [], [currentSeason, seasons]);
   const orderedEpisodes = useMemo(() => reverseEpisodes ? [...episodes].reverse() : episodes, [episodes, reverseEpisodes]);
   const virtual = orderedEpisodes.length > 200;
@@ -2255,10 +2301,22 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     try { await change(); refreshTopic('watch', item); notice(''); } catch (e) { notice(errorText(e)); }
     finally { setPendingMark(undefined); busyRef.current = false; setBusy(false); }
   }
-  async function refresh() {
+  async function refresh(full = false) {
     if (busyRef.current) return;
     busyRef.current = true; setBusy(true);
-    try { await api.refreshSeries(item.id); refreshTopic('series', item); notice(''); } catch (e) { notice(errorText(e)); }
+    try {
+      if (scopeMode) {
+        setScopeError('');
+        if (full) await api.refreshSeriesScope(item.id, undefined, true, true);
+        else {
+          // Manual refresh prioritizes the displayed season, then discovers new seasons.
+          if (currentSeason) await api.refreshSeriesScope(item.id, currentSeason, true);
+          await api.refreshSeriesScope(item.id, undefined, true);
+        }
+        setSeriesPoll(n => n + 1);
+      } else { await api.refreshSeries(item.id); refreshTopic('series', item); }
+      notice('');
+    } catch (e) { notice(errorText(e)); }
     finally { busyRef.current = false; setBusy(false); }
   }
   const presentation = media({ ...current, artwork: details.value?.artwork ?? current.artwork }, grantId, { detail: !!details.value?.artwork });
@@ -2269,7 +2327,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     <h2>{item.title}</h2><p className="muted">{[year, totals, presentation.meta].filter(Boolean).join(' · ')}</p>
     <div className="actions detail-actions">
       {kind === 'movie' ? <IconButton autoFocus data-focus-id="detail-play" className="detail-icon-action" label={current.position > 0 ? 'Resume movie' : 'Play movie'} onClick={() => play(current)}><Play fill="currentColor" /></IconButton>
-        : <IconButton data-focus-id="detail-play" className="detail-icon-action" label={resumeEpisode ? `Resume ${resumeEpisode.title}` : 'Resume first episode'} disabled={!series.value?.complete || !resumeEpisode}
+        : <IconButton data-focus-id="detail-play" className="detail-icon-action" label={resumeEpisode ? `Resume ${resumeEpisode.title}` : 'Resume first episode'} disabled={(!scopeMode && !series.value?.complete) || !resumeEpisode}
           onClick={() => resumeEpisode && play(item, { kind: 'series', id: item.id, season: resumeEpisode.season, episode: resumeEpisode.id }, playerEpisodeLabel(resumeEpisode))}><Play fill="currentColor" /></IconButton>}
       <IconButton data-focus-id="detail-favorite" className={`favorite detail-icon-action ${highlighted ? 'is-favorite' : ''}`} label={highlighted ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={highlighted} onClick={() => favorite(current)}>
         <Heart fill={highlighted ? 'currentColor' : 'none'} />
@@ -2301,8 +2359,11 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
       </dl>}
     </section>}
   </div></section>{kind === 'series' && <><Status result={series} retry={retry} label="episodes" />
+    {scopeMode && anyRefresh && <p role="status" className="muted">{fullPending ? 'Refreshing all seasons…' : 'Refreshing selected episodes…'} Cached episodes remain available.</p>}
+    {scopeMode && refreshError && <p role="alert">{refreshError} <Button onClick={() => void refresh()}>Retry episodes</Button></p>}
+    {scopeMode && !series.value?.complete && !fullPending && <Button onClick={() => void refresh(true)} aria-disabled={busy}>Refresh all seasons</Button>}
     <div className="episode-layout"><div className="panel season-list"><header><h4>Seasons{series.value && ` (${seasons.size})`}</h4>
-      <IconButton data-focus-id="refresh-episodes" className="detail-icon-action" label={busy || series.loading ? 'Refreshing episodes…' : 'Refresh episodes'} aria-disabled={busy || series.loading} aria-busy={busy || series.loading} onClick={() => void refresh()}><RefreshCw /></IconButton></header>
+      <IconButton data-focus-id="refresh-episodes" className="detail-icon-action" label={busy || series.loading || scopePending ? 'Refreshing episodes…' : 'Refresh episodes'} aria-disabled={busy || (!scopeMode && series.loading)} aria-busy={busy || series.loading || scopePending} onClick={() => void refresh()}><RefreshCw /></IconButton></header>
       {[...seasons].map(([id, seasonEpisodes], index) => <Button selectOnFocus key={id} data-focus-id={'season:' + id} primary={id === currentSeason} aria-pressed={id === currentSeason} autoFocus={id === currentSeason}
         onClick={() => setSeason(id)}>Season {index + 1}<span>{seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episode' : 'episodes'}</span></Button>)}</div>
       <div className="panel episode-list"><header><h4>{seasonNumber ? `Season ${seasonNumber} · Episodes (${episodes.length})` : 'Episodes'}</h4>
@@ -2345,7 +2406,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
             label={`Download ${episode.title}`} notice={notice} after={() => { retry(); }} />}
         </div>)}
         {virtual && <div aria-hidden="true" style={{height:(orderedEpisodes.length - end) * rowHeight}} />}
-        </div>{!episodes.length && !series.loading && !series.error && <Empty>No episodes returned by the portal.</Empty>}</div>
+        </div>{!episodes.length && !series.loading && !series.error && !scopePending && <Empty>{scopeMode && !currentSeason ? 'No cached seasons yet.' : 'No episodes returned by the portal.'}</Empty>}</div>
     </div></>}
     {target && <ActionDialog key={String(confirmStart)} title={confirmStart ? 'Start watching from here?' : target.title}
       subtitle={playerEpisodeLabel(target)} busy={busy} error={episodeError} close={closeEpisode}

@@ -84,7 +84,9 @@ export type PortalInput = {
 export type ServerProfile = { id: number; name: string; account: string; client: string; default?: boolean };
 export type Connection = { connected: boolean | null; busy?: boolean };
 export type Guide = { fetched: number; refresh_failed: boolean; refresh_message?: string; programs: { start: number; end: number; title: string; description: string }[] };
-export type Series = { complete: boolean; caught_up: boolean; refresh_failed?: boolean; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
+export type SeriesRefresh = { state: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'canceled'; error?: string; code?: string };
+export type Series = { complete: boolean; caught_up: boolean; refresh_failed?: boolean; browse?: boolean;
+  seasons?: {id: string; refresh: SeriesRefresh}[]; seasons_refresh?: SeriesRefresh; full_refresh?: SeriesRefresh; episodes: { season: string; id: string; watch_id: string; title: string; watched: boolean; position: number; favorite: boolean }[] };
 export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
 export type ArchiveGuide = { items: ArchiveProgram[]; stale?: boolean };
@@ -363,6 +365,15 @@ export class ServerApi {
   }
   series(id: string, signal?: AbortSignal) { return this.call<Series>('GET', endpoint('series', { id }), undefined, undefined, signal); }
   refreshSeries(id: string) { return this.call<{ count: number }>('POST', endpoint('series'), { id }); }
+  browseSeries(id: string, signal?: AbortSignal) {
+    return this.call<Series>('GET', endpoint('series', { id, browse: 'true', force: 'true' }), undefined, undefined, signal);
+  }
+  refreshSeriesScope(id: string, season?: string, force = false, full = false) {
+    return this.call<{scheduled: boolean; id?: string; status: SeriesRefresh}>('POST', endpoint('series'), {id, browse:true, season, force, full});
+  }
+  cancelSeriesRefresh(id: string) {
+    return this.call<{withdrawn: boolean}>('DELETE', endpoint('series/refresh/' + encodeURIComponent(id)));
+  }
   adjacentLiveChannel(id: string, category: string, sort: BrowseOrder, pinFavorites: boolean, filter: string, previous: boolean) {
     return this.call<ServerItem | null>('GET', endpoint('live/adjacent', {
       id, sort, pin_favorites: String(pinFavorites), previous: String(previous),
