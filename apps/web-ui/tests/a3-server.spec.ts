@@ -2558,17 +2558,21 @@ test('oversized catalog jumps directly to final rich window and keeps bounded DO
 test('large live and catch-up channel lists jump directly to the final window',async({page})=>{
   await page.addInitScript(()=>localStorage.setItem('test-live-window','1'));
   await page.goto('/');
-  for(const view of ['Live TV','Catch-up']){
+  for(const view of ['Live TV','Catch-up']) await test.step(view,async()=>{
     await page.getByRole('link',{name:view,exact:true}).click();
     const list=page.locator('.catalog-virtual-list');
-    const first=list.getByRole('button',{name:'Window channel 0000',exact:true});
-    const last=list.getByRole('button',{name:'Window channel 1199',exact:true});
+    const prefix=view==='Live TV'?'live':'catchup';
+    const first=list.locator(`button[data-focus-id="${prefix}:l1"]`);
+    const last=list.locator(`button[data-focus-id="${prefix}:l1200"]`);
+    // Catch-up row buttons include the availability subtitle in their accessible name.
     await expect(first).toBeVisible();
+    await expect(first).toContainText('Window channel 0000');
     await first.focus();
     await page.keyboard.press('End');
     await expect(last).toBeFocused();
+    await expect(last).toContainText('Window channel 1199');
     expect(await list.locator('[data-catalog-index]').count()).toBeLessThanOrEqual(120);
     await page.keyboard.press('Home');
     await expect(first).toBeFocused();
-  }
+  });
 });
