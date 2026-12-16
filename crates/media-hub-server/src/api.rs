@@ -685,10 +685,10 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
     let kind_text=kind_name(kind);
     let mut pages=Box::default();
     if kind!=Kind::Live {
-        let (key,identity,category)=(key.clone(),scope.0.clone(),category.clone());
-        let restored=app.reads.run(move |db|db.load_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
+        let (scan_key,identity,scan_category)=(key.clone(),scope.0.clone(),category.clone());
+        let restored=app.reads.run(move |db|db.load_catalog_scan(&scan_key,&identity,kind_text,&scan_category)).await.map_err(|_|Error::internal())?;
         if let Some((checkpoint,raw))=restored {
-            if let Some(restored)=media_hub_providers::stalker::CatalogPages::restore(&checkpoint,raw){
+            if let Some(restored)=media_hub_providers::stalker::CatalogPages::restore(&checkpoint,raw,kind){
                 pages=Box::new(restored);
             } else {
                 let (key,identity,category)=(portal.key.clone(),scope.0.clone(),category.clone());

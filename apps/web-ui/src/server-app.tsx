@@ -1059,8 +1059,9 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const [topRow, setTopRow] = useState(Math.floor(anchor / geometry.columns));
   const [cards, setCards] = useState(() => new Map((seed ?? []).map(item => [item.id, item])));
   const [failed, setFailed] = useState(false);
-  const pending = useRef<{ id: string; column: number }>();
-  const focusAnchor = useRef<string>();
+  const lastStale = useRef<string | undefined>(undefined);
+  const pending = useRef<{ id: string; column: number } | undefined>(undefined);
+  const focusAnchor = useRef<string | undefined>(undefined);
   const initial = useRef(true);
   const scope = index.revision!;
   const totalRows = Math.ceil(titles.length / geometry.columns);
@@ -1173,7 +1174,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     }, error => {
       if (!active) return;
       setFailed(true);
-      if (error instanceof ServerError && error.status === 409) retry();
+      if (error instanceof ServerError && error.status === 409 && lastStale.current !== scope) { lastStale.current = scope; retry(); }
     });
     return () => { active=false; controller.abort(); };
   }, [api, kind, category, sort, pinFavorites, scope, revision, ids]);

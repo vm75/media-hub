@@ -183,6 +183,7 @@ pub struct CatalogPages {
     pages: OrderedPages,
     rows: Vec<Value>,
     validate_boundary: bool,
+    seen: HashSet<String>,
 }
 
 impl CatalogPages {
@@ -199,7 +200,7 @@ impl CatalogPages {
             && field(row,&["name","title"]).is_some()
             && catalog_id(row,kind).is_some_and(|id|seen.insert(id))).cloned().collect()
     }
-    pub fn restore(checkpoint:&str,raw_rows:Vec<String>)->Option<Self> {
+    pub fn restore(checkpoint:&str,raw_rows:Vec<String>,kind:Kind)->Option<Self> {
         let v:Value=serde_json::from_str(checkpoint).ok()?;
         if v["version"].as_u64()!=Some(1){return None;}
         let page=number(&v["page"])?;
@@ -210,7 +211,11 @@ impl CatalogPages {
         if page==0 || page>=pages || pages>10_000 || previous.is_empty() ||
             count<previous.len() || count>=total || raw_rows.len()>count {return None;}
         let rows=raw_rows.into_iter().map(|raw|serde_json::from_str(&raw)).collect::<std::result::Result<Vec<Value>,_>>().ok()?;
-        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true})
+        let mut seen=HashSet::new();
+        for row in &rows {
+            if !catalog_kind(row,kind)||field(row,&["name","title"]).is_none()||!seen.insert(catalog_id(row,kind)?){return None;}
+        }
+        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true,seen})
     }
 }
 
@@ -837,6 +842,14 @@ impl Stalker {
             // Without a reported total a VOD page is not a deletion-safe snapshot.
             if kind!=Kind::Live && page.reported_total.is_none() {
                 return Err(Error::Response("catalog total missing"));
+            }
+            if kind!=Kind::Live {
+                for row in &page.rows {
+                    if !catalog_kind(row,kind){continue;}
+                    let id=catalog_id(row,kind).ok_or(Error::Response("catalog item identity missing"))?;
+                    if field(row,&["name","title"]).is_none(){return Err(Error::Response("catalog item title missing"));}
+                    if !progress.seen.insert(id){return Err(Error::Response("catalog duplicate identity"));}
+                }
             }
             if !progress.pages.accept(page, |rows| {
                 progress.rows.extend_from_slice(rows);
