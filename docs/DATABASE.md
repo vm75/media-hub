@@ -104,3 +104,5 @@ The additive migration stores Android TV installation identities, owner binding 
 A title-only FTS5 trigram index is backfilled during migration and maintained by catalog insert, update and delete triggers. It supports bounded candidate retrieval without upstream requests. Remote ranking uses the existing profile membership and locked visibility policy before returning results; ordinary browsing is unchanged. No provider URLs or commands are copied into the index.
 
 Schema v24 records the last validated profile for each remote device. This is discovery metadata only and never grants access; the existing owner binding and explicit agent profile permission must still be checked.
+
+Schema v25 adds `catalog_scan` and `catalog_scan_rows`: per-provider/category validated VOD page checkpoints and staged raw observations. Cold VOD membership can be published incrementally; warm membership is reconciled only at successful completion. Recovery rechecks the previous page boundary before continuing. Live channels are not incrementally exposed while cross-category restrictions may be unresolved.

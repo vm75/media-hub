@@ -182,6 +182,36 @@ impl OrderedPages {
 pub struct CatalogPages {
     pages: OrderedPages,
     rows: Vec<Value>,
+    validate_boundary: bool,
+}
+
+impl CatalogPages {
+    // Only an accepted, nonterminal page can create a durable checkpoint.
+    pub fn checkpoint(&self) -> Option<String> {
+        let p=&self.pages;
+        if p.page==0 || p.page>=p.pages || p.total.is_none() {return None;}
+        Some(json!({"version":1,"page":p.page,"pages":p.pages,"count":p.count,
+            "total":p.total,"previous":p.previous}).to_string())
+    }
+    pub fn last_catalog_rows(&self,kind:Kind)->Vec<Value> {
+        let mut seen=HashSet::new();
+        self.pages.previous.iter().filter(|row|catalog_kind(row,kind)
+            && field(row,&["name","title"]).is_some()
+            && catalog_id(row,kind).is_some_and(|id|seen.insert(id))).cloned().collect()
+    }
+    pub fn restore(checkpoint:&str,raw_rows:Vec<String>)->Option<Self> {
+        let v:Value=serde_json::from_str(checkpoint).ok()?;
+        if v["version"].as_u64()!=Some(1){return None;}
+        let page=number(&v["page"])?;
+        let pages=number(&v["pages"])?;
+        let count=number(&v["count"])?;
+        let total=number(&v["total"])?;
+        let previous=v["previous"].as_array()?.clone();
+        if page==0 || page>=pages || pages>10_000 || previous.is_empty() ||
+            count<previous.len() || count>=total || raw_rows.len()>count {return None;}
+        let rows=raw_rows.into_iter().map(|raw|serde_json::from_str(&raw)).collect::<std::result::Result<Vec<Value>,_>>().ok()?;
+        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true})
+    }
 }
 
 #[derive(Default)]
@@ -784,6 +814,15 @@ impl Stalker {
         if kind == Kind::Live {
             self.initialize().await?;
         }
+        if progress.validate_boundary {
+            let boundary=self.catalog_page(kind,category,progress.pages.page).await?;
+            if boundary.rows!=progress.pages.previous || boundary.reported_total!=progress.pages.total
+                || boundary.total_pages()!=progress.pages.pages {
+                return Err(Error::Response("catalog checkpoint changed"));
+            }
+            progress.validate_boundary=false;
+            return Ok(None);
+        }
         let cached = self.channels.as_ref().filter(|channels| {
             kind == Kind::Live && (category == "*" || channels.iter().any(|row| field(row, &["tv_genre_id"]).is_some()))
         });
@@ -795,6 +834,10 @@ impl Stalker {
             }).cloned().collect()
         } else {
             let page = self.catalog_page(kind, category, progress.pages.next()).await?;
+            // Without a reported total a VOD page is not a deletion-safe snapshot.
+            if kind!=Kind::Live && page.reported_total.is_none() {
+                return Err(Error::Response("catalog total missing"));
+            }
             if !progress.pages.accept(page, |rows| {
                 progress.rows.extend_from_slice(rows);
                 Ok(())
@@ -802,11 +845,24 @@ impl Stalker {
             std::mem::take(&mut progress.rows)
         };
         let mut seen = HashSet::new();
-        Ok(Some(rows.into_iter().filter(|row| {
-            catalog_kind(row, kind)
-                && field(row, &["name", "title"]).is_some()
-                && catalog_id(row, kind).is_some_and(|id| seen.insert(id))
-        }).collect()))
+        let mut valid=Vec::new();
+        for row in rows {
+            if !catalog_kind(&row,kind){continue;}
+            let Some(id)=catalog_id(&row,kind) else {
+                if kind!=Kind::Live {return Err(Error::Response("catalog item identity missing"));}
+                continue;
+            };
+            if field(&row,&["name","title"]).is_none() {
+                if kind!=Kind::Live {return Err(Error::Response("catalog item title missing"));}
+                continue;
+            }
+            if !seen.insert(id) {
+                if kind!=Kind::Live {return Err(Error::Response("catalog duplicate identity"));}
+                continue;
+            }
+            valid.push(row);
+        }
+        Ok(Some(valid))
     }
 
     async fn ordered_rows(&mut self, module: &str, params: Params) -> Result<Vec<Value>> {

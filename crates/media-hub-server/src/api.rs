@@ -680,29 +680,80 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
                        mut guard: crate::scheduler::Guard<crate::portals::Connection>, background: bool) -> Result<usize> {
     let _trace = diagnostics::Span::new("catalog.refresh_items");
     diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
-    let scope = portal.archive_scope();
-    let mut pages = Box::default();
-    let rows = loop {
-        let (reply, result) = oneshot::channel();
-        portal.commands.send(Command::CategoryStep {
-            account: portal.key.clone(), kind, id: category.clone(), refresh_live, pages, reply,
-        }).map_err(|_| Error::portal())?;
-        pages = match result.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)? {
-            Ok(rows) => break rows,
-            Err(next) => next,
-        };
-        refresh_live = false;
+    let scope=portal.remote_scope();
+    let key=portal.key.clone();
+    let kind_text=kind_name(kind);
+    let mut pages=Box::default();
+    if kind!=Kind::Live {
+        let (key,identity,category)=(key.clone(),scope.0.clone(),category.clone());
+        let restored=app.reads.run(move |db|db.load_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
+        if let Some((checkpoint,raw))=restored {
+            if let Some(restored)=media_hub_providers::stalker::CatalogPages::restore(&checkpoint,raw){
+                pages=Box::new(restored);
+            } else {
+                let (key,identity,category)=(portal.key.clone(),scope.0.clone(),category.clone());
+                app.store.run(move |db|db.discard_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
+            }
+        } else {
+            // Expired checkpoints may still have staging rows.
+            let (key,identity,category)=(portal.key.clone(),scope.0.clone(),category.clone());
+            app.store.run(move |db|db.discard_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
+        }
+    }
+    let mut last_event=std::time::Instant::now()-std::time::Duration::from_secs(2);
+    loop {
+        if portal.remote_scope()!=scope {return Err(Error::missing());}
+        let (reply,result)=oneshot::channel();
+        portal.commands.send(Command::CategoryStep{
+            account:key.clone(),kind,id:category.clone(),refresh_live,pages,reply,
+        }).map_err(|_|Error::portal())?;
+        let response=result.await.map_err(|_|Error::portal())?;
         drop(guard);
-        guard = if background { portal.background_lock().await } else { portal.lock().await? };
-        if portal.archive_scope() != scope { return Err(Error::missing()); }
-    };
-    diagnostics::log(format_args!("catalog provider result kind={} rows={}", kind_name(kind), rows.len()));
-    let (key, account, events) = (portal.key.clone(), grant.account.clone(), app.events.clone());
-    app.store.run(move |db| {
-        db.merge_category(&key, kind_name(kind), &category, &rows, true)?;
-        if notify { events.publish(account, None, "catalog"); }
-        Ok::<_, rusqlite::Error>(rows.len())
-    }).await.map_err(|_| Error::internal())
+        match response {
+            Err(reason)=>{
+                if reason.starts_with("unexpected portal response:") {
+                    let (key,identity,category)=(key.clone(),scope.0.clone(),category.clone());
+                    app.store.run(move |db|db.discard_catalog_scan(&key,&identity,kind_text,&category)).await.map_err(|_|Error::internal())?;
+                }
+                return Err(Error::provider_failure(reason));
+            }
+            Ok(Ok(rows))=>{
+                let count=rows.len();
+                let (key,category,account,events)=(key.clone(),category.clone(),grant.account.clone(),app.events.clone());
+                let expected=scope.clone();
+                let owner=app.portal(grant);
+                let committed=app.store.run(move |db|owner.with_catalog_scope(&expected,||{
+                    db.finish_catalog_scan(&key,&expected.0,kind_text,&category,&rows)?;
+                    if notify {events.publish(account,None,"catalog");}
+                    Ok(())
+                })).await.map_err(|_|Error::internal())?;
+                if committed.is_none(){return Err(Error::missing());}
+                return Ok(count);
+            }
+            Ok(Err((next,rows)))=>{
+                if kind!=Kind::Live {
+                    if let Some(checkpoint)=next.checkpoint(){
+                        let (key,category,account,events)=(key.clone(),category.clone(),grant.account.clone(),app.events.clone());
+                        let expected=scope.clone();
+                        let owner=app.portal(grant);
+                        let publish=last_event.elapsed().as_secs()>=2;
+                        let committed=app.store.run(move |db|owner.with_catalog_scope(&expected,||{
+                            let partial=db.save_catalog_scan_page(&key,&expected.0,kind_text,&category,&checkpoint,&rows)?;
+                            if publish && partial {events.publish(account,None,"catalog");}
+                            Ok(partial)
+                        })).await.map_err(|_|Error::internal())?;
+                        if committed.is_none(){return Err(Error::missing());}
+                        if publish && committed==Some(true){last_event=std::time::Instant::now();}
+                    }
+                }
+                pages=next;
+            }
+        }
+        refresh_live=false;
+        guard=if background {portal.background_lock().await}else{portal.lock().await?};
+        if portal.remote_scope()!=scope{return Err(Error::missing());}
+        portal.connect(&mut guard,grant.profile).await.map_err(Error::provider_failure)?;
+    }
 }
 
 async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl IntoResponse> {

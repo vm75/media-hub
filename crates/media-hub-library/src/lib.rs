@@ -296,7 +296,7 @@ impl Library {
     /// A completed snapshot remains usable while automatic sync skips recent work.
     pub fn category_fresh(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
         self.db.query_row(
-            "SELECT complete AND updated >= unixepoch()-21600 FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            "SELECT complete AND updated >= unixepoch()-CASE WHEN kind='live' THEN 21600 ELSE 604800 END FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
             params![account, kind, category], |row| row.get(0),
         ).optional().map(|value| value.unwrap_or(false))
     }
@@ -309,6 +309,11 @@ impl Library {
         complete: bool,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
+        Self::merge_category_tx(&tx,account,kind,category,items,complete)?;
+        tx.commit()
+    }
+    fn merge_category_tx(tx:&rusqlite::Transaction<'_>,account:&str,kind:&str,category:&str,
+        items:&[Item],complete:bool)->Result<()> {
         if complete {
             tx.execute(
                 "DELETE FROM catalog_order WHERE account=?1 AND kind=?2 AND category=?3",
@@ -340,6 +345,53 @@ impl Library {
             }
         }
         tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=excluded.complete,updated=excluded.updated",params![account,kind,category,complete])?;
+        Ok(())
+    }
+    pub fn load_catalog_scan(&self,account:&str,scope:&str,kind:&str,category:&str)->Result<Option<(String,Vec<String>)>> {
+        let checkpoint=self.db.query_row("SELECT checkpoint FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 AND updated>=unixepoch()-604800",
+            params![account,scope,kind,category],|r|r.get::<_,String>(0)).optional()?;
+        let Some(checkpoint)=checkpoint else{return Ok(None)};
+        let mut stmt=self.db.prepare_cached("SELECT raw FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 ORDER BY rank,id")?;
+        let rows=stmt.query_map(params![account,scope,kind,category],|r|r.get(0))?.collect::<Result<Vec<String>>>()?;
+        Ok(Some((checkpoint,rows)))
+    }
+    pub fn discard_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str)->Result<()> {
+        let tx=self.db.transaction()?;
+        tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.commit()
+    }
+    /// Save a page and its continuation together. A warm snapshot is never partially overwritten.
+    pub fn save_catalog_scan_page(&mut self,account:&str,scope:&str,kind:&str,category:&str,checkpoint:&str,items:&[Item])->Result<bool> {
+        let tx=self.db.transaction()?;
+        let warm:bool=tx.query_row("SELECT complete FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            params![account,kind,category],|r|r.get(0)).optional()?.unwrap_or(false);
+        tx.execute("INSERT INTO catalog_scan VALUES(?1,?2,?3,?4,?5,unixepoch()) ON CONFLICT(account,scope,kind,category) DO UPDATE SET checkpoint=excluded.checkpoint,updated=excluded.updated",
+            params![account,scope,kind,category,checkpoint])?;
+        let start:i64=tx.query_row("SELECT COALESCE(MAX(rank)+1,0) FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",
+            params![account,scope,kind,category],|r|r.get(0))?;
+        for (i,item) in items.iter().enumerate(){
+            if item.kind!=kind{return Err(rusqlite::Error::InvalidQuery);}
+            tx.execute("INSERT OR IGNORE INTO catalog_scan_rows VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![account,scope,kind,category,item.id,start+i as i64,item.raw])?;
+            if !warm && kind!="live" {
+                tx.execute("INSERT OR IGNORE INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![account,kind,item.id,item.parent,item.title,item.raw,item.added])?;
+                tx.execute("INSERT OR IGNORE INTO membership VALUES(?1,?2,?3,?4)",params![account,kind,item.id,category])?;
+            }
+        }
+        if !warm && kind!="live" {
+            tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,0,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET updated=excluded.updated",
+                params![account,kind,category])?;
+        }
+        tx.commit()?;
+        Ok(!warm && kind!="live" && !items.is_empty())
+    }
+    pub fn finish_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str,items:&[Item])->Result<()> {
+        let tx=self.db.transaction()?;
+        Self::merge_category_tx(&tx,account,kind,category,items,true)?;
+        tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
         tx.commit()
     }
     pub fn exclude(&self, profile: i64, kind: &str, category: &str, hide: bool) -> Result<()> {

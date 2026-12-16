@@ -426,6 +426,16 @@ impl Portal {
         (Self::active_entry(&runtime).identity.clone(),runtime.remote_revision)
     }
 
+    /// Hold the runtime read guard through a catalog commit to prevent a switch
+    /// or active configuration replacement between the generation check and write.
+    pub(crate) fn with_catalog_scope<T>(&self,expected:&(String,u64),write:impl FnOnce()->rusqlite::Result<T>)->rusqlite::Result<Option<T>> {
+        let runtime=self.read_runtime();
+        if Self::active_entry(&runtime).identity!=expected.0 || runtime.remote_revision!=expected.1 {return Ok(None);}
+        let result=write();
+        drop(runtime);
+        result.map(Some)
+    }
+
     pub fn artwork_base(&self) -> String {
         Self::active_entry(&self.read_runtime()).config.endpoint.to_string()
     }

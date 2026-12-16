@@ -63,7 +63,7 @@ pub enum Command {
     CategoryStep {
         account: String, kind: Kind, id: String, refresh_live: bool,
         pages: Box<CatalogPages>,
-        reply: Reply<Result<Vec<Item>, Box<CatalogPages>>>,
+        reply: Reply<Result<Vec<Item>, (Box<CatalogPages>, Vec<Item>)>>,
     },
     CategoryItems {
         account: String,
@@ -272,7 +272,10 @@ pub fn worker_with_store(
                         if refresh_live { portal.refresh_live_catalog().await; }
                         Ok(match portal.catalog_step(kind,&id,&mut pages).await.map_err(|e|e.to_string())? {
                             Some(rows) => Ok(rows.into_iter().filter_map(|row|catalog_item(row,kind)).collect()),
-                            None => Err(pages),
+                            None => {
+                                let rows=pages.last_catalog_rows(kind).into_iter().filter_map(|row|catalog_item(row,kind)).collect();
+                                Err((pages,rows))
+                            },
                         })
                     }).await;
                     continue;
