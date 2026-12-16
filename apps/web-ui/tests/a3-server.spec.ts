@@ -1268,9 +1268,12 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       const search = page.locator('.heading .tools').getByRole('searchbox');
       await expect(search).toBeVisible();
       expect(await search.evaluate(el => {
-        const group = el.closest('.tools')!.querySelector('.browse-actions')!.getBoundingClientRect();
-        const rect = el.getBoundingClientRect();
-        return rect.left >= group.right || (rect.top >= group.bottom && rect.right >= group.right - 2);
+        const tools = el.closest('.tools')!;
+        const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
+        const rect = el.closest('.filter')!.getBoundingClientRect();
+        const bounds = tools.getBoundingClientRect();
+        return Math.abs(rect.right - bounds.right) <= 2 &&
+          (rect.left >= group.right - 2 || rect.top >= group.bottom - 2);
       })).toBe(true);
     }
   }

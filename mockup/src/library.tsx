@@ -136,7 +136,7 @@ export function useBrowse(section: Section) {
     if (order === 'updated') return source.indexOf(a) - source.indexOf(b);
     return a.title.localeCompare(b.title) * (order === 'name_desc' ? -1 : 1);
   });
-  const tools = <><Filter label={`Filter ${section === 'Live TV' ? 'channels' : section === 'TV Series' ? 'TV shows' : 'movies'}...`} value={query} change={value => { setQuery(value); setLimit(browsePageSize); }} />
+  const tools = <>
     <div className="browse-actions" role="group" aria-label="Browse actions">
     <IconButton label={refreshing ? "Refreshing…" : "Refresh"} aria-busy={refreshing} onClick={() => setRefreshing(true)}><RefreshCw /></IconButton>
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
@@ -144,7 +144,8 @@ export function useBrowse(section: Section) {
     <BrowseOrderControls kind={kind}
       sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favorites'}
       changeSort={value => { updatePrefs({ sort: value }); setLimit(browsePageSize); }}
-      changePin={value => { updatePrefs({ pinFavorites: value }); setLimit(browsePageSize); }} /></div></>;
+      changePin={value => { updatePrefs({ pinFavorites: value }); setLimit(browsePageSize); }} /></div>
+    <Filter label={`Filter ${section === 'Live TV' ? 'channels' : section === 'TV Series' ? 'TV shows' : 'movies'}...`} value={query} change={value => { setQuery(value); setLimit(browsePageSize); }} /></>;
   return {
     category: selected,
     setCategory: (value: string) => { setCategory(value); setLimit(browsePageSize); },

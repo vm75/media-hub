@@ -43,7 +43,6 @@ export function YouTube() {
       : (sort === 'recent' ? videoRank(a.id) - videoRank(b.id) : 0))
       || (order === 'updated' ? videos.indexOf(a) - videos.indexOf(b) : byName(a.title, b.title)));
   return <><Heading title="YouTube" browseToolbar="results">{state.google && <>
-    <Filter label="Search videos..." value={text} change={value => { setText(value); setPageSize(browsePageSize); }} />
     <div className="browse-actions" role="group" aria-label="Video controls">
       <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton>
       <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
@@ -53,6 +52,7 @@ export function YouTube() {
         changePin={value => { updatePrefs({ pinFavorites: value }); setPageSize(browsePageSize); }} />
       {aggregate && <Button primary={unwatchedOnly} aria-pressed={unwatchedOnly} onClick={() => { setUnwatchedOnly(value => !value); setPageSize(browsePageSize); }}>Unwatched only</Button>}
     </div>
+    <Filter label="Search videos..." value={text} change={value => { setText(value); setPageSize(browsePageSize); }} />
   </>}</Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
       <div className="browse-layout youtube-browse">

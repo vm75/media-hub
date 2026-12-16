@@ -732,8 +732,8 @@ dialog::backdrop { background: #080a10a8; }
 .heading:has(.browse-actions) > div:first-child { flex: none; }
 .heading:has(.browse-actions) .tools { flex: 1 1 500px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .heading:has(.browse-actions) .tools .filter { flex: 1 1 112px; width: auto; max-width: 230px; }
-.heading:has(.browse-actions) .tools .browse-search-form { display: flex; flex: 1 1 112px; min-width: 112px; max-width: 230px; }
-.heading:has(.browse-actions) .tools > .filter { min-width: 112px; }
+.heading:has(.browse-actions) .tools .browse-search-form { display: flex; flex: 1 1 112px; min-width: min(112px, 100%); max-width: 230px; margin-inline-start: auto; }
+.heading:has(.browse-actions) .tools > .filter { min-width: min(112px, 100%); margin-inline-start: auto; }
 .browse-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 8px; max-width: 100%; }
 .browse-actions > .button { flex: none; white-space: nowrap; min-width: 0; padding-inline: 10px; font-size: 15px; }
 .heading .browse-actions > .icon-button { width: 44px; height: 44px; background: var(--panel); border-color: var(--line); }

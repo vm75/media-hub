@@ -79,7 +79,7 @@ export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, h
   const options = allowedBrowseSorts(kind);
   const focusedOption = options.includes(sort) ? sort : options[0];
   return <>
-    <Button onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{sort === 'channel_number' && <> <MaterialIcon name="arrow_upward" /></>}{sort === 'channel_number_desc' && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>
+    <Button data-browse-default onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{sort === 'channel_number' && <> <MaterialIcon name="arrow_upward" /></>}{sort === 'channel_number_desc' && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>
     {!hidePin && <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={favoritesOnly}
       onChange={event => changePin(event.target.checked)} />Pin favorites</label>}
     {open && <Dialog title="Sort titles" close={close} initialFocus={initialFocus}>

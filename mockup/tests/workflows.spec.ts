@@ -590,8 +590,23 @@ test('browse header returns to the original content on every media screen', asyn
       const content = page.locator(route === 'live' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
       await content.focus();
       await page.keyboard.press('ArrowUp');
-      await expect(page.locator('.heading [data-browse-toolbar] :focus')).toHaveCount(1);
+      const header = page.locator('.heading [data-browse-toolbar]');
+      const sort = header.getByRole('button', { name: /^Sort:/ });
+      const search = header.getByRole('searchbox');
+      await expect(sort).toBeFocused();
+      await expect(search).toBeVisible();
+      await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+      expect(await search.evaluate(el => {
+        const tools = el.closest('.tools')!;
+        const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
+        const rect = el.closest('.filter')!.getBoundingClientRect();
+        const bounds = tools.getBoundingClientRect();
+        return Math.abs(rect.right - bounds.right) <= 2 &&
+          (rect.left >= group.right - 2 || rect.top >= group.bottom - 2);
+      })).toBe(true);
+      await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('ArrowRight');
+      await expect(sort).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await expect(content).toBeFocused();
     }
