@@ -2,18 +2,18 @@
 
 For local assistants (Hermes, OpenJarvis, OpenClaw), Open WebUI with Ollama, and custom scripts. No OAuth server or browser sign-in is required.
 
-**Status:** Configuration examples follow the clients' upstream documentation. The official Python MCP SDK has passed local Streamable HTTP bearer-authenticated initialization, discovery, search, playback and control checks against the isolated integration server. An assistant configured against the public HTTPS/Nginx endpoint is still pending. The current Media Hub adapter uses stateless Streamable HTTP with MCP revision `2025-11-25`.
+**Status:** Configuration examples follow the clients' upstream documentation. A real Codex CLI client has passed bearer-authenticated Streamable HTTP initialization, discovery, cached search, observed playback, pause and resume against the public HTTPS/Nginx endpoint `https://iptv.aalay.top/mcp`. The official Python MCP SDK also passes the isolated integration checks. The current Media Hub adapter uses stateless Streamable HTTP with MCP revision `2025-11-25`.
 
 ## 1. Set up Media Hub once
 
-Deploy behind trusted HTTPS as described in [deployment](DEPLOYMENT.md) and [remote deployment requirements](A5.6-VERIFICATION.md#deployment-and-operator-administration). Replace `media.example.net` everywhere with your actual HTTPS hostname (including port, if non-default). Do not expose the cleartext backend or disable certificate verification.
+Deploy behind trusted HTTPS as described in [deployment](DEPLOYMENT.md) and [remote deployment requirements](A5.6-VERIFICATION.md#deployment-and-operator-administration). The configured public HTTPS hostname is `iptv.aalay.top`. Do not expose the cleartext backend or disable certificate verification.
 
 In the server's `.env` (native or Compose):
 
 ```dotenv
 MEDIA_HUB_REMOTE_ENABLED=true
 MEDIA_HUB_MCP_ENABLED=false
-MEDIA_HUB_REMOTE_HOST=media.example.net
+MEDIA_HUB_REMOTE_HOST=iptv.aalay.top
 ```
 
 Restart the server. On the Android TV, open **Settings → Remote control**, name the TV and enable the listener. Allow background launch if you want play commands to open the app from another app. Boot startup is optional.
@@ -60,7 +60,7 @@ printf '%s\n' '{"action":"grant","agent":"AGENT_ID","device":"DEVICE_ID","profil
 
 Use the device's `last_profile` (or its base profile if appropriate), not necessarily profile 1. Repeat the grant for each permitted device/profile. Repeat credential creation with a different label and private filename for each assistant.
 
-Set `MEDIA_HUB_MCP_ENABLED=true` and restart the server with the updated environment (recreate the Compose service if needed, e.g. `docker compose up -d`). The endpoint is `https://media.example.net/mcp`.
+Set `MEDIA_HUB_MCP_ENABLED=true` and restart the server with the updated environment (recreate the Compose service if needed, e.g. `docker compose up -d`). The endpoint is `https://iptv.aalay.top/mcp`.
 
 ## 3. Connect your assistant
 
@@ -69,7 +69,7 @@ Every example below uses the **agent** token, not a TV credential or ordinary Me
 ### Hermes Agent
 
 ```sh
-hermes mcp add mediahub --url https://media.example.net/mcp
+hermes mcp add mediahub --url https://iptv.aalay.top/mcp
 ```
 
 When prompted, choose bearer authentication, enter the Hermes agent token privately, and enable the desired tools. The CLI stores the token in its private environment file. Reload MCP or start a new chat.
@@ -79,7 +79,7 @@ For manual setup, add the token as `MEDIA_HUB_AGENT_TOKEN` in `~/.hermes/.env` a
 ```yaml
 mcp_servers:
   mediahub:
-    url: https://media.example.net/mcp
+    url: https://iptv.aalay.top/mcp
     headers:
       Authorization: "Bearer ${MEDIA_HUB_AGENT_TOKEN}"
 ```
@@ -102,7 +102,7 @@ Create `mcp-servers.json` next to that file (permissions 600):
 [
   {
     "name": "mediahub",
-    "url": "https://media.example.net/mcp",
+    "url": "https://iptv.aalay.top/mcp",
     "token": "REPLACE_WITH_OPENJARVIS_AGENT_TOKEN"
   }
 ]
@@ -121,7 +121,7 @@ Set `MEDIA_HUB_AGENT_TOKEN` in the private environment of the running OpenClaw p
   "mcp": {
     "servers": {
       "mediahub": {
-        "url": "https://media.example.net/mcp",
+        "url": "https://iptv.aalay.top/mcp",
         "transport": "streamable-http",
         "headers": {
           "Authorization": "Bearer ${MEDIA_HUB_AGENT_TOKEN}"
@@ -147,7 +147,7 @@ Ensure the tools are permitted by the agent's tool policy.
 Ollama supplies the model; Open WebUI makes the MCP requests.
 
 1. As an Open WebUI administrator, open **Settings → Integrations → Tools** and add an MCP connector. Older versions may call this External Tools or Tool Servers.
-2. Select Streamable HTTP. Enter URL `https://media.example.net/mcp`, connection ID `mediahub`, Auth **Bearer**, and the agent token in the Key field (without the Bearer prefix).
+2. Select Streamable HTTP. Enter URL `https://iptv.aalay.top/mcp`, connection ID `mediahub`, Auth **Bearer**, and the agent token in the Key field (without the Bearer prefix).
 3. Verify the connection, save it, and enable the tools in a chat with a tool-calling model.
 
 The URL and TLS certificate must work from the Open WebUI backend/container. The configured bearer credential is shared by users allowed to use this connector, so restrict connector access to trusted users.
@@ -158,7 +158,7 @@ The URL and TLS certificate must work from the Open WebUI backend/container. The
 
 Use Streamable HTTP, not stdio or legacy SSE. Configure:
 
-- URL: `https://media.example.net/mcp`
+- URL: `https://iptv.aalay.top/mcp`
 - Header: `Authorization: Bearer <agent-token>`
 - MCP version: `2025-11-25` (client must support negotiation to this version).
 
@@ -174,7 +174,7 @@ mcp() {
       -H 'Content-Type: application/json' \
       -H 'Accept: application/json, text/event-stream' \
       -H 'MCP-Protocol-Version: 2025-11-25' \
-      --data-binary "$1" https://media.example.net/mcp
+      --data-binary "$1" https://iptv.aalay.top/mcp
   printf '\n'
 }
 mcp '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
@@ -260,7 +260,7 @@ The normal API proxy must also preserve Host and Authorization for enrollment, r
 If direct backend calls work but public requests reset (including both HTTP/2 and HTTP/1.1), isolate proxy routing and upstream connection errors before modifying MCP. Run these probes **without a token**, on the backend machine for the loopback check and from the affected client for HTTPS. Substitute your configured host.
 
 ```bash
-HOST=media.example.net
+HOST=iptv.aalay.top
 BODY='{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 probe() {
   curl --silent --show-error --max-time 15 -o /dev/null \
