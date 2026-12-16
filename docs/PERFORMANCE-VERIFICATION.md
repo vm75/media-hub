@@ -39,7 +39,7 @@ The required local/serial catalog paths are implemented. The following are valid
 | Gate | Evidence/status |
 | --- | --- |
 | Cached reads, partial publication, durable restart, failed warm refresh, provider isolation | A2 CI passed on `dc16364228ee39e0838879f213e5d12090f5e0d4`, including the 6,000/50,000 title fixture and direct tail windows for 44,000 series. |
-| Production browser and TV focus, scroll, bounded mounted rows | Production Chromium ordinary suite passed on this revision. Firefox, large production fixture and shared TV tests require their final outcomes. |
+| Production browser and TV focus, scroll, bounded mounted rows | Production Chromium (20 tests), Firefox (18 tests), and the separate 6,000-title production stalled-portal fixture passed. Shared TV tests are the remaining automated client check. |
 | Deployment and existing MCP/remote operation | Docker and Podman CI passed; A2 standalone integration, remote integration and protocol differential passed. |
 | Warm/cold timings, query plans, payloads, memory, physical TV and deployed proxy | Unqualified. Synthetic observations do not establish target hardware performance; no authorized portal or physical TV was available in this environment. |
 | P3 parallel metadata and P4 native search | Optional, intentionally not enabled or implemented as live paths; provider compatibility, measured serial baseline and owner approval are required before experimenting. |
@@ -59,4 +59,5 @@ No live probe, concurrency increase, release or timing acceptance claim has been
 - [A2 server CI](https://github.com/vm75/media-hub/actions/runs/49723312428) at `dc16364228ee39e0838879f213e5d12090f5e0d4`: 23 core, 41 library, 5 provider unit, 11 protocol and 47 server tests passed; one FFmpeg test remains ignored in the normal suite. Python regression (31), WSS fixture (5), protocol differential, standalone server, native deployment and A5.6 remote integration passed.
 - [Container deployment](https://github.com/vm75/media-hub/actions/runs/49723312421): Docker and rootless Podman checks passed.
 - [Version consistency](https://github.com/vm75/media-hub/actions/runs/49723312447): passed.
-- [Browser CI](https://github.com/vm75/media-hub/actions/runs/49723312481) and [Android TV CI](https://github.com/vm75/media-hub/actions/runs/49723312500): final outcomes must be checked on the combined revision before qualification.
+- [Browser CI](https://github.com/vm75/media-hub/actions/runs/49723312481): passed Chromium, Firefox and opt-in production large-catalog regression.
+- [Android TV CI](https://github.com/vm75/media-hub/actions/runs/49723312500): debug APK assembly/lint, ephemeral release signing and APK artifact publication passed; shared UI/TV bridge tests remain to be confirmed.
