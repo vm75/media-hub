@@ -53,6 +53,7 @@ internal class TvServer(private val context: Context, private val remote: Remote
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).build()
     private val artworkDisk = Cache(context.cacheDir.resolve("artwork-http"), 64L * 1024 * 1024)
+    private val artworkPermits = java.util.concurrent.Semaphore(4, true)
     private val artworkHttp = http.newBuilder().followRedirects(true)
         .cache(artworkDisk)
         .addNetworkInterceptor { chain ->
@@ -513,7 +514,9 @@ internal class TvServer(private val context: Context, private val remote: Remote
             }
             if (url == null || (!url.isHttps && !allowHttp) ||
                 url.username.isNotEmpty() || url.password.isNotEmpty()) null
-            else artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { artworkResponse(it) }
+            else if (!artworkPermits.tryAcquire(2, TimeUnit.SECONDS)) null
+            else try { artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { artworkResponse(it) } }
+            finally { artworkPermits.release() }
         }
     } catch (_: Exception) {
         null

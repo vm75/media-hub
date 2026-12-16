@@ -1342,6 +1342,17 @@ async fn large_catalog_progressive_sync_and_warm_reads_under_contention() {
     assert_eq!(first["items"][0]["id"],"00000");
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=series&category=other&window=true&q=43999",Some(A),None).await.1["total"],1);
     assert_eq!(request(&router,"GET",&format!("{large}&revision={}","0".repeat(64)),Some(A),None).await.0,StatusCode::CONFLICT);
+    let (status,search)=request(&router,"GET","/api/v1/search?q=Other%20series&kind=series&window=true&offset=43900&limit=100",Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(search["total"],44000);
+    assert_eq!(search["items"][99]["id"],"43999");
+    let (status,favs)=request(&router,"GET","/api/v1/favorites?window=true&offset=0&limit=100&q=00099",Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(favs["total"],1);
+    assert_eq!(favs["items"][0]["id"],"00099");
+    let coverage=request(&router,"GET","/api/v1/catalog/status?kind=movie&category=4",Some(A),None).await.1;
+    assert_eq!(coverage["complete"],true);
+    assert_eq!(coverage["available"],6000);
     assert_eq!(pages.lock().unwrap().len(),60,"offline reads must not call portal");
     app.stop().await;
 }

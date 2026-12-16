@@ -778,9 +778,9 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   else switch (route.page) {
     case 'Home': content = <ServerHome {...action} bridge={bridge} grant={grant} />; break;
     case 'YouTube': content = <ServerYouTube key={entry} initialChannel={route.youtubeChannel} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
-    case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory} deferPreview={directionalRoute.current}
+    case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={JSON.stringify([route.page,prefScope,revisions.parental,revisions.portals])} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory} deferPreview={directionalRoute.current}
       returnFromFullscreen={route.returnFromLive ? back : undefined} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
-    case 'Catch-up': content = <ServerCatchup {...action} initialChannel={route.item} />; break;
+    case 'Catch-up': content = <ServerCatchup key={JSON.stringify([prefScope,revisions.parental,revisions.portals])} {...action} initialChannel={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} episodeOrderKey={`media-hub-episode-order:${prefScope}`} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo key={route.remoteApproval?.id ?? route.selection.kind} playback={playback} remote={remote} remoteApproval={route.remoteApproval} selection={route.selection} title={route.item.title} episode={route.episode} subtitle={route.subtitle} footerTitle={route.footerTitle}
       goLive={route.goLiveItem ? () => go({ page: 'Live TV', item: route.goLiveItem }) : undefined} back={back}
@@ -1394,12 +1394,13 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
         const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
         if (cell) { focusAnchor.current=cell.dataset.catalogId; setRetainedFocus(cell.dataset.catalogId); setAnchor(Number(cell.dataset.catalogIndex)); }
       }}
-      onBlurCapture={event=>{if(!(event.relatedTarget instanceof Node)||!grid.current?.contains(event.relatedTarget))setRetainedFocus(undefined);}}
+      onBlurCapture={event=>{if(!(event.relatedTarget instanceof Node)||!grid.current?.contains(event.relatedTarget)){pending.current=undefined;setRetainedFocus(undefined);}}}
+      onPointerDownCapture={()=>{pending.current=undefined;}}
       onKeyDown={event => {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
         if (!cell) return;
-        const at=Number(cell.dataset.catalogIndex);
+        const at=pending.current?.at??Number(cell.dataset.catalogIndex);
         let next=at;
         if(event.key==='ArrowUp') next=at-geometry.columns;
         else if(event.key==='ArrowDown') next=at+geometry.columns;
@@ -1837,10 +1838,10 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const windowed=capabilities.value?.catchup_window===true;
   const initialWindow=useLoad('catchup-window:'+revisions.portals+':'+revisions.parental,revision,signal=>api.catchupWindow(0,undefined,signal,selectedId||undefined),windowed);
   const channelsResult = useLoad('catchup-channels', revision, async () => (await api.catchupChannels()).items,!!capabilities.value&&!windowed);
-  const [visibleWindow,setVisibleWindow]=useState<ServerItem[]>([]);
-  const [chosen,setChosen]=useState<ServerItem>();
+  const [visibleWindow,setVisibleWindow]=useState<{revision:number;items:ServerItem[]}>();
+  const [chosen,setChosen]=useState<{revision:number;item:ServerItem}>();
   const available = windowed?initialWindow.value?.items??[]:channelsResult.value ?? (initialChannel?.catchup ? [initialChannel] : []);
-  const channel = available.find(item => item.id === selectedId) ?? (windowed?visibleWindow.find(item=>item.id===selectedId)??(chosen?.id===selectedId?chosen:undefined):undefined) ?? available[0];
+  const channel = available.find(item => item.id === selectedId) ?? (windowed?(visibleWindow?.revision===revision?visibleWindow.items.find(item=>item.id===selectedId):undefined)??(chosen?.revision===revision&&chosen.item.id===selectedId?chosen.item:undefined):undefined) ?? available[0];
   const changedChannel = dayChannel !== (channel?.id ?? '');
   const currentDay = changedChannel ? days.length - 1 : dayIndex;
   const selectedDay = days[currentDay] ?? days[6];
@@ -1893,7 +1894,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   const renderChannel=(item:ServerItem)=><div className={channel?.id===item.id?'selected':''} key={item.id}>
-          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) {setSelectedId(item.id);setChosen(item);} }} onHold={() => setHeldChannel(item)}
+          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) {setSelectedId(item.id);setChosen({revision,item});} }} onHold={() => setHeldChannel(item)}
             trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />
   </div>;
   return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={back} />
@@ -1906,7 +1907,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         {scanRunning && <small role="status">{slowScan ? 'Still waiting for the portal. You can change channels or leave this screen.' : 'Refreshing selected channel and date…'}</small>}
         {scanError && <small role="alert">{scanError} Previously loaded recordings are retained.</small>}
         <Status result={windowed?initialWindow:channelsResult} retry={retry} />
-        <div className="catchup-channel-rows">{windowed&&initialWindow.value ? <VirtualCatalog key={'catchup:'+revisions.portals+':'+revisions.parental} scopeName="catchup" index={{bounded:false,complete:true,items:[]}} titles={[]} list kind="live" api={api} category="" sort="channel" pinFavorites revision={revision} grantId={grantId} initialOffset={initialWindow.value.anchor??0} rowPitch={60} windowLoader={(offset,token,signal)=>api.catchupWindow(offset,token,signal)} onWindowItems={setVisibleWindow} renderItem={renderChannel} open={()=>{}} favorite={favorite} retry={retry}/> : available.length ? <WindowedRows items={available} identify={item=>item.id} pitch={60} initialId={initialChannel?.id} render={renderChannel} /> : !channelsResult.loading && !initialWindow.loading && <Empty>No catch-up channels available</Empty>}</div>
+        <div className="catchup-channel-rows">{windowed&&(initialWindow.value?.total??0)>100 ? <VirtualCatalog key={'catchup:'+revisions.portals+':'+revisions.parental} scopeName="catchup" index={{bounded:false,complete:true,items:[]}} titles={[]} list kind="live" api={api} category="" sort="channel_number" pinFavorites revision={revision} grantId={grantId} initialOffset={initialWindow.value?.anchor??0} rowPitch={60} windowLoader={(offset,token,signal)=>api.catchupWindow(offset,token,signal)} onWindowItems={items=>setVisibleWindow({revision,items})} renderItem={renderChannel} open={()=>{}} favorite={favorite} retry={retry}/> : available.length ? <WindowedRows items={available} identify={item=>item.id} pitch={60} initialId={initialChannel?.id} render={renderChannel} /> : !channelsResult.loading && !initialWindow.loading && <Empty>No catch-up channels available</Empty>}</div>
       </aside>
       <section ref={guide} className="panel guide" data-browse-pane="results" aria-busy={archive.loading}>
         {channel ? <>

@@ -104,7 +104,7 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!localStorage.getItem('test-oversized-catalog') };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!localStorage.getItem('test-live-window') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -261,7 +261,7 @@ test.beforeEach(async ({ page }) => {
         else data = [{ id: 'one', name: 'Test category', hidden }];
       }
       else if (path === 'catalog/counts') {
-        const count = kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
+        const count = kind==='live'&&localStorage.getItem('test-live-window')?1200:kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
         data = { all: hidden ? 0 : count, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: count } };
       }
       else if (path === 'catalog/index' && localStorage.getItem('test-oversized-catalog')) {
@@ -272,6 +272,10 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'catalog/items' && localStorage.getItem('test-compact-catalog')) {
         data={items:request.body.ids.map((id:string)=>({...movie(),id,title:'Compact movie '+id.slice(1).padStart(4,'0')}))};
+      }
+      else if ((path==='catalog'||path==='catchup/channels') && url.searchParams.get('window')==='true' && localStorage.getItem('test-live-window')){
+        const offset=Number(url.searchParams.get('offset')||0);
+        data={total:1200,revision:'c'.repeat(64),limit:100,offset,items:Array.from({length:Math.min(100,1200-offset)},(_,j)=>({...channel,id:'l'+(offset+j+1),title:'Window channel '+String(offset+j).padStart(4,'0'),channel_number:offset+j+1,catchup:true}))};
       }
       else if (path === 'catalog' && url.searchParams.get('window')==='true' && localStorage.getItem('test-oversized-catalog')){
         const offset=Number(url.searchParams.get('offset')||0),q=url.searchParams.get('q')||'';
@@ -2548,4 +2552,23 @@ test('oversized catalog jumps directly to final rich window and keeps bounded DO
   await page.getByRole('searchbox',{name:'Filter movies'}).fill('43999');
   await expect(last).toBeVisible();
   await expect(grid.locator('.card-link')).toHaveCount(1);
+});
+
+
+test('large live and catch-up channel lists jump directly to the final window',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('test-live-window','1'));
+  await page.goto('/');
+  for(const view of ['Live TV','Catch-up']){
+    await page.getByRole('link',{name:view,exact:true}).click();
+    const list=page.locator('.catalog-virtual-list');
+    const first=list.getByRole('button',{name:'Window channel 0000',exact:true});
+    const last=list.getByRole('button',{name:'Window channel 1199',exact:true});
+    await expect(first).toBeVisible();
+    await first.focus();
+    await page.keyboard.press('End');
+    await expect(last).toBeFocused();
+    expect(await list.locator('[data-catalog-index]').count()).toBeLessThanOrEqual(120);
+    await page.keyboard.press('Home');
+    await expect(first).toBeFocused();
+  }
 });
