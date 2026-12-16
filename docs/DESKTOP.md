@@ -21,7 +21,7 @@ To capture input, dropdown, and category save diagnostics, close the running app
 
 The section, category, and sort menus open below the toolbar inside the main window. This avoids the [Wayland popup stacking issue in WSLg](https://github.com/microsoft/wslg/issues/1299) while letting GTK choose its normal display backend.
 
-The desktop also supports title filtering, sorting, local favorite and watched toggles, movie details, and playback controls. See the [roadmap](ROADMAP.md) for current production clients.
+The desktop also supports title filtering, sorting, local favorite and watched toggles, movie details, and playback controls. See the [architecture](ARCHITECTURE.md) for current production clients.
 
 ## Reference personalization controls
 - Profiles: create, rename, switch and delete an inactive profile (type its exact name to confirm). Profile choice is saved to portal settings; catalog sort is persisted per profile.

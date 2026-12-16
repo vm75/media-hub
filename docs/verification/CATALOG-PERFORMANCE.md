@@ -2,7 +2,7 @@
 
 Status: **serial catalog implementation landed; combined client qualification and owner acceptance remain open.**
 
-Starting revision: `dd958b88859df80fd1f0e94107b4677648d14aa4` on `a5.6`. The [implementation plan](PERFORMANCE-IMPLEMENTATION.md) remains authoritative for scope and delivery gates.
+Starting revision: `dd958b88859df80fd1f0e94107b4677648d14aa4` on `a5.6`. The [implementation plan](CATALOG-DESIGN.md) remains authoritative for scope and delivery gates.
 
 ## Landed work
 

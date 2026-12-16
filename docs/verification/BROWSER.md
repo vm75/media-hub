@@ -1,6 +1,6 @@
-# A4 — Browser Client Foundation
+# Browser Client Foundation
 
-A4 adds a browser client for the server-backed Android TV workflows accepted in [A3](A3-VERIFICATION.md). The GTK and Python clients remain reference implementations. The browser and Android TV use the same React screens, Rust API and playback lease lifecycle.
+A4 adds a browser client for the server-backed Android TV workflows accepted in [A3](ANDROID-TV.md). The GTK and Python clients remain reference implementations. The browser and Android TV use the same React screens, Rust API and playback lease lifecycle.
 
 ## Build, serve and test
 
@@ -12,11 +12,11 @@ npm --prefix apps/web-ui run build:browser
 cargo build --release --locked -p media-hub-server
 ```
 
-Set `web_ui` in the private server JSON to the absolute path of `apps/web-ui/dist-browser`, or to a path relative to that JSON file. Start the server using the [existing deployment instructions](A2-VERIFICATION.md#configuration-and-operation). Open its HTTPS origin in a browser and use an administrator-provisioned client token. For local testing, browsers also permit a loopback HTTP origin. A reverse proxy must preserve the public Host and support WebSocket Upgrade on `/api/v1/browser/events`. Forward the browser artwork and stream routes to the same backend. Preserve Range requests and avoid buffering stream responses. Omit or redact `/api/v1/browser/stream/` paths in access logs because they contain temporary playback tickets.
+Set `web_ui` in the private server JSON to the absolute path of `apps/web-ui/dist-browser`, or to a path relative to that JSON file. Start the server using the [existing deployment instructions](SERVER.md#configuration-and-operation). Open its HTTPS origin in a browser and use an administrator-provisioned client token. For local testing, browsers also permit a loopback HTTP origin. A reverse proxy must preserve the public Host and support WebSocket Upgrade on `/api/v1/browser/events`. Forward the browser artwork and stream routes to the same backend. Preserve Range requests and avoid buffering stream responses. Omit or redact `/api/v1/browser/stream/` paths in access logs because they contain temporary playback tickets.
 
 The browser connects to the origin that served the app. Password sign-in persists across browser and server restarts using an HttpOnly cookie. The browser stores the connection label and ID separately and uses the ID to select the cookie for REST and WebSocket requests. Legacy provisioned tokens stay in the tab's session storage and use bearer authentication. The server checks the selected profile on both transports. Android TV keeps its native credential storage and bridge.
 
-To sign out of a password connection, select **Choose connection**, then **Remove** on that saved connection. If a browser clears its site data or the server rejects a saved grant, the client returns to sign-in. See [password setup and recovery](A5.2-VERIFICATION.md#password-setup-and-recovery-replaces-password-file-configuration).
+To sign out of a password connection, select **Choose connection**, then **Remove** on that saved connection. If a browser clears its site data or the server rejects a saved grant, the client returns to sign-in. See [password setup and recovery](CORE-FEATURES.md#password-setup-and-recovery-replaces-password-file-configuration).
 
 Re-run the production-browser verification against the built server and synthetic portal:
 
@@ -28,7 +28,7 @@ npm --prefix apps/web-ui run test:browser
 MEDIA_HUB_BROWSER_TEST_FORMAT=webm npm --prefix apps/web-ui run test:browser -- --browser=firefox
 ```
 
-The test fixture requires Python 3 and FFmpeg with libx264 and libvpx. The [browser workflow](../.github/workflows/browser.yml) runs Chromium with H.264 MP4 and Firefox with VP8 WebM. The local Firefox runtime advertised no H.264 support, so it uses the WebM fixture. Run [Android TV verification](A3-VERIFICATION.md) separately for Media3 and the physical remote.
+The test fixture requires Python 3 and FFmpeg with libx264 and libvpx. The [browser workflow](../../.github/workflows/browser.yml) runs Chromium with H.264 MP4 and Firefox with VP8 WebM. The local Firefox runtime advertised no H.264 support, so it uses the WebM fixture. Run [Android TV verification](ANDROID-TV.md) separately for Media3 and the physical remote.
 
 ## Watch Next and client version
 
@@ -39,7 +39,7 @@ Verify that the sidebar displays the client build version. Add a show from its d
 - The server relays catalog artwork and eligible media over the browser’s own HTTPS connection. Configure the portal URL as usual. For playback, the server follows links issued by the portal to publicly reachable media hosts on standard HTTP(S) ports. When the portal supplies an HLS playlist on a public port of 1024 or higher, the relay also accepts that exact origin for the playlist and its resources. The relay applies the provider User-Agent and forwards byte ranges for seeking. Playback tickets expire with the lease. Unencrypted provider traffic is confined to the server-to-provider leg.
 - An operator can approve an additional private or nonstandard-port media origin using the account’s optional `browser_media_origins` array in the private server JSON. An origin consists of a scheme, host, and optional port. Playback uses only the URL from an active lease and validates redirect destinations and public DNS results before connecting. Relayed artwork must come from a visible catalog entry or its matched logo. The server accepts explicitly configured origins and public HTTPS artwork hosts on the standard port.
 - Live TV, Movies and TV Series show counts from the server’s cached catalog for the selected profile. Live TV shows the provider’s channel numbers and logos, and series details show season and episode counts. Clicking a channel keeps it in the inset preview; pressing **Enter** / Center D-pad on a channel or clicking **Play channel** expands playback. The preview uses the portal guide for current and upcoming programs. Both clients use the same screens.
-- Browser catalog artwork and shared channel-logo fallback downloads use the server’s bounded disk caches. The iptv-org index requires no account or API key. See [server artwork and counts](A2-VERIFICATION.md#catalog-artwork-and-counts) for freshness, matching and origin rules.
+- Browser catalog artwork and shared channel-logo fallback downloads use the server’s bounded disk caches. The iptv-org index requires no account or API key. See [server artwork and counts](SERVER.md#catalog-artwork-and-counts) for freshness, matching and origin rules.
 - The browser uses its own decoder. Test containers and codecs with the authorized provider. The server rewrites HLS playlist and segment references into lease-scoped URLs. The browser uses native HLS or hls.js with Media Source Extensions. Codec support depends on the browser. The server does not transcode media. See the [browser compatibility fallback](#browser-compatibility-fallback) for Live TV.
 - **Allow multiple simultaneous streams** is enabled by default for each portal. Clear it under **Settings → Portal Management → Edit portal** if the provider limits concurrent streaming. With the setting off, playback, recording, and downloads share one stream slot. Existing streams may finish, and new streams wait until the slot is free. The server reads the same policy from `allow_multiple_streams` in portal settings.
 - Fullscreen Live TV has **Previous channel** and **Next channel** controls, and Up/Down also cycle channels. They wrap through the category or Favorites list used to open the player, using the last Live TV sort and any active channel filter. For shows, Up from the seek bar (or controls when unseekable) and Down from the playback controls jump to the previous or next episode of the same show; movies do not cycle, and the player's Back button does not take keyboard focus.
@@ -48,7 +48,7 @@ Verify that the sidebar displays the client build version. Add a show from its d
 
 ## Shared UI specification
 
-Use the [interactive mockup](../mockup/README.md) and its current captures as the visual baseline.
+Use the [interactive mockup](../../mockup/README.md) and its current captures as the visual baseline.
 
 - Use the shared sidebar, headings, panels, spacing, type scale, and focus indicators. Shelf rows scroll independently. On narrow browser widths, open the sidebar from the header.
 - On the browser, episode cards in Continue Watching and Watch Next use the parent series poster when an episode image is unavailable.
@@ -60,7 +60,7 @@ Use the [interactive mockup](../mockup/README.md) and its current captures as th
 
 ## Acceptance
 
-**Accepted December 9, 2026 for progression to A5.1.** The owner reported most functional checks validated, all automated checks successful and accepted the [known issues](KNOWN-ISSUES.md) for deferral. Specific remaining unchecked manual/release checks below are not claimed as passed.
+**Accepted December 9, 2026 for progression to A5.1.** The owner reported most functional checks validated, all automated checks successful and accepted the [known issues](../KNOWN-ISSUES.md) for deferral. Specific remaining unchecked manual/release checks below are not claimed as passed.
 
 CI for implementation commit `d764b50` passed: [Browser client](https://github.com/vm75/iptv-player/actions/runs/48319707191), [Android TV](https://github.com/vm75/iptv-player/actions/runs/48319707201), and [A2 server](https://github.com/vm75/iptv-player/actions/runs/48319707225). The browser push workflow [also passed](https://github.com/vm75/iptv-player/actions/runs/48319695356).
 
@@ -76,12 +76,12 @@ AMC HD played in Chromium against the running local server with the configured p
 
 The production browser and the Chromecast showed matching Live TV, Movies and TV Series counts for the selected profile. The Chromecast showed provider channel numbers, decoded fallback logos, long channel names contained within their artwork cards, and season and episode counts. The Live TV inset displayed the cached current and upcoming guide after an upstream refresh failed. The live guide exposed provider entity fragments in two program titles.
 
-AMC HD advanced in Chromium against the configured portal. On the Chromecast the playback clock advanced and Back exited fullscreen and restored focus to the AMC HD row. Device captures showed an intermittently black or partially obscured picture, so video rendering on the Chromecast remains open. See [known issues](KNOWN-ISSUES.md).
+AMC HD advanced in Chromium against the configured portal. On the Chromecast the playback clock advanced and Back exited fullscreen and restored focus to the AMC HD row. Device captures showed an intermittently black or partially obscured picture, so video rendering on the Chromecast remains open. See [known issues](../KNOWN-ISSUES.md).
 
 - [ ] Open the deployed HTTPS browser application and verify grant entry, reload, profile selection, and same-origin WebSocket resync.
 - [ ] Verify representative live, movie and episode streams on the supported browsers against an authorized portal. Confirm artwork, seek, tracks where available, resume, and lease cleanup. Record specific incompatible sources and browsers.
 - [ ] Compare browser and Android TV screens with the mockup at the intended widths. Check mouse, keyboard, narrow navigation and the physical remote.
-- [ ] Confirm A3 release checks carried forward in the [A3 record](A3-VERIFICATION.md) for Android TV.
+- [ ] Confirm A3 release checks carried forward in the [A3 record](ANDROID-TV.md) for Android TV.
 
 ## Browser compatibility fallback
 

@@ -1,5 +1,7 @@
 # Release versioning and publication
 
+The initial release and deployment phase is complete (owner reports Docker and Android releases deployed; [v0.2.3](https://github.com/vm75/media-hub/releases/tag/v0.2.3) is published). Continue incremental releases. Outstanding real-device, recovery, performance and security qualification is maintained in [known issues](KNOWN-ISSUES.md); publication does not certify every check.
+
 The shared project version lives in root VERSION (initially 0.1.0, the existing version). Use stable Semantic Versioning MAJOR.MINOR.PATCH: patch for fixes, minor for compatible features, major for incompatible releases; during 0.x the API is not yet stable. Pre-release/build-metadata tags are deliberately not published by this stable-release workflow.
 
 ## One-time CI setup

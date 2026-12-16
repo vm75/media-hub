@@ -360,7 +360,7 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await expect(page.getByRole('heading', { name: 'Stranger Things', exact: true })).toBeVisible();
 });
 
-test('settings consolidate management and persist local library folders', async ({ page }) => {
+test('settings consolidate management and disable deferred library', async ({ page }) => {
   await page.goto('/#settings');
   await page.getByRole('link', { name: 'Settings' }).focus();
   await page.keyboard.press('ArrowDown');
@@ -375,19 +375,10 @@ test('settings consolidate management and persist local library folders', async 
   await expect(page.getByRole('button', { name: 'Add Portal' })).toBeVisible();
   await settings.getByRole('button', { name: 'Profile Management' }).click();
   await expect(page.getByRole('button', { name: 'Add Profile' })).toBeVisible();
-  await settings.getByRole('button', { name: 'Local Library' }).click();
-  await page.getByRole('button', { name: 'Add Folder' }).click();
-  await page.getByRole('textbox', { name: 'Folder path' }).fill('/media/documentaries');
-  await page.getByRole('dialog').getByRole('button', { name: 'Add Folder' }).click();
-  const folder = page.locator('.library-folder').filter({ hasText: '/media/documentaries' });
-  await expect(folder).toBeVisible();
-  await folder.getByRole('button', { name: 'Scan', exact: true }).click();
-  await expect(folder.getByText(/Last scanned:/)).toBeVisible();
-  await page.reload();
-  await expect(folder.getByText(/Last scanned:/)).toBeVisible();
-  await folder.getByRole('button', { name: 'Remove /media/documentaries' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Remove folder' }).click();
-  await expect(folder).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: 'Local Library' })).toBeDisabled();
+  await page.goto('/#settings/Local%20Library');
+  await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add Folder' })).toHaveCount(0);
   await settings.getByRole('button', { name: 'YouTube' }).click();
   await expect(page.getByText('Google account', { exact: true })).toBeVisible();
   await settings.getByRole('button', { name: 'Appearance' }).click();

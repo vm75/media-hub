@@ -1,4 +1,4 @@
-# A5.2 — Implementation and verification
+# Implementation and verification
 
 **Ready for pull-request review and CI.** All reported blockers resolved; all nine local automated regression stages passed; merge pending. Branch: `a5.2` from accepted A5.1 on main. Implementation and historical validation are recorded separately below.
 
@@ -14,7 +14,7 @@
 
 ## YouTube migration
 
-Carry forward the existing OAuth client ID, client secret and encryption key using the [current server environment variables](A5.1-VERIFICATION.md#setup). Access is controlled by the authenticated profile scope. Each profile must explicitly authorize its own account. The old server-wide credential file is left untouched and is not imported into any profile. New files are named `<database-stem>.youtube-device.profile-<id>.enc`; maintain owner-only permissions. Back up the original database and credentials before upgrading. Disconnect removes only the selected profile's local token; global Google revocation is intentionally not performed, since another profile may use the same Google grant.
+Carry forward the existing OAuth client ID, client secret and encryption key using the [current server environment variables](YOUTUBE.md#setup). Access is controlled by the authenticated profile scope. Each profile must explicitly authorize its own account. The old server-wide credential file is left untouched and is not imported into any profile. New files are named `<database-stem>.youtube-device.profile-<id>.enc`; maintain owner-only permissions. Back up the original database and credentials before upgrading. Disconnect removes only the selected profile's local token; global Google revocation is intentionally not performed, since another profile may use the same Google grant.
 
 The server reads per-profile credentials saved before or after the Media Hub rename. If Settings → YouTube shows **Reconnect required**, the server could not decrypt the saved authorization or Google rejected it. If you changed the encryption key or OAuth client, you can restore the original configuration and restart the server to try the existing authorization again. To authorize with the current configuration, select **Connect Google** and finish the Google device sign-in. The old credential is retained until successful authorization replaces it.
 
@@ -30,7 +30,7 @@ Verify two profiles using different Google accounts and an unconnected profile. 
 
 Passwords are per configured client identity, not per IPTV profile. Only the original token authorizes setup/reset; password-derived sessions cannot do so. Salted PBKDF2-SHA256 hashes (600,000 iterations) are stored in SQLite, bound to the provisioned token, portal identity and base profile. Rotating the original token or reassigning the grant requires setting a new password. Keep the database and backups private. No plaintext password is persisted. Require trusted HTTPS except browser loopback HTTP for local development. The original server.json client grant remains unchanged.
 
-The API exposes GET /api/v1/password (configured and can_reset) and PUT /api/v1/password (JSON object containing `password` and the original `token`). POST /api/v1/login exchanges a password for a random session and accepts an optional client ID. Password sessions have no server-side expiration and survive server restarts. Removing a saved password connection while online revokes its session. A password reset revokes every password session for that client. Sessions created by builds that kept sessions only in memory require one new sign-in after upgrade. See [browser credential storage](A4-VERIFICATION.md#build-serve-and-test).
+The API exposes GET /api/v1/password (configured and can_reset) and PUT /api/v1/password (JSON object containing `password` and the original `token`). POST /api/v1/login exchanges a password for a random session and accepts an optional client ID. Password sessions have no server-side expiration and survive server restarts. Removing a saved password connection while online revokes its session. A password reset revokes every password session for that client. Sessions created by builds that kept sessions only in memory require one new sign-in after upgrade. See [browser credential storage](BROWSER.md#build-serve-and-test).
 
 The former IPTV_SERVER_PASSWORD_FILE setting is no longer read. No automatic import is performed: set the password once using the original token. The hash CLI is retained as a standalone utility, not required for configuration.
 

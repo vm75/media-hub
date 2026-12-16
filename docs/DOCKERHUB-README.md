@@ -155,7 +155,7 @@ Save `staging/portal.json` with your authorized Stalker provider settings. This 
 chmod 600 staging/*.json
 ```
 
-For additional settings, see the [server configuration guide](https://github.com/vm75/media-hub/blob/main/docs/A2-VERIFICATION.md#configuration-and-operation).
+For additional settings, see the [server configuration guide](https://github.com/vm75/media-hub/blob/main/docs/verification/SERVER.md#configuration-and-operation).
 
 ### 4. Import configuration and start
 

@@ -22,7 +22,7 @@ series browse response and scoped, deduplicated refresh jobs.
    Back up the complete configuration/data directory as well, including
    credentials, with owner-only permissions.
 2. Update both server and clients to the same branch/build. For a development
-   checkout use `git switch a5.6`, `git pull --ff-only`, and
+   checkout use `git switch main`, `git pull --ff-only`, and
    `make run-server MEDIA_HUB_CONFIG=/absolute/path/to/server.json`.
    Rebuild/install the matching Android TV APK when using TV.
 3. Schema version 28 adds `series_scope_refresh`; it does not delete existing

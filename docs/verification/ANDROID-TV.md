@@ -1,4 +1,4 @@
-# A3 — Android TV core vertical slice
+# Android TV core vertical slice
 
 Base: `36a6684` (A0, A1 and A2 accepted). Implementation: [PR #3](https://github.com/vm75/iptv-player/pull/3).
 
@@ -10,7 +10,7 @@ On a Chromecast running the isolated debug build, Android D-pad events entered D
 
 ## GitHub update checks for future releases
 
-On a test TV with a release-signed build that includes the [updater](ANDROID-TV.md#upgrade-from-github), verify the following before accepting an in-place upgrade.
+On a test TV with a release-signed build that includes the [updater](../ANDROID-TV.md#upgrade-from-github), verify the following before accepting an in-place upgrade.
 
 - Check from Settings and from the disconnected connection screen. Confirm that directional focus alone starts no download. Test offline Retry and Back during download.
 - Confirm the current version reports up to date. With a newer stable release, deny installation permission, retry, grant permission and cancel in the installer. Confirm the old build still opens.
@@ -20,11 +20,11 @@ On a test TV with a release-signed build that includes the [updater](ANDROID-TV.
 
 - Play a movie and an episode for at least 30 seconds each. Pause, background the app and return Home. Compare positions with a browser on the same profile. Repeat during a network interruption and verify recovery on reconnect.
 - Replay a previously completed movie. Remove it from Continue Watching and verify its history and position remain available.
-- With newest first selected, long-press an episode in a later season. Cancel the reset first, then confirm. Check watched flags across seasons, playback from zero and [shelf transitions](ANDROID-TV.md#continue-watching-and-watch-next). Verify another profile is unchanged.
+- With newest first selected, long-press an episode in a later season. Cancel the reset first, then confirm. Check watched flags across seasons, playback from zero and [shelf transitions](../ANDROID-TV.md#continue-watching-and-watch-next). Verify another profile is unchanged.
 
 ## Build and setup
 
-Use the prerequisites and ADB instructions in [Android TV](ANDROID-TV.md).
+Use the prerequisites and ADB instructions in [Android TV](../ANDROID-TV.md).
 From the A3 branch:
 
 ```sh
@@ -36,7 +36,7 @@ cargo run --release --locked -p iptv-server -- "$HOME/.config/iptv-server/server
 ```
 
 For Rust/Python regression, differential and synthetic portal checks see
-[A2 verification](A2-VERIFICATION.md#verification).
+[A2 verification](SERVER.md#verification).
 The Android TV Actions workflow produces the `android-tv-debug` artifact
 containing the APK and SHA-256 checksum. Use the artifact from the verified
 implementation commit, not a cancelled or older run.
@@ -119,15 +119,15 @@ the seek bar.
   reconnect/resync and server-backed state updates. Test playback Retry,
   sleep/wake, background/foreground, audio tracks and subtitles.
 - [ ] Launch from the TV launcher and compare server-backed screens with the
-  [approved mockup](../mockup/README.md#validate) and A1 captures. Check legibility,
+  [approved mockup](../../mockup/README.md#validate) and A1 captures. Check legibility,
   clipping, remote activation, keyboard dismissal, exact Back focus and
   independent Home shelf scrolling. During playback, check audio, overlay
   placement and cropping in embedded and fullscreen layouts.
-- [ ] Run the remaining [A1 physical-remote and stability checks](ANDROID-TV.md#chromecast-acceptance-checklist).
+- [ ] Run the remaining [A1 physical-remote and stability checks](../ANDROID-TV.md#chromecast-acceptance-checklist).
   In particular, record p95 key-to-visible-focus from at least 30 presses at
   120 fps or faster against the 100 ms target. Include repeated tuning,
   fullscreen transitions and seeks in a longer session. Record any stutter,
-  audio drift or dropped frames. Use the [A1 fixtures](ANDROID-TV.md#historical-a1-playback-fixtures)
+  audio drift or dropped frames. Use the [A1 fixtures](../ANDROID-TV.md#historical-a1-playback-fixtures)
   when a check needs a known codec, track, subtitle or owned-media segment.
 - [ ] Verify that deferred YouTube, downloads and Local Library are not
   represented as successful simulated operations.
@@ -169,7 +169,7 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
   passed APK assembly/lint and shared UI tests. The parity suite failed because
   the old Movies browse export differed by 36.21% after the approved toolbar
   and ordering changes. Live TV, Movies and TV Series now use
-  [current browse captures](../mockup/references/current/).
+  [current browse captures](../../mockup/references/current/).
 - [Android TV CI at `7d7407e`](https://github.com/vm75/iptv-player/actions/runs/48237587877):
   passed APK assembly/lint and 28 shared UI tests. The downloaded CI APK
   matched published SHA-256
@@ -230,7 +230,7 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
 
 ## Live TV compatibility verification
 
-During normal startup, check [playback status](ANDROID-TV.md#live-tv-compatibility-playback) in preview and fullscreen. Hold buffering for four seconds and verify **Buffering…** stays visible. Confirm the status clears on playback and errors still offer retry.
+During normal startup, check [playback status](../ANDROID-TV.md#live-tv-compatibility-playback) in preview and fullscreen. Hold buffering for four seconds and verify **Buffering…** stays visible. Confirm the status clears on playback and errors still offer retry.
 
 A local Android emulator played a synthetic interlaced H.264 and AC-3 HLS stream through libVLC after a deliberately delayed Media3 request. The local server observed both engines using the same requested URL and User-Agent. The player reported more than one second of progress and an audio track. On the connected Chromecast, the manual option opened channel 198 in libVLC. The first capture stayed black. A subsequent diagnostic build captured visible video on the Chromecast. libVLC counted 762 decoded video frames, 122 displayed pictures, 228 lost pictures and 723 audio buffers in that session. Smooth sustained playback and audible output still require verification.
 

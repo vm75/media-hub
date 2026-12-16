@@ -1,8 +1,8 @@
-# A5.3 verification
+# verification
 
 Status: accepted (December 10, 2026); owner-validated (local regression, browser rebrand, Chromecast, and post-rename smoke check) and PR #11 CI passing (`A2 server/test`, `Browser client/verify`, `Android TV/verify`). Post-merge GitHub repository slug rename to `media-hub` performed by owner.
 
-See the [A5.3 UI tracker](A5.3-UI-TRACKER.md) for screen approvals and production alignment.
+See the [A5.3 UI tracker](UI-TRACKER.md) for screen approvals and production alignment.
 
 ## Rebranding
 
@@ -26,7 +26,7 @@ The actual GitHub repository rename requires owner coordination; do not change r
 
 ## UI and navigation alignment
 
-Shared production UI (`apps/web-ui/src/`) and navigation (`apps/web-ui/src/navigation.ts`) are aligned with the finalized mockup in `mockup/` across Home, Sidebar, Live TV, Catch-up guide, Movies, TV Shows, Playback overlay, Search, Favorites, Watch History, YouTube, Downloads, and Settings (`Portal Management` with server-backed Add/Edit/Connect/Disconnect/Delete portal configuration, `Profile Management` with in-editor adult PIN toggle, disabled `Local Library` placeholder, `YouTube`, and `Appearance`). Per-screen grid/list view, sort, and pin-favorites preferences persist in browser storage, and YouTube items launch external playback on default click while opening the action popup on long press/right-click. See [A5.3 UI tracker](A5.3-UI-TRACKER.md) for per-screen status.
+Shared production UI (`apps/web-ui/src/`) and navigation (`apps/web-ui/src/navigation.ts`) are aligned with the finalized mockup in `mockup/` across Home, Sidebar, Live TV, Catch-up guide, Movies, TV Shows, Playback overlay, Search, Favorites, Watch History, YouTube, Downloads, and Settings (`Portal Management` with server-backed Add/Edit/Connect/Disconnect/Delete portal configuration, `Profile Management` with in-editor adult PIN toggle, disabled `Local Library` placeholder, `YouTube`, and `Appearance`). Per-screen grid/list view, sort, and pin-favorites preferences persist in browser storage, and YouTube items launch external playback on default click while opening the action popup on long press/right-click. See [A5.3 UI tracker](UI-TRACKER.md) for per-screen status.
 
 ## Client refresh behavior
 
@@ -34,4 +34,4 @@ Playback lease heartbeats and progress persistence (`PUT /api/v1/playback/{id}` 
 
 ## A5.3 closure
 
-Playwright assertions in `apps/web-ui/tests/a3-server.spec.ts` and `mockup/tests/visual.spec.ts` are updated, `mockup/references/` is re-baselined to the approved A5.3 mockup renders, and `.github/workflows/android-tv.yml` runs `npm --prefix mockup test` directly against `mockup/`. Local automated checks, owner validation (`make regression`, browser rebrand, Chromecast, and post-rename smoke check), and PR #11 CI all passed; A5.3 is accepted with A5.4 (Local Library) next. See the [roadmap](ROADMAP.md) and [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates).
+Playwright assertions in `apps/web-ui/tests/a3-server.spec.ts` and `mockup/tests/visual.spec.ts` are updated, `mockup/references/` is re-baselined to the approved A5.3 mockup renders, and `.github/workflows/android-tv.yml` runs `npm --prefix mockup test` directly against `mockup/`. Local automated checks, owner validation (`make regression`, browser rebrand, Chromecast, and post-rename smoke check), and PR #11 CI all passed; A5.3 is accepted with A5.4 (Local Library) next. See the [roadmap](https://github.com/vm75/media-hub/blob/4a008e8d4011902f3b7a9f8ce8109cf1203ff6c5/docs/ROADMAP.md) and [implementation plan](https://github.com/vm75/media-hub/blob/4a008e8d4011902f3b7a9f8ce8109cf1203ff6c5/docs/ANDROID-TV-FIRST-IMPLEMENTATION.md#11-milestones-and-acceptance-gates).

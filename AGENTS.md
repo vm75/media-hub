@@ -1,6 +1,6 @@
 # Repository guide
 
-Media Hub is a media player with Stalker IPTV support and [Android TV](docs/ANDROID-TV.md) and [browser](docs/A4-VERIFICATION.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See the [Android TV-first implementation plan](docs/ANDROID-TV-FIRST-IMPLEMENTATION.md) for current architecture and [roadmap](docs/ROADMAP.md) for sequencing. See [known issues](docs/KNOWN-ISSUES.md).
+Media Hub is a media player with Stalker IPTV support and [Android TV](docs/ANDROID-TV.md) and [browser](docs/verification/BROWSER.md) clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. A desktop wrapper is conditional on unresolved browser playback compatibility and must reuse the UI. The Python/Textual client remains runnable as a protocol and behavior reference. See [architecture](docs/ARCHITECTURE.md), [known issues](docs/KNOWN-ISSUES.md) and [TODO](docs/TODO.md).
 
 ## Required engineering principles
 
@@ -15,7 +15,7 @@ Media Hub is a media player with Stalker IPTV support and [Android TV](docs/ANDR
 | `crates/media-hub-providers/` | Stalker transport and request profiles |
 | `crates/media-hub-library/` | SQLite schema, migrations, and library queries |
 | `crates/media-hub-core/` | Shared application services and typed commands and events |
-| `crates/media-hub-server/` | Standalone Axum/Tokio server (A2 accepted) |
+| `crates/media-hub-server/` | Standalone Axum/Tokio server |
 | `apps/web-ui/` | Shared React UI, fixtures and client contracts |
 | `apps/android-tv/` | Kotlin TV host and Media3 playback |
 | `apps/desktop/` | GTK/GStreamer reference only |
@@ -26,10 +26,10 @@ Start with targeted searches and read the docs relevant to the change. Keep prot
 
 ## Development and verification
 
-- Run the [browser production tests](docs/A4-VERIFICATION.md#build-serve-and-test) and Android/shared UI checks for common changes. Do not duplicate production UI screens per platform. Update the known-issues backlog when new issues are identified.
+- Run the [browser production tests](docs/verification/BROWSER.md#build-serve-and-test) and Android/shared UI checks for common changes. Do not duplicate production UI screens per platform. Update the known-issues backlog when new issues are identified.
 
-- Follow the [Android TV guide](docs/ANDROID-TV.md) to build the APK and the [verification record](docs/A0-A1-VERIFICATION.md#re-run-checks) to test the shared UI.
-- See [A2 verification](docs/A2-VERIFICATION.md) for server and differential checks; A2 is accepted for the provisioned MAG520 configuration; see the recorded exceptions.
+- Follow the [Android TV guide](docs/ANDROID-TV.md) to build the APK and the [verification record](docs/verification/ANDROID-FEASIBILITY.md#re-run-checks) to test the shared UI.
+- See [server verification](docs/verification/SERVER.md) for server and differential checks; The server is accepted for the provisioned MAG520 configuration; see the recorded exceptions.
 - Run Rust backend tests with `cargo test --locked -p media-hub-core -p media-hub-library -p media-hub-providers`.
 - Run `cargo test --locked --workspace` for GTK reference or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
 - Use `uv` for Python development, scripts and tests; do not create manual virtual environments or use `pip install`. Run the reference client with `uv run --locked media-hub-tui`, and its tests with `make test-python`. Keep project dependencies in `pyproject.toml` and `uv.lock`; use inline script metadata for standalone dependency-bearing tools (for example, `make test-p0`). Use `uv run --no-project python` for standard-library-only helpers.
@@ -47,7 +47,7 @@ For every change, check whether it affects documented behavior, commands, config
 | Component boundaries or data flow | [Architecture](docs/ARCHITECTURE.md) |
 | SQLite schema, migrations, or persistence behavior | [Database](docs/DATABASE.md) |
 | Stalker compatibility or provider behavior | [Protocol](docs/PROTOCOL.md) |
-| Android TV setup, behavior or device acceptance | [Android TV](docs/ANDROID-TV.md) and [A3 verification](docs/A3-VERIFICATION.md) |
+| Android TV setup, behavior or device acceptance | [Android TV](docs/ANDROID-TV.md) and [Android TV verification](docs/verification/ANDROID-TV.md) |
 | GTK reference setup or behavior | [Desktop](docs/DESKTOP.md) |
 | CI setup or test scopes | [CI](docs/CI.md) |
-| Product requirements, milestone status, or acceptance steps | [Requirements](docs/REQUIREMENTS.md), [Roadmap](docs/ROADMAP.md), or the relevant milestone verification document in `docs/` |
+| Product requirements, qualification, or planned work | [Requirements](docs/REQUIREMENTS.md), [TODO](docs/TODO.md), [known issues](docs/KNOWN-ISSUES.md), or the relevant record in `docs/verification/` |

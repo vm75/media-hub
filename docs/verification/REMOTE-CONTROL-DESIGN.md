@@ -1,6 +1,6 @@
-# A5.6 — Authenticated MCP for Android TV playback control
+# Authenticated MCP for Android TV playback control
 
-**P0 physical feasibility accepted by owner (2026-12-15).** P1–P6 production implementation is committed; qualification is in progress. See [verification evidence and outstanding gates](A5.6-VERIFICATION.md). The baseline is server and Android TV v0.1.6 on `a5.6` after [A5.7 hardening](A5.7-HARDENING.md). Record the exact revision at P0.
+**P0 physical feasibility accepted by owner (2026-12-15).** P1–P6 production implementation is committed; qualification is in progress. See [verification evidence and outstanding gates](REMOTE-CONTROL.md). The baseline is server and Android TV v0.1.6 on `a5.6` after [A5.7 hardening](HARDENING.md). Record the exact revision at P0.
 
 ## Objective and scope
 
@@ -10,7 +10,7 @@ Allow an authenticated agent to discover Android TV clients, resolve movie or se
 - Play the next episode of "show abc" on "client c2".
 - Pause, resume, or mute "client c1".
 
-The [roadmap](ROADMAP.md) scopes A5.6 to Android TV playback. The seven tools below cover discovery, cached media lookup, playback and status. Favorites, history browsing and explicit watched or Watch Next edits from the earlier milestone outline are outside this plan. Playback still updates normal history and progress.
+The [roadmap](https://github.com/vm75/media-hub/blob/4a008e8d4011902f3b7a9f8ce8109cf1203ff6c5/docs/ROADMAP.md) scopes A5.6 to Android TV playback. The seven tools below cover discovery, cached media lookup, playback and status. Favorites, history browsing and explicit watched or Watch Next edits from the earlier milestone outline are outside this plan. Playback still updates normal history and progress.
 
 Use the existing Rust server, library, shared React UI and Android player. Keep the browser unchanged. No additional server, container, cloud push service or AI model is required.
 
@@ -105,7 +105,7 @@ Report socket availability separately from background launch capability. A regis
 
 Use the [test matrix](#98-test-matrix-and-release-evidence) to collect evidence for the [definition of done](#10-definition-of-done).
 
-Create docs/A5.6-VERIFICATION.md when implementation starts, recording commands, device results and explicit exceptions. Do not mark A5.6 accepted until real-TV background launch and resource measurements are verified.
+Create docs/verification/REMOTE-CONTROL.md when implementation starts, recording commands, device results and explicit exceptions. Do not mark A5.6 accepted until real-TV background launch and resource measurements are verified.
 
 ## Out of scope
 
@@ -186,7 +186,7 @@ Authenticate the WSS upgrade at `/api/v1/remote/ws` with a device bearer header.
 2. On a timely ACK the server rechecks authorization, scope and deadline and sends `execute` once. Anchor the TV deadline to its monotonic time **when sending the ACK** plus the returned remaining lifetime. This conservatively accounts for network delay without synchronized clocks. Discard late approvals and recheck expiry before launch, IPC delivery and player start. A delayed command or lost ACK cannot trigger playback.
 3. Report `succeeded` only after the requested state is observed. Use `failed` for confirmed failures, `cancelled` for confirmed cancellation and `timed_out` for expired work known not to have run. If execution was authorized and the outcome is uncertain, return `unknown`. Never advance queued work against uncertain player state until a fresh snapshot and cleanup confirm readiness. Terminal results are immutable.
 
-**Duplicate handling.** Assign a server request ID distinct from the MCP JSON-RPC ID. Atomically reserve each agent’s idempotency key against the normalized tool and arguments before resolving “next” or enqueueing work. An identical authorized retry returns the original command and selection. Changed arguments conflict. Deduplicate by request ID on the TV through expiry, including repeated execution approvals. Use a stable playback start key for the normal lease and checkpoint recovery. Preserve [existing delivery semantics](DATABASE.md#schema-v21--playback-delivery).
+**Duplicate handling.** Assign a server request ID distinct from the MCP JSON-RPC ID. Atomically reserve each agent’s idempotency key against the normalized tool and arguments before resolving “next” or enqueueing work. An identical authorized retry returns the original command and selection. Changed arguments conflict. Deduplicate by request ID on the TV through expiry, including repeated execution approvals. Use a stable playback start key for the normal lease and checkpoint recovery. Preserve [existing delivery semantics](../DATABASE.md#schema-v21--playback-delivery).
 
 **Interruptions.** Drop unsent work on disconnect, disable, revocation or scope change. Invalidate pending IPC and cancel local startup where possible. Never replay work after reconnect or process death. Stop admitting requests on shutdown and close sockets. The bounded in-memory ledger does not survive restart. A missing record after restart or retention expiry cannot establish failure. Check actual player state before considering another mutation.
 
@@ -217,7 +217,7 @@ Benchmark candidate retrieval and ranking on a representative catalog. A literal
 1. Require a visible parent and complete cached hierarchy. Return `catalog_incomplete` if coverage is missing. Never bulk sync during lookup.
 2. Resume the last unwatched episode in canonical order with positive progress, matching the series detail view in `server-app.tsx`.
 3. Otherwise choose the first episode after the last watched one, or the first episode if none are watched. Reuse the ordering logic in `Library::watch_next_episode` without its shelf membership check. This respects “mark latest watched” even with earlier gaps. `Library::next_episode` alone would reopen those gaps.
-4. Return `no_next_episode` for an empty or caught-up series. Return the selected episode and start mode on acceptance. Preserve [Watch Next membership](DATABASE.md#watch-next-membership) and watched flags during resolution. If the selection changes before execution, fail as stale and require a fresh request.
+4. Return `no_next_episode` for an empty or caught-up series. Return the selected episode and start mode on acceptance. Preserve [Watch Next membership](../DATABASE.md#watch-next-membership) and watched flags during resolution. If the selection changes before execution, fail as stale and require a fresh request.
 
 Only the chosen play request may invoke the existing bounded playback-priority metadata resolution. Preserve the A5.7 scheduler and lease ownership.
 
@@ -250,7 +250,7 @@ For “play Intersteller,” select one TV from `list_clients`, search its scope
 
 ### 9.7 Configuration, settings and operations
 
-Proposed defaults for `.env.example` are below. Use the existing dotenv loader and [deployment conventions](A5.5-VERIFICATION.md). Preserve owner-only JSON configuration and default any new fields for old configurations.
+Proposed defaults for `.env.example` are below. Use the existing dotenv loader and [deployment conventions](DEPLOYMENT.md). Preserve owner-only JSON configuration and default any new fields for old configurations.
 
 ```dotenv
 MEDIA_HUB_REMOTE_ENABLED=false
@@ -285,7 +285,7 @@ Keep diagnostics responsive while the portal worker is stalled. Show authorized 
 
 **Repository checks**
 
-Run from the repository root after installing the [regression prerequisites](CI.md) and [mockup test dependencies](../mockup/README.md#validate). `make regression` covers Rust, native deployment, shared UI, production browsers and Android build, JVM tests and lint. Run the mockup checks separately for the settings changes.
+Run from the repository root after installing the [regression prerequisites](../CI.md) and [mockup test dependencies](../../mockup/README.md#validate). `make regression` covers Rust, native deployment, shared UI, production browsers and Android build, JVM tests and lint. Run the mockup checks separately for the settings changes.
 
 ```sh
 make regression
@@ -294,9 +294,9 @@ npm --prefix mockup run build
 CI=1 npm --prefix mockup test
 ```
 
-Run the Android device tests for cross-process IPC and lifecycle behavior on an emulator or physical TV. Record the chosen runner and command when adding the tests. Verify Docker and rootless Podman with the [deployment checks](A5.5-VERIFICATION.md), including credential persistence and disabled startup. Run applicable CI for implementation changes and preserve documentation-only filtering.
+Run the Android device tests for cross-process IPC and lifecycle behavior on an emulator or physical TV. Record the chosen runner and command when adding the tests. Verify Docker and rootless Podman with the [deployment checks](DEPLOYMENT.md), including credential persistence and disabled startup. Run applicable CI for implementation changes and preserve documentation-only filtering.
 
-Record commits, commands, results, agent/version/authentication mode, sanitized logs and physical evidence in `docs/A5.6-VERIFICATION.md`. List unavailable or failed checks explicitly. Neither counts as a pass.
+Record commits, commands, results, agent/version/authentication mode, sanitized logs and physical evidence in `docs/verification/REMOTE-CONTROL.md`. List unavailable or failed checks explicitly. Neither counts as a pass.
 
 ## 10. Definition of done
 

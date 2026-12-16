@@ -1,8 +1,8 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { Edit3, FolderOpen, MoreHorizontal, RefreshCw, Trash2 } from 'lucide-react';
+import { Edit3, MoreHorizontal, Trash2 } from 'lucide-react';
 import { getMedia, groups, sections, type Section } from './catalog';
 import { matches, type Modal, useSession } from './session';
-import { emptyProfile, toggle, type DownloadStatus, type LibraryMediaType, type Portal } from './store';
+import { emptyProfile, toggle, type DownloadStatus, type Portal } from './store';
 import { Button, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs } from './ui';
 
 export function ManageCategories() {
@@ -78,13 +78,12 @@ const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library'
 export function SettingsPage() {
   const { route, go, state, setState, setModal } = useSession();
   const requested = route[0] === 'profiles' ? 'Profile Management' : route[0] === 'portals' ? 'Portal Management' : route[1];
-  const tab = settingsTabs.find(name => name === requested) ?? settingsTabs[0];
+  const tab = settingsTabs.find(name => name === requested && name !== 'Local Library') ?? settingsTabs[0];
   return <><Heading title="Settings" /><div className="settings-layout">
-    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => { if (tab !== name) go(`settings/${name}`); }}>{name}</Button>)}</aside>
+    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus={name !== 'Local Library'} disabled={name === 'Local Library'} primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => { if (tab !== name && name !== 'Local Library') go(`settings/${name}`); }}>{name}</Button>)}</aside>
     <section className="panel settings-main">
       {tab === 'Portal Management' && <Portals />}
       {tab === 'Profile Management' && <Profiles />}
-      {tab === 'Local Library' && <LocalLibrary />}
       {tab === 'Appearance' && <Appearance />}
       {tab === 'Remote control' && <RemoteControlPreview />}
       {tab === 'YouTube' && <><h2>YouTube</h2><p className="muted">One Google account for YouTube subscriptions on this server.</p><div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong><small>{state.google ? 'viewer@example.com' : 'No account connected'}</small><small className={state.google ? 'good' : 'muted'}><MaterialIcon name="circle" className="status-dot" />{state.google ? 'Connected' : 'Disconnected'}</small></div>
@@ -200,59 +199,6 @@ function PortalCredentials() {
         {confirm && value !== confirm && <p role="alert">{isPin ? 'PINs' : 'Passwords'} do not match.</p>}
         <footer><Button onClick={() => setEditing(null)}>Cancel</Button><Button primary type="submit" disabled={!valid || !token}>Save {editing}</Button></footer>
       </form>
-    </Dialog>}
-  </div>;
-}
-
-function LocalLibrary() {
-  const { state, setState } = useSession();
-  const [path, setPath] = useState('');
-  const [mediaType, setMediaType] = useState<LibraryMediaType>('Movies');
-  const [adding, setAdding] = useState(false);
-  const [removing, setRemoving] = useState<string | null>(null);
-  const add = (event: FormEvent) => {
-    event.preventDefault();
-    const folder = path.trim();
-    if (!folder || state.libraryFolders.some(entry => entry.path === folder)) return;
-    setState(current => ({ ...current, libraryFolders: [...current.libraryFolders, { path: folder, scanned: null, mediaType }] }));
-    setPath('');
-    setAdding(false);
-  };
-  const scan = (folder?: string) => {
-    const scanned = new Date().toLocaleString();
-    setState(current => ({ ...current, libraryFolders: current.libraryFolders.map(entry => !folder || entry.path === folder ? { ...entry, scanned } : entry) }));
-  };
-  return <div className="list-page local-library">
-    <ManagementHeading title="Local Library" subtitle="Manage media folders on the server.">
-      <Button primary onClick={() => { setMediaType('Movies'); setAdding(true); }}>+ Add Folder</Button>
-      <Button disabled={!state.libraryFolders.length} onClick={() => scan()}><RefreshCw size={16} /> Scan all</Button>
-    </ManagementHeading>
-    {adding && <Dialog title="Add library folder" close={() => { setAdding(false); setPath(''); }}>
-      <form className="editor" onSubmit={add}>
-        <label>Folder path<input required placeholder="/media/movies" value={path} onChange={event => setPath(event.target.value)} /></label>
-        <label>Media type<select value={mediaType} onChange={event => setMediaType(event.target.value as LibraryMediaType)}>
-          <option>Movies</option><option>TV Shows</option>
-        </select></label>
-        <p className="muted">Enter a folder path on the media server.</p>
-        {state.libraryFolders.some(entry => entry.path === path.trim()) && <p role="alert">This folder is already in the library.</p>}
-        <footer><Button onClick={() => { setAdding(false); setPath(''); }}>Cancel</Button><Button primary type="submit" disabled={!path.trim() || state.libraryFolders.some(entry => entry.path === path.trim())}>Add Folder</Button></footer>
-      </form>
-    </Dialog>}
-    <div className="portal-list">{state.libraryFolders.length ? state.libraryFolders.map(folder => <div className="panel portal library-folder" key={folder.path}>
-      <div><h3><FolderOpen size={20} /> {folder.path}</h3><p className="muted">{folder.scanned ? `Last scanned: ${folder.scanned}` : 'Not scanned yet'}</p></div>
-      <div className="tools"><select aria-label={`Media type for ${folder.path}`} value={folder.mediaType ?? (folder.path === '/media/tv' ? 'TV Shows' : 'Movies')}
-        onChange={event => {
-          const nextType = event.target.value as LibraryMediaType;
-          setState(current => ({ ...current, libraryFolders: current.libraryFolders.map(entry =>
-            entry.path === folder.path ? { ...entry, mediaType: nextType, scanned: null } : entry) }));
-        }}>
-        <option>Movies</option><option>TV Shows</option>
-      </select><Button onClick={() => scan(folder.path)}><RefreshCw size={16} /> Scan</Button><IconButton label={`Remove ${folder.path}`} onClick={() => setRemoving(folder.path)}><Trash2 /></IconButton></div>
-    </div>) : <Empty>No library folders configured</Empty>}</div>
-    <p className="footnote">Folder scanning is simulated in this mockup. Removing a source does not delete media files.</p>
-    {removing !== null && <Dialog title="Remove library folder" close={() => setRemoving(null)}>
-      <p>Remove {removing} from the library? Media files will not be deleted.</p>
-      <footer><Button onClick={() => setRemoving(null)}>Cancel</Button><Button primary onClick={() => { setState(current => ({ ...current, libraryFolders: current.libraryFolders.filter(folder => folder.path !== removing) })); setRemoving(null); }}>Remove folder</Button></footer>
     </Dialog>}
   </div>;
 }

@@ -97,7 +97,7 @@ Series and YouTube subscriptions use explicit profile preferences. Existing expl
 
 ## Schema v22 — remote credential storage foundation
 
-The additive migration stores Android TV installation identities, owner binding and optional password-session digest, device and agent credential digests, revocation generations and explicit device/profile agent permissions. It stores no plaintext bearer secrets, command payloads, playback state or viewing history. Storage alone does not enable enrollment, socket authentication or MCP; those require the server integration in A5.6.
+The additive migration stores Android TV installation identities, owner binding and optional password-session digest, device and agent credential digests, revocation generations and explicit device/profile agent permissions. It stores no plaintext bearer secrets, command payloads, playback state or viewing history. The server's remote-control integration uses these records for enrollment, socket authentication and MCP.
 
 ## Schema v23 — remote title candidate index
 

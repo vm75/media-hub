@@ -1,4 +1,4 @@
-# A2 server foundation — verification
+# server foundation — verification
 
 Base: `04d2894c7ed85ac7efccd8a8749fa4ba2cf94812` (accepted A0/A1).
 A2 introduces a separate Axum/Tokio composition root. See the
@@ -96,7 +96,7 @@ Playback returns a signed URL, media user agent, numeric lease ID, resume
 position and lease duration. These responses are not cacheable. Only the
 owning client can checkpoint or close a lease. Use seconds, and send a
 checkpoint at least every 30 seconds even when paused; `played` is cumulative
-actual playing time. Clients can hold several leases, each with a 120-second inactivity timeout. The [portal's simultaneous-stream setting](A4-VERIFICATION.md#browser-playback-and-input) controls whether provider playback and transfers can overlap. An optional unique Idempotency-Key header on POST /playback allows a retry of the same request to recover its active lease without resolving another stream. Close a lease on stop; shutdown also releases active links using
+actual playing time. Clients can hold several leases, each with a 120-second inactivity timeout. The [portal's simultaneous-stream setting](BROWSER.md#browser-playback-and-input) controls whether provider playback and transfers can overlap. An optional unique Idempotency-Key header on POST /playback allows a retry of the same request to recover its active lease without resolving another stream. Close a lease on stop; shutdown also releases active links using
 the resolving portal. Clients never receive API cookies, credentials, or raw
 catalog JSON. Signed media URLs are sensitive: do not log or store them.
 Provider release is best effort, as in the shared core. A hard kill cannot
@@ -139,7 +139,7 @@ cargo run --locked -p iptv-server -- /path/to/server.json
 ```
 
 In a second terminal, set the six category/title environment variables
-described in [protocol verification](PROTOCOL-VERIFICATION.md#authorized-portal), then run:
+described in [protocol verification](PROTOCOL.md#authorized-portal), then run:
 
 ```sh
 uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media

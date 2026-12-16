@@ -1,6 +1,6 @@
-# A5.6 verification — P0 and production qualification
+# verification — P0 and production qualification
 
-**Status: implementation and local regression checks pass; targeted public MCP play and controls pass on the designated Chromecast. Remaining lifecycle checks, GitHub CI, and the requested 24-hour soak are outstanding; the owner requested not to wait a day.** Baseline plan revision `5225965fb50c6ceecd96c8e178b61c0c06bb9379` (server/TV v0.1.6). See [implementation plan](A5.6-IMPLEMENTATION.md#a56-1--background-service-feasibility-first-gate).
+**Historical record; implementation accepted as complete by the owner.** Individual remaining device lifecycle and soak checks are qualification follow-ups, not release blockers. Baseline plan revision `5225965fb50c6ceecd96c8e178b61c0c06bb9379` (server/TV v0.1.6). See [implementation plan](REMOTE-CONTROL-DESIGN.md#a56-1--background-service-feasibility-first-gate).
 
 The debug-only spike uses the existing OkHttp dependency, a dedicated `:remote` Kotlin foreground service, private Messenger IPC, and the existing generated `media/sample.mp4` test asset in a minimal main-process Media3 activity. It is not the production MCP server, broker, UI, or player integration. The release source set and normal server are unchanged. It uses no real accounts or media.
 
@@ -26,7 +26,7 @@ December 15, 2026: five tests passed on Python 3.13 / websockets 16.0, using exa
 
 ## Build and install the debug APK
 
-Use the existing [Android prerequisites](ANDROID-TV.md#build-and-install). Use a debug-signed installation on a test TV; do not uninstall an existing production app without backing up its data and accepting the consequences.
+Use the existing [Android prerequisites](../ANDROID-TV.md#build-and-install). Use a debug-signed installation on a test TV; do not uninstall an existing production app without backing up its data and accepting the consequences.
 
 ```sh
 git switch a5.6
@@ -81,7 +81,7 @@ adb logcat -s MediaHubP0
 4. With another app visible, type `play` at the fixture console. Verify that the synthetic clip actually appears and progresses, the main PID is new, the remote PID is unchanged, and the console says `Result: succeeded observed_progression`. Measure elapsed launch time separately from time to playing.
 5. Close the clip with Back. Repeat with the main process cached and with the UI already visible. Revoke the overlay permission where possible; ensure the fixture reports a failure or unknown outcome, never success, and no unexpected launch.
 6. Disconnect and restore TV networking. Verify registration returns without replay. Stop the service in setup (or the foreground notification) and verify WSS disconnects. Test force-stop/reboot: the spike deliberately remains disabled until explicit restart; record the limitations.
-7. While idle, use Netflix/SmartTube or another normal app; record PSS (service and total), average CPU, no decoder/audio focus and no continuous wake locks. Measure over a representative interval and run a 24-hour soak where practical. Compare with the disabled baseline and [proposed targets](A5.6-IMPLEMENTATION.md#a56-8--verification).
+7. While idle, use Netflix/SmartTube or another normal app; record PSS (service and total), average CPU, no decoder/audio focus and no continuous wake locks. Measure over a representative interval and run a 24-hour soak where practical. Compare with the disabled baseline and [proposed targets](REMOTE-CONTROL-DESIGN.md#a56-8--verification).
 
 Stop the listener and type `quit` in the fixture console. Remove the disposable TLS directory and revoke the debug app's overlay permission when finished.
 
@@ -179,7 +179,7 @@ bash scripts/container-smoke.sh podman
 
 ### Deployment and operator administration
 
-For day-to-day setup and client configuration, see the [MCP bearer authentication quick start](MCP-USAGE.md).
+For day-to-day setup and client configuration, see the [MCP bearer authentication quick start](../MCP-USAGE.md).
 
 Use an existing authenticated TV connection over trusted HTTPS. Keep the server bound to loopback or a private container network behind a trusted TLS reverse proxy. Preserve the public Host authority (including non-default port), pass Authorization without logging it, and forward WebSocket upgrades to `/api/v1/remote/ws`. Forward `/mcp` with its original request headers; do not enable CORS or inject Origin. Never expose the cleartext server port directly. Do not disable TLS certificate validation. The simulated test alone uses cleartext loopback.
 

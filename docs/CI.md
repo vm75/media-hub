@@ -11,21 +11,21 @@ GitHub requires manually dispatched workflows to exist on the default branch (`m
 
 Baseline run 47271497360 spent 130 seconds compiling/testing and 34 seconds installing system dependencies. A builder container is deferred until measured warm-cache workspace runs show native dependency setup is worth optimizing. No container registry credentials or new package publishing permissions are required for the current approach.
 
-Python reference tests use the project lockfile with uv. Standard-library-only helpers run with `uv run --no-project python`; the standalone A5.6 WSS fixture uses inline dependencies and `make test-p0`. CI installs uv before invoking Python helpers. The fixture tests require OpenSSL and run in the A2 server workflow and local regression suite.
+Python reference tests use the project lockfile with uv. Standard-library-only helpers run with `uv run --no-project python`; the standalone remote-control WSS fixture uses inline dependencies and `make test-p0`. CI installs uv before invoking Python helpers. The fixture tests require OpenSSL and run in the server workflow and local regression suite.
 
 ## Android TV
 
 Gradle checks Google's Maven Central mirror for JUnit, Hamcrest and JSON test dependencies before Maven Central to reduce rate limiting on cold runners.
 
-The Android TV workflow runs for relevant pull requests to `main` (TV host, shared UI or mockup), and can also be dispatched manually. It runs Android JVM tests for GitHub release selection and APK integrity, assembles and lints the debug APK, publishes it and its SHA-256 in the `android-tv-debug` artifact, and runs shared UI and approved mockup Playwright checks. If parity fails, the `mockup-parity-failure` artifact contains the comparison images and metrics. Check the complete workflow conclusion before treating the APK as browser-tested. Chromecast playback, rendering, keyboard and remote acceptance are tracked in the [A3 verification record](A3-VERIFICATION.md).
+The Android TV workflow runs for relevant pull requests to `main` (TV host, shared UI or mockup), and can also be dispatched manually. It runs Android JVM tests for GitHub release selection and APK integrity, assembles and lints the debug APK, publishes it and its SHA-256 in the `android-tv-debug` artifact, and runs shared UI and approved mockup Playwright checks. If parity fails, the `mockup-parity-failure` artifact contains the comparison images and metrics. Check the complete workflow conclusion before treating the APK as browser-tested. Chromecast playback, rendering, keyboard and remote acceptance are tracked in the [Android TV verification record](verification/ANDROID-TV.md).
 
 ## Browser client
 
-The browser workflow builds the Rust server and production web bundle and runs Playwright against the server with a synthetic portal and generated media. Android TV keeps its APK, bridge and mockup parity checks. See [A4 verification](A4-VERIFICATION.md#build-serve-and-test) for the local commands.
+The browser workflow builds the Rust server and production web bundle and runs Playwright against the server with a synthetic portal and generated media. Android TV keeps its APK, bridge and mockup parity checks. See [browser verification](verification/BROWSER.md#build-serve-and-test) for the local commands.
 
-## A5.5 deployment
+## Deployment
 
-The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [A5.5 verification](A5.5-VERIFICATION.md).
+The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [deployment verification](verification/DEPLOYMENT.md).
 
 ## Container image publication
 

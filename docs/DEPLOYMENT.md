@@ -1,4 +1,4 @@
-# Server deployment (A5.5)
+# Server deployment
 
 Run the server natively or with Docker Compose v2 / Podman with a Compose provider (`podman compose version`). No container runtime is needed for native development or regression. Use Linux rootless Docker or rootless Podman where available. Both use the same OCI Containerfile and Compose file.
 
@@ -24,7 +24,7 @@ cargo run --locked -p media-hub-server -- ~/.config/media-hub/server.json
 # or make run-server (MEDIA_HUB_CONFIG can override its config path)
 ```
 
-The native JSON can use 127.0.0.1:8080 and web_ui pointing at the absolute dist-browser path. MEDIA_HUB_DOWNLOAD_DIR is an absolute host path when enabled; FFmpeg and FFprobe must be installed. See [server configuration](A2-VERIFICATION.md#configuration-and-operation).
+The native JSON can use 127.0.0.1:8080 and web_ui pointing at the absolute dist-browser path. MEDIA_HUB_DOWNLOAD_DIR is an absolute host path when enabled; FFmpeg and FFprobe must be installed. See [server configuration](verification/SERVER.md#configuration-and-operation).
 
 ## Containers
 
@@ -41,11 +41,11 @@ docker compose pull
 docker compose build
 ```
 
-The image contains the compiled Rust server, production browser bundle, CA certificates, curl, FFmpeg and FFprobe; no GTK, build tools or credentials. It runs as UID/GID 10001, with no added privileges. HTTP is published on loopback port 8080 by default. The server config must bind 0.0.0.0:8080 inside the container. For TV and remote browsers, use your existing trusted HTTPS reverse proxy. Forward Host, WebSocket Upgrade, Range and streaming responses; redact playback-ticket paths from access logs. Do not expose plain HTTP authentication to the network. See [browser deployment](A4-VERIFICATION.md#build-serve-and-test).
+The image contains the compiled Rust server, production browser bundle, CA certificates, curl, FFmpeg and FFprobe; no GTK, build tools or credentials. It runs as UID/GID 10001, with no added privileges. HTTP is published on loopback port 8080 by default. The server config must bind 0.0.0.0:8080 inside the container. For TV and remote browsers, use your existing trusted HTTPS reverse proxy. Forward Host, WebSocket Upgrade, Range and streaming responses; redact playback-ticket paths from access logs. Do not expose plain HTTP authentication to the network. See [browser deployment](verification/BROWSER.md#build-serve-and-test).
 
 ### Fresh install / migration
 
-Prepare a private staging directory (mode 700, outside the checkout) containing server.json and authorized portal JSON files, following the [existing configuration format](A2-VERIFICATION.md#configuration-and-operation). Keep account/client IDs and tokens identical when migrating. In the staging copy only, set:
+Prepare a private staging directory (mode 700, outside the checkout) containing server.json and authorized portal JSON files, following the [existing configuration format](verification/SERVER.md#configuration-and-operation). Keep account/client IDs and tokens identical when migrating. In the staging copy only, set:
 - listen: "0.0.0.0:8080"
 - database: "library.sqlite" (or your existing relative path)
 - web_ui: "/opt/media-hub/web"
@@ -161,7 +161,7 @@ curl --fail http://127.0.0.1:8080/api/v1/health
 
 Restore both archives together into fresh named volumes using the import commands above, with `cat state.tar | ...` and `cat media.tar | ...`. Restore the matching private .env and configuration. Keep the same Compose project name during upgrades. Do not use down -v unless deliberately deleting data. If reverting across a schema migration, restore the corresponding pre-upgrade database and media snapshot rather than running an older binary against newer state. Check both clients after restart.
 
-See [A5.5 verification](A5.5-VERIFICATION.md) and [Android release and Google OAuth](ANDROID-RELEASE.md).
+See [deployment verification](verification/DEPLOYMENT.md) and [Android release and Google OAuth](ANDROID-RELEASE.md).
 
 ## Published images
 

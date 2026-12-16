@@ -1,4 +1,4 @@
-# A5.3 UI tracker
+# UI tracker
 
 Review each screen in the mockup after it covers the relevant production actions and states. **Final** means the mockup design is approved (minor issues may still be identified and fixed later). Track production alignment separately until verified in the browser and on Android TV.
 
@@ -17,19 +17,19 @@ Review each screen in the mockup after it covers the relevant production actions
 | YouTube | **Final** | Implemented; owner Chromecast check reported passing. Uses Movies/TV Shows toolbar with single `Search videos...` field, Favorites/Sort controls, plain subscription rows, and auto-loading. |
 | Downloads and recordings | **Final** | Implemented; owner Chromecast check reported passing. Uses server transfer summary, status tabs with counts, `.download-row` layout, and existing server actions. |
 | Settings overview, Portal Management, Profile Management, Local Library and YouTube settings | **Final** | Implemented (layouts, server-backed Add/Edit/Connect/Disconnect Portal forms, profile editor adult toggle, Local Library disabled for A5.8, Appearance tab). |
-| Connection setup | **Final** | Aligned with theme/branding; uses existing [server connection setup](../apps/web-ui/src/server-app.tsx) flow. |
+| Connection setup | **Final** | Aligned with theme/branding; uses existing [server connection setup](../../apps/web-ui/src/server-app.tsx) flow. |
 
 ## Directional selection
 
-See [UI navigation](UI_NAVIGATION.md) for the A5.3 interaction inventory and acceptance checklist. Directional navigation selects opt-in browsing controls; playback and mutations remain explicit. Owner reported `make regression` and Chromecast verification passing on December 10, 2026.
+See [UI navigation](../UI_NAVIGATION.md) for the A5.3 interaction inventory and acceptance checklist. Directional navigation selects opt-in browsing controls; playback and mutations remain explicit. Owner reported `make regression` and Chromecast verification passing on December 10, 2026.
 
 ## Home
 
-Keep the shelf order from the [approved Home mockup](../mockup/src/library.tsx): Recently Opened Channels, Continue Watching, then Watch Next.
+Keep the shelf order from the [approved Home mockup](../../mockup/src/library.tsx): Recently Opened Channels, Continue Watching, then Watch Next.
 
 - **Continue Watching** — Replace the production resume text with descriptive subtext beneath the title and a progress bar overlaid on the artwork. The subtext identifies the episode, movie year, or YouTube channel as applicable and includes the percentage watched. For example, a series card can read `S4 E6 · 42%`.
 - **Watch Next** — Use the subtext to identify the upcoming episode or the channel and new-upload status.
-- **Production check** — Compare the [server-backed Home shelves](../apps/web-ui/src/server-app.tsx) with the mockup using real viewing progress. Confirm that selecting a Continue Watching card still resumes playback.
+- **Production check** — Compare the [server-backed Home shelves](../../apps/web-ui/src/server-app.tsx) with the mockup using real viewing progress. Confirm that selecting a Continue Watching card still resumes playback.
 
 The approved theme uses a vibrant multicolor feature palette (`#3b82f6` Home, `#10b981` Live TV, `#f59e0b` Movies, `#6366f1` TV Shows, `#ef4444` YouTube, `#06b6d4` Search, `#ec4899` Favorites, `#eab308` Watch History, `#14b8a6` Downloads, `#94a3b8` Settings) on deep dark surfaces (`#0a0d14` background, `#0f131d` sidebar, `#141925` panels, `#2a3245` borders).
 
@@ -46,7 +46,7 @@ The approved theme uses a vibrant multicolor feature palette (`#3b82f6` Home, `#
 
 Keep production logo images, generated initials, and server-backed actions when applying the approved layout. Approval covers the Live TV screen and the placement of its Catch-up button. The catch-up guide itself has a separate review entry.
 
-Sources: [Mockup Live TV](../mockup/src/playback.tsx), [mockup toolbar](../mockup/src/library.tsx), and [server-backed Live TV](../apps/web-ui/src/server-app.tsx).
+Sources: [Mockup Live TV](../../mockup/src/playback.tsx), [mockup toolbar](../../mockup/src/library.tsx), and [server-backed Live TV](../../apps/web-ui/src/server-app.tsx).
 
 ## Catch-up guide
 
@@ -59,7 +59,7 @@ Sources: [Mockup Live TV](../mockup/src/playback.tsx), [mockup toolbar](../mocku
 
 Preserve server-backed `api.archive` queries, loading/error/retry and empty states, date bounds, and catch-up playback (`kind: 'catchup'`) when replacing `ArchivePicker` with the dedicated screen.
 
-[Mockup Catch-up](../mockup/src/playback.tsx) · [Mockup navigation](../mockup/src/navigation.ts) · [Server-backed archive picker](../apps/web-ui/src/server-app.tsx)
+[Mockup Catch-up](../../mockup/src/playback.tsx) · [Mockup navigation](../../mockup/src/navigation.ts) · [Server-backed archive picker](../../apps/web-ui/src/server-app.tsx)
 
 ## Movies
 
@@ -67,11 +67,11 @@ Preserve server-backed `api.archive` queries, loading/error/retry and empty stat
 | --- | --- | --- |
 | Browse toolbar | Vibrant amber accent (`#f59e0b`), icon-only Refresh, separate List and Grid buttons, and matching borders on the filter, sort, icon buttons, and Pin favorites. | Shared purple accent, text Refresh button, and one button that toggles views. Refresh reloads the server catalog. |
 | Grid cards | Title only beneath the thumbnail. Movies in progress show a progress bar over the artwork. Completed and unstarted movies have no bar. | Uses provider poster images when available. Card subtext can show `Resume at …` or `Watched`. The grid has no viewing progress overlay. |
-| Details and actions | A labeled Synopsis followed by Year, Director, and Cast when supplied. [All Pass](../mockup/src/catalog.ts) demonstrates a long description and cast list. The primary action still says Play or Resume. | Displays the returned details as a single preformatted text block. Playback and favorites use server data, and Download appears when transfers are enabled. |
+| Details and actions | A labeled Synopsis followed by Year, Director, and Cast when supplied. [All Pass](../../mockup/src/catalog.ts) demonstrates a long description and cast list. The primary action still says Play or Resume. | Displays the returned details as a single preformatted text block. Playback and favorites use server data, and Download appears when transfers are enabled. |
 
 Use actual watch progress and provider metadata in production. Preserve the Play or Resume action on the details screen and verify wrapping with a long synopsis and cast list.
 
-[Mockup browse and details](../mockup/src/library.tsx) · [Server-backed browse and details](../apps/web-ui/src/server-app.tsx)
+[Mockup browse and details](../../mockup/src/library.tsx) · [Server-backed browse and details](../../apps/web-ui/src/server-app.tsx)
 
 ## TV Shows
 
@@ -84,7 +84,7 @@ Use actual watch progress and provider metadata in production. Preserve the Play
 
 Preserve production playback, episode refresh and ordering, Watch Next actions, and the catalog-completeness checks for bulk watch actions when applying the approved design.
 
-[Mockup browse and details](../mockup/src/library.tsx) · [Server-backed browse and details](../apps/web-ui/src/server-app.tsx)
+[Mockup browse and details](../../mockup/src/library.tsx) · [Server-backed browse and details](../../apps/web-ui/src/server-app.tsx)
 
 ## Playback
 
@@ -99,7 +99,7 @@ Covers Live TV fullscreen, Movies, TV Shows, and Catch-up playback (YouTube open
 
 Preserve `browserPlayer` (HLS.js) and native Android TV Media3 playback, `ServerPlayback` leases and checkpoints, loading/error/retry overlays (`Loading…`, `Buffering…`, `Playback unavailable`, **Retry**), and live `PlayerState` audio/subtitle track lists when applying the approved overlay.
 
-[Mockup player](../mockup/src/playback.tsx) · [Mockup navigation](../mockup/src/navigation.ts) · [Server-backed player](../apps/web-ui/src/server-app.tsx)
+[Mockup player](../../mockup/src/playback.tsx) · [Mockup navigation](../../mockup/src/navigation.ts) · [Server-backed player](../../apps/web-ui/src/server-app.tsx)
 
 ## YouTube
 
@@ -112,27 +112,27 @@ Preserve `browserPlayer` (HLS.js) and native Android TV Media3 playback, `Server
 
 Preserve real YouTube search, thumbnail images, channel actions, and paging when aligning the layout. The single search field needs to retain server-backed search while supporting the approved interaction without a separate Search button.
 
-[Mockup YouTube](../mockup/src/youtube.tsx) · [Server-backed YouTube](../apps/web-ui/src/server-youtube.tsx)
+[Mockup YouTube](../../mockup/src/youtube.tsx) · [Server-backed YouTube](../../apps/web-ui/src/server-youtube.tsx)
 
 ## Search and Favorites
 
 - **Artwork** — The mockup uses a bordered 68 × 51 px thumbnail slot, with accent-colored icons for movies, TV shows, live channels, and YouTube. Production uses a 48 × 48 px square slot with muted placeholders and uses the same TV glyph for live channels and TV shows. Match the approved slot and distinct icons on Search and Favorites. Keep production artwork, channel logo fallbacks, and placeholder behavior during loading or on image failure.
 - **Search and Favorites behavior** — The mockup uses demo data. Production searches the IPTV catalog as the query changes and supports an explicit YouTube search when connected. Production Favorites includes server-backed IPTV and YouTube results. Keep those existing actions and result handling.
 
-[Mockup Search and Favorites](../mockup/src/library.tsx) · [Server-backed lists](../apps/web-ui/src/server-app.tsx) · [Production artwork component](../apps/web-ui/src/ui.tsx)
+[Mockup Search and Favorites](../../mockup/src/library.tsx) · [Server-backed lists](../../apps/web-ui/src/server-app.tsx) · [Production artwork component](../../apps/web-ui/src/ui.tsx)
 
 ## Watch History
 
 - Match the wider, bordered thumbnail slot and media-specific placeholder icons approved for Search and Favorites. Production already loads artwork when available and renders a fallback in its square slot.
 - The mockup follows production by showing YouTube history separately under **All** and offering a **YouTube** filter. The YouTube history shows videos marked watched in Media Hub.
 
-[Mockup Watch History](../mockup/src/library.tsx) · [Server-backed Watch History](../apps/web-ui/src/server-app.tsx)
+[Mockup Watch History](../../mockup/src/library.tsx) · [Server-backed Watch History](../../apps/web-ui/src/server-app.tsx)
 
 ## Downloads and recordings
 
 The approved mockup shows a storage summary, status tabs with counts, and per-transfer progress. Production lists downloads and recordings together with job state and transferred bytes, and displays a setup message when server transfers are unavailable. Apply the approved layout using available server data and preserve the existing recording and download actions.
 
-[Mockup Downloads](../mockup/src/settings.tsx) · [Server-backed transfers](../apps/web-ui/src/server-app.tsx)
+[Mockup Downloads](../../mockup/src/settings.tsx) · [Server-backed transfers](../../apps/web-ui/src/server-app.tsx)
 
 ## Settings
 
@@ -144,13 +144,13 @@ The approved mockup shows a storage summary, status tabs with counts, and per-tr
 | Local Library | Manage folders classified as **Movies** or **TV Shows**, scan individually or together, and remove sources. Scans are simulated. | Shows a placeholder for the tab. Server folder configuration, scans, metadata, and playback belong to A5.8. |
 | YouTube settings | Google account controls and the production playback and privacy copy. The panel omits the subscription count, Home integration controls, and **Sync now**. Google sign-in is simulated. | Already omits those controls and count. Uses profile-scoped Google device authorization with a QR code, verification code, and connection status. Keep that authorization flow and its error states. |
 
-[Mockup Settings](../mockup/src/settings.tsx) · [Production Settings](../apps/web-ui/src/server-app.tsx) · [Production YouTube settings](../apps/web-ui/src/server-youtube.tsx) · [Roadmap](ROADMAP.md)
+[Mockup Settings](../../mockup/src/settings.tsx) · [Production Settings](../../apps/web-ui/src/server-app.tsx) · [Production YouTube settings](../../apps/web-ui/src/server-youtube.tsx) · [Roadmap](https://github.com/vm75/media-hub/blob/4a008e8d4011902f3b7a9f8ce8109cf1203ff6c5/docs/ROADMAP.md)
 
 ## Portal configuration
 
 Add/Edit Portal in the mockup covers the server's Stalker connection fields. Both modes take an HTTP(S) portal URL and MAC address, with serial and device IDs available for Generic Stalker. MAG520 / STBEmu requires the serial, both device IDs, signature, prehash, and hardware version 2. ADID is optional. The advanced section offers timezone, portal and media user agents, hardware version, image version, and portal version.
 
-The [server settings conversion](../crates/media-hub-core/src/portal_settings.rs) and [provider validation](../crates/media-hub-providers/src/stalker.rs) define the connection fields and validation. The [GTK form](../apps/desktop/src/portal_settings.rs) exposes the same identity and request overrides. The [Python setup form](../src/media_hub_tui/screens/setup_screen.py) groups MAG520 fields together and also configures local playback and downloads. The portal mockup uses demo browser storage. Production portal provisioning, validation, connection testing, and secure storage remain part of A5.3.
+The [server settings conversion](../../crates/media-hub-core/src/portal_settings.rs) and [provider validation](../../crates/media-hub-providers/src/stalker.rs) define the connection fields and validation. The [GTK form](../../apps/desktop/src/portal_settings.rs) exposes the same identity and request overrides. The [Python setup form](../../src/media_hub_tui/screens/setup_screen.py) groups MAG520 fields together and also configures local playback and downloads. The portal mockup uses demo browser storage. Production portal provisioning, validation, connection testing, and secure storage remain part of A5.3.
 
 ### Browse focus
 

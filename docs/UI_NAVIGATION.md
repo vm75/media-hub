@@ -1,4 +1,4 @@
-# UI navigation (A5.3)
+# UI navigation
 
 The shared React UI separates directional selection from explicit activation. The same rules apply to Android TV remotes and browser arrow keys. Tab, programmatic focus restoration and mouse hover do not activate selectors.
 
@@ -31,4 +31,4 @@ Selected automatic navigation controls use their existing filled selection state
 - Verify cards, settings changes, downloads, external YouTube launches and destructive actions require confirmation.
 - Verify no playback is started by sidebar focus alone; verify preview debounce and Back from fullscreen.
 - Verify rapid directional input, loading/empty/error states, keyboard editing, Tab, mouse/touch, Back/Forward, context menus and profile isolation.
-- Run `make regression` and physical Android TV acceptance; owner reported `make regression` and Chromecast verification passing on December 10, 2026 (see [A5.3 verification](A5.3-VERIFICATION.md)).
+- Run `make regression` and physical Android TV acceptance; owner reported `make regression` and Chromecast verification passing on December 10, 2026 (see [UI verification](verification/UI-AND-REBRAND.md)).

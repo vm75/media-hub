@@ -122,9 +122,6 @@ test('capture and compare every export', async ({ page }, info) => {
     await writeFile(join(output, label + '-compare.png'), Buffer.from(pair, 'base64'));
     results.push({ file: reference, current: Boolean(current), ...metrics });
   }
-  await page.goto('/#settings/Local%20Library');
-  await expect(page.getByRole('heading', { name: 'Local Library' })).toBeVisible();
-  await page.screenshot({ path: join(output, 'local-library.png') });
   await writeFile(join(output, 'report.json'), JSON.stringify(results, null, 2));
   await info.attach('visual report', { path: join(output, 'report.json'), contentType: 'application/json' });
   for (const result of results) {

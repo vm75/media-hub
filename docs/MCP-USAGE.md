@@ -6,7 +6,7 @@ For local assistants (Hermes, OpenJarvis, OpenClaw), Open WebUI with Ollama, and
 
 ## 1. Set up Media Hub once
 
-Deploy behind trusted HTTPS as described in [deployment](DEPLOYMENT.md) and [remote deployment requirements](A5.6-VERIFICATION.md#deployment-and-operator-administration). The configured public HTTPS hostname is `iptv.aalay.top`. Do not expose the cleartext backend or disable certificate verification.
+Deploy behind trusted HTTPS as described in [deployment](DEPLOYMENT.md) and [remote deployment requirements](verification/REMOTE-CONTROL.md#deployment-and-operator-administration). The configured public HTTPS hostname is `iptv.aalay.top`. Do not expose the cleartext backend or disable certificate verification.
 
 In the server's `.env` (native or Compose):
 
@@ -211,7 +211,7 @@ The assistant discovers TVs with `list_clients`, searches the current cache with
 | No search results | Populate the normal catalog cache first |
 | Tools found but not used | Model supports tool calling and assistant allows tools |
 
-Media Hub rejects browser-originated MCP requests. Use a server-side connector or a local agent, not direct browser JavaScript. If discovery fails despite valid bearer auth, check protocol negotiation; the custom adapter is not yet qualified against every MCP SDK or client version. For curl checks through the verified Nginx deployment, use `MediaHub-Test/1.0` as the user agent and send `MCP-Protocol-Version: 2025-11-25`; Maestro Ban Shield blocks curl's default user agent. TLS, unauthenticated 401 rejection and authenticated discovery passed, but a real assistant workflow remains to be qualified. See [A5.6 verification](A5.6-VERIFICATION.md#https-mcp-retest--december-15-2026).
+Media Hub rejects browser-originated MCP requests. Use a server-side connector or a local agent, not direct browser JavaScript. If discovery fails despite valid bearer auth, check protocol negotiation; the custom adapter is not yet qualified against every MCP SDK or client version. For curl checks through the verified Nginx deployment, use `MediaHub-Test/1.0` as the user agent and send `MCP-Protocol-Version: 2025-11-25`; Maestro Ban Shield blocks curl's default user agent. TLS, unauthenticated 401 rejection and authenticated discovery passed, and a real Codex assistant playback/control workflow passed; other client implementations still need independent verification. See [remote-control verification](verification/REMOTE-CONTROL.md#https-mcp-retest--december-15-2026).
 
 Rotate or revoke a credential through the same `remote_admin` function:
 
@@ -225,7 +225,7 @@ printf '%s\n' '{"action":"revoke_agent","agent":"AGENT_ID"}' |
 
 Rotation invalidates the previous token; update the assistant and reconnect. Revocation is an alternative to rotation when removing access entirely (do not run both unless intended). Keep all credential files owner-only and delete temporary copies after secure import. Use `remove_grant` to withdraw a particular device/profile permission.
 
-See [verification](A5.6-VERIFICATION.md) for the full qualification procedure.
+See [verification](verification/REMOTE-CONTROL.md) for the full qualification procedure.
 
 
 ## 6. HTTPS reverse proxy troubleshooting
@@ -276,4 +276,4 @@ probe --http1.1 "https://$HOST/mcp"
 probe --http2 "https://$HOST/mcp"
 ```
 
-With MCP enabled and the correct host, all three should return HTTP 401 without authentication. A 403 suggests the Host/Origin policy; a 404 suggests routing or feature configuration; HTTP 000/reset or HTTP/2 PROTOCOL_ERROR indicates no usable HTTP response and requires inspecting the TLS terminator, proxy/WAF logs, upstream reachability and path/method routing. Compare with a working health endpoint. If using NGINX, validate with `nginx -t` before reloading; check the error log for the matching request time. Do not disable TLS verification or authentication to diagnose. Once unauthenticated probes agree, repeat the authenticated initialization and tool discovery in section 3. HTTPS, unauthenticated 401 rejection and authenticated discovery have passed through the current Nginx deployment. The previous curl resets were due to Maestro Ban Shield blocking curl's default user agent; use `MediaHub-Test/1.0` and the MCP protocol header for curl checks. A real assistant workflow through the proxy remains to be tested. See [A5.6 verification](A5.6-VERIFICATION.md#https-mcp-retest--december-15-2026).
+With MCP enabled and the correct host, all three should return HTTP 401 without authentication. A 403 suggests the Host/Origin policy; a 404 suggests routing or feature configuration; HTTP 000/reset or HTTP/2 PROTOCOL_ERROR indicates no usable HTTP response and requires inspecting the TLS terminator, proxy/WAF logs, upstream reachability and path/method routing. Compare with a working health endpoint. If using NGINX, validate with `nginx -t` before reloading; check the error log for the matching request time. Do not disable TLS verification or authentication to diagnose. Once unauthenticated probes agree, repeat the authenticated initialization and tool discovery in section 3. HTTPS, unauthenticated 401 rejection and authenticated discovery have passed through the current Nginx deployment. The previous curl resets were due to Maestro Ban Shield blocking curl's default user agent; use `MediaHub-Test/1.0` and the MCP protocol header for curl checks. A real Codex assistant workflow through the proxy passed; other agents remain independently unqualified. See [remote-control verification](verification/REMOTE-CONTROL.md#https-mcp-retest--december-15-2026).

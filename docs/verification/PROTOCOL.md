@@ -11,7 +11,7 @@ cargo test --locked -p iptv-core transfers::tests::captures_http_movie_hls_episo
 cargo test --locked -p iptv-desktop transfers::tests::plays_saved_episode_from_downloads_with_portal_disconnected -- --ignored --exact
 ```
 
-The workspace suite includes a synthetic HTTP portal on loopback. The capture test needs FFmpeg and FFprobe. The saved-episode test also needs a GTK display and the GStreamer plugins listed in [desktop setup](DESKTOP.md).
+The workspace suite includes a synthetic HTTP portal on loopback. The capture test needs FFmpeg and FFprobe. The saved-episode test also needs a GTK display and the GStreamer plugins listed in [desktop setup](../DESKTOP.md).
 
 | Check | Evidence |
 | --- | --- |

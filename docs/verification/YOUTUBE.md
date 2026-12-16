@@ -1,6 +1,6 @@
-# A5.1 — YouTube external playback
+# YouTube external playback
 
-**Accepted December 9, 2026.** The owner confirmed completion of fresh phone authorization, SmartTube preference, and live cross-profile isolation. Known issues remain tracked in the [backlog](KNOWN-ISSUES.md).
+**Accepted December 9, 2026.** The owner confirmed completion of fresh phone authorization, SmartTube preference, and live cross-profile isolation. Known issues remain tracked in the [backlog](../KNOWN-ISSUES.md).
 
 CI for implementation commit `1079bfd` passed: [Browser client](https://github.com/vm75/iptv-player/actions/runs/48390786361), [Android TV](https://github.com/vm75/iptv-player/actions/runs/48390786175), and [A2 server](https://github.com/vm75/iptv-player/actions/runs/48390786200).
 
@@ -15,7 +15,7 @@ export MEDIA_HUB_YOUTUBE_TOKEN_KEY='<64 hex characters>' # generate once with op
 cargo run --locked -p media-hub-server -- ~/.config/media-hub/server.json
 ```
 
-Use the same encryption key at every restart. Google device authorization uses the verification URL shown in the app. Connect from Settings → YouTube on the intended IPTV profile, scan the QR or visit the displayed Google URL, enter the code, and approve read-only access. See [per-profile credential migration and recovery](A5.2-VERIFICATION.md#youtube-migration).
+Use the same encryption key at every restart. Google device authorization uses the verification URL shown in the app. Connect from Settings → YouTube on the intended IPTV profile, scan the QR or visit the displayed Google URL, enter the code, and approve read-only access. See [per-profile credential migration and recovery](CORE-FEATURES.md#youtube-migration).
 
 ## Manual verification
 
@@ -41,10 +41,10 @@ Tested the release server with the existing authorized YouTube account, Chromium
 | Watched state and synchronization | Passed for two tabs using the same profile. Launch removed the video from the global feed and Watch Next. The channel retained the video with its watched mark. Marking it unwatched restored it to the feed. The video did not appear in Continue Watching. The test restored the previous app flags. |
 | Device authorization and live profile isolation | The owner confirmed both checks after the initial deployment run. The shared UI fixtures cover the QR and failed handoff paths. |
 
-The Rust workspace suite, 32 shared UI and Android bridge tests, and five production-browser tests each in Chromium and Firefox passed. The handoff test verifies the watched update and checks the refreshed feed after closing the YouTube tab. See [known issues](KNOWN-ISSUES.md) for the clipped dialog button and TV keyboard behavior.
+The Rust workspace suite, 32 shared UI and Android bridge tests, and five production-browser tests each in Chromium and Firefox passed. The handoff test verifies the watched update and checks the refreshed feed after closing the YouTube tab. See [known issues](../KNOWN-ISSUES.md) for the clipped dialog button and TV keyboard behavior.
 
 The SmartTube F-Droid recheck used APK SHA-256 `5a1c201f3c3d80d66571974fbdbf78e351a4215adc948beea32e343914726c2b`. Android APK assembly and lint passed.
 
 The external application owns playback, ads, resume and SponsorBlock. Media Player records a successful launch, not playback completion. External activity is not synchronized. This is not a claim of YouTube API policy approval; review applicable developer terms before distribution.
 
-For production OAuth publishing and persistent server configuration, see [Android release and Google OAuth production](ANDROID-RELEASE.md#2-move-youtube-oauth-from-testing-to-in-production) and [server deployment](DEPLOYMENT.md).
+For production OAuth publishing and persistent server configuration, see [Android release and Google OAuth production](../ANDROID-RELEASE.md#2-move-youtube-oauth-from-testing-to-in-production) and [server deployment](../DEPLOYMENT.md).

@@ -1,12 +1,12 @@
-# A5.7 — performance, usability and playback hardening
+# performance, usability and playback hardening
 
 **Accepted December 15, 2026.** The owner considers performance acceptable. Automated regression and CI results are recorded by revision in [PR #15](https://github.com/vm75/media-hub/pull/15). Physical TV and authorized provider checks remain open as follow-up qualification items.
 
 ## Implemented on the hardening branch
 
-- [Android TV libVLC retry on the existing Live TV lease](ANDROID-TV.md#live-tv-compatibility-playback). A synthetic interlaced HLS stream advanced through the fallback in the Android emulator.
-- [Browser-local compatibility retry for Live TV](A4-VERIFICATION.md#browser-compatibility-fallback). Chromium played short samples of both reported channels. Sustained playback and device checks remain open.
-- [Android Home exit confirmation and Recently played sorting](ANDROID-TV.md) for Live TV, TV Shows and YouTube. [Physical TV checks](A3-VERIFICATION.md) remain open.
+- [Android TV libVLC retry on the existing Live TV lease](../ANDROID-TV.md#live-tv-compatibility-playback). A synthetic interlaced HLS stream advanced through the fallback in the Android emulator.
+- [Browser-local compatibility retry for Live TV](BROWSER.md#browser-compatibility-fallback). Chromium played short samples of both reported channels. Sustained playback and device checks remain open.
+- [Android Home exit confirmation and Recently played sorting](../ANDROID-TV.md) for Live TV, TV Shows and YouTube. [Physical TV checks](ANDROID-TV.md) remain open.
 
 - SQLite schema v20 persists catch-up schedules by active provider identity, channel and date. Authenticate and check channel visibility before serving data.
 - Fresh guides bypass the portal; stale guides are served immediately and refreshed only if the portal is idle, with the cache preserved on failure. Cold misses recheck after acquiring the lock. Explicit refresh targets only the displayed channel/date.
@@ -22,7 +22,7 @@
 3. Confirm the [endpoint audit](#scheduling-and-endpoint-review) with live traces, including explicit refresh, profile switches, YouTube feed reuse after restart and no prefetch of other catch-up channels.
 4. Audit every screen against UI_NAVIGATION.md. Cover keyboard, D-pad, pointer, errors, modal transitions and Back. Verify focus never disappears on mutation, with optimistic updates and rollback where appropriate.
 5. Verify 10,000-episode seasons, long labels, window boundaries, rapid key repeat, back restoration, season changes, ordering and artwork fallback on both clients.
-6. Follow up on the [channel 198 and 265 playback findings](A4-VERIFICATION.md#live-channel-compatibility-investigation-december-14-2026). Verify authorized playback and provider concurrency, Chrome/Firefox/Android TV playback, offline recovery and mixed workload stress. No extra provider connections as a contention workaround.
+6. Follow up on the [channel 198 and 265 playback findings](BROWSER.md#live-channel-compatibility-investigation-december-14-2026). Verify authorized playback and provider concurrency, Chrome/Firefox/Android TV playback, offline recovery and mixed workload stress. No extra provider connections as a contention workaround.
 
 ## Proposed targets (measure before declaring complete)
 
@@ -50,11 +50,11 @@ The server admits at most 32 queued operations per portal, with a ten-second adm
 | watch, watch-next, history, favorites | Local profile state. Reconcile the favorite union separately. Portal-favorites GET reads the local snapshot. POST refreshes it or schedules reconciliation after a local toggle. |
 | details, series, epg | Persistent metadata, episode hierarchy and guide caches. Recheck cold misses after admission. Series POST and forced EPG refresh request fresh data. |
 | catchup, catchup/channels, catchup/refresh | Guide key includes identity, channel and date. Playback and download queuing reuse a fresh snapshot to validate the selected programme. Cold or stale snapshots refresh in pages before playback resolves the link. Availability maintenance is separate from viewing a guide. |
-| youtube/status, youtube/connect, youtube/subscriptions, youtube/videos, youtube/library, youtube/queue, youtube/watch-next, youtube/watched, youtube/favorite | Separate grants and caches per profile. OAuth and missing metadata require Google access. [Encrypted feed persistence](DATABASE.md#youtube-subscription-feed-cache) avoids refreshing a fresh snapshot after restart. |
+| youtube/status, youtube/connect, youtube/subscriptions, youtube/videos, youtube/library, youtube/queue, youtube/watch-next, youtube/watched, youtube/favorite | Separate grants and caches per profile. OAuth and missing metadata require Google access. [Encrypted feed persistence](../DATABASE.md#youtube-subscription-feed-cache) avoids refreshing a fresh snapshot after restart. |
 | artwork, browser/artwork | Authenticated image retrieval. Preserve the layout on failure. |
 | transfers, transfer actions, saved/stream | Local job list and saved files. Series download enqueue uses the complete local hierarchy to validate selections and preserve episode numbers. Cold requests share the paged series refresh. Saved playback needs a local ticket only. |
 | playback, browser/playback, playback by ID, browser/stream | Session-specific leases and relay tickets. Never persist a playback link in the response cache. Browser and TV stop a continuously opening or buffering session after 30 seconds. Explicit player errors also dispose of the player before releasing its lease. Retry starts a new generation. |
-| events, browser/events | Scope watch and favorite invalidations by [profile and title](ARCHITECTURE.md). Reconcile on reconnect. |
+| events, browser/events | Scope watch and favorite invalidations by [profile and title](../ARCHITECTURE.md). Reconcile on reconnect. |
 
 ## Qualification procedure
 
@@ -76,7 +76,7 @@ make apk-install
 adb -s "$DEVICE_ID" shell am start -n top.aalay.mediahub/.TvActivity
 ```
 
-- Repeat the [navigation checklist](UI_NAVIGATION.md#acceptance-checklist) on Chrome, Firefox and the TV. Include mouse, Tab, arrow repeat, D-pad and Back. Record focus before and after each mutation, failure, modal and refresh.
+- Repeat the [navigation checklist](../UI_NAVIGATION.md#acceptance-checklist) on Chrome, Firefox and the TV. Include mouse, Tab, arrow repeat, D-pad and Back. Record focus before and after each mutation, failure, modal and refresh.
 - Warm the catalog and one guide. Simulate a silent upstream using a test fixture while leaving the Hub reachable. Search, change favorites and watch state, play a completed download and leave a pending screen. Restore connectivity and check the current selection, retries and reconciliation.
 - Open a 10,000-episode season. Sort both directions, cross window boundaries, change seasons and return from playback. Check long labels and missing artwork.
 - Run a catalog sync while switching channels and episodes, then exit during startup. Confirm cleanup and concurrent-stream limits with the provider. Compare the same authorized stream in each client sequentially. Record container, codecs, browser version, Media3 result and sanitized errors. Check the 30-second stall and retry path.

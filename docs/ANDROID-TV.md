@@ -1,6 +1,6 @@
 # Android TV client
 
-Media Hub packages React in Android WebView and plays server-authorized streams with Media3. A3 integrates the Rust API through a native HTTPS and WebSocket bridge. The browser fixture client remains for A1 regression tests. See [A3 verification](A3-VERIFICATION.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for A1.
+Media Hub packages React in Android WebView and plays server-authorized streams with Media3. The native HTTPS and WebSocket bridge integrates the Rust API. The browser fixture client remains for regression tests. See [Android TV verification](verification/ANDROID-TV.md) for setup and the authorized Chromecast checklist; the historical fixture checklist below is retained for reference.
 
 ## Upgrade from GitHub
 
@@ -25,7 +25,7 @@ apps/android-tv/gradlew -p apps/android-tv :app:assembleDebug :app:testDebugUnit
 
 Alternatively, use `make apk-dev` to build and `make apk-install DEVICE_ID=TV_IP:5555` to install. Use the serial shown by `adb devices -l`. `DEVICE_ID` takes precedence over `DEVICE_SERIAL`, which remains supported. If both are empty or unset, ADB uses its default device selection.
 
-The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`, which includes `armeabi-v7a` and `arm64-v8a`. Split release builds (`make apk-release` and tagged releases via `-PmediaHubSplitAbis=true`) produce separate `armeabi-v7a` and `arm64-v8a` APKs and omit the bundled A1 fixture media assets. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
+The installable debug APK is `apps/android-tv/app/build/outputs/apk/debug/app-debug.apk`, which includes `armeabi-v7a` and `arm64-v8a`. Split release builds (`make apk-release` and tagged releases via `-PmediaHubSplitAbis=true`) produce separate `armeabi-v7a` and `arm64-v8a` APKs and omit the bundled fixture media assets. The app targets Android TV and requires Android API 26 or later and a Chromium 105 or newer Android System WebView with AndroidX WebMessageListener support. Use the same debug signing key for in-place upgrades. A signature mismatch requires a matching build or a reinstall that erases locally saved connections.
 
 ### Android Studio emulator (local development)
 
@@ -110,7 +110,7 @@ When a series opens, focus its selected season. Left from the Seasons panel retu
 
 Live TV details keep channel selection as an inset preview. Provide Play, Record, Favorite, and Catch-up when the selected channel supports it. Do not show series watched or resume controls for live channels.
 
-Catch-up opens with focus on the channel you launched it from. Press Left from the channel list to reach Live TV in the sidebar, or Right to enter the recordings. Press Left from a recording to return to the channel row you came from. Up moves to the previous recording. From the top recording, Up moves to the dates, where Left and Right move between date controls. Up from dates or the top channel row moves to Back. Down from Back returns to the control you came from. See [catch-up playback and downloads](A5.2-VERIFICATION.md#catch-up-downloads-and-recordings).
+Catch-up opens with focus on the channel you launched it from. Press Left from the channel list to reach Live TV in the sidebar, or Right to enter the recordings. Press Left from a recording to return to the channel row you came from. Up moves to the previous recording. From the top recording, Up moves to the dates, where Left and Right move between date controls. Up from dates or the top channel row moves to Back. Down from Back returns to the control you came from. See [catch-up playback and downloads](verification/CORE-FEATURES.md#catch-up-downloads-and-recordings).
 
 Live TV shows the provider channel number and logo in each row. List view hides the logo for a more compact list. The preview displays the current program and upcoming guide when the portal supplies them. Live TV starts a preview and tunes to the focused channel after a short pause. Clicking a channel in the list selects it for the inset preview; pressing Enter / Center D-pad on a channel or activating the Play channel icon expands playback. Press Back to return to the inset while the same stream continues. The inset has no transport controls.
 
@@ -118,7 +118,7 @@ If the media server rejects a stream request, the preview displays the HTTP stat
 
 Both clients defer the preview's guide request until playback starts or reaches a paused, ended, or failed state. Live guide refreshes and **Retry guide** wait for the shared portal session. If the wait expires or the provider fails, the last saved programmes remain visible with a reason. Retry bypasses the cache. The client reuses a failed guide response for at most five seconds.
 
-Use **Previous channel** and **Next channel** or press Up and Down in fullscreen Live TV to cycle through the current category or Favorites in the saved Live TV sort order. See [simultaneous stream settings](A4-VERIFICATION.md#browser-playback-and-input) for accounts with provider limits.
+Use **Previous channel** and **Next channel** or press Up and Down in fullscreen Live TV to cycle through the current category or Favorites in the saved Live TV sort order. See [simultaneous stream settings](verification/BROWSER.md#browser-playback-and-input) for accounts with provider limits.
 
 At Home with no overlay open, press Back once for the Android toast “Press Back again to exit”. Press Back again within two seconds to exit. Another remote key or leaving the app cancels the prompt.
 
@@ -148,7 +148,7 @@ This fallback applies to portals with **Allow unencrypted provider media and art
 
 The release includes [libVLC 3.7.8](https://repo.maven.apache.org/maven2/org/videolan/android/libvlc-all/3.7.8/) under LGPL 2.1. Build and install with `make apk-dev` and `make apk-install` to try it on an existing connection.
 
-## Historical A1 playback fixtures
+## Historical playback fixtures
 
 | Action | Media |
 | --- | --- |
@@ -163,7 +163,7 @@ The local fixtures are generated from FFmpeg test patterns and tones. The BBC fi
 
 ## Chromecast acceptance checklist
 
-Historical A1 checklist; use the [A3 checklist](A3-VERIFICATION.md) for the server-backed APK.
+Historical fixture checklist; use the [production TV checklist](verification/ANDROID-TV.md) for the server-backed APK.
 
 Record the Chromecast model (HD or 4K), Android build, WebView version, display resolution and refresh rate, APK SHA-256, media fixture, and observed results. Use the physical remote and capture any failures with their focused control, key sequence, and screen. Record the owner's acceptance alongside the results.
 
@@ -175,7 +175,7 @@ Record the Chromecast model (HD or 4K), Android build, WebView version, display 
 - [ ] **Recovery and lifecycle.** Disconnect Wi-Fi during BBC playback, wait beyond the buffer, restore Wi-Fi and test automatic recovery or the Retry button. Test app background/foreground, sleep/wake, audio route changes, and Back to exit. Confirm no audio plays in the background and that completed or stopped sessions release playback.
 - [ ] **Codec and stability.** Verify AVC at 1080p and HEVC Main 10 at 4K on models that support it. Note decoder name and dropped frames where available, and watch for persistent judder, subtitle errors or audio drift. Run a longer session that includes repeated channel changes, fullscreen transitions and seeking.
 
-[Implementation and verification record](A0-A1-VERIFICATION.md)
+[Implementation and verification record](verification/ANDROID-FEASIBILITY.md)
 
 ## Release deployment
 
@@ -205,4 +205,4 @@ The server checks yesterday's archive for advertised catch-up channels in catego
 
 Catch-up headers remain fixed above independently scrolling channel rows. When focused entries are removed, keyboard focus follows the next surviving entry, the previous entry at the end, or the parent controls if the collection is empty.
 
-For bridge cancellation, playback timeouts and the on-device hardening checklist, see [A5.7 qualification](A5.7-HARDENING.md#qualification-procedure).
+For bridge cancellation, playback timeouts and the on-device hardening checklist, see [hardening verification](verification/HARDENING.md#qualification-procedure).

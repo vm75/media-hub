@@ -1,6 +1,6 @@
-# A5.2a — Parental controls, Watch Next and unified favorites
+# Parental controls, Watch Next and unified favorites
 
-**Status: implementation branch, not accepted.** Automated tests have been added or adapted; build, CI and device verification are required before merge. Back up the SQLite database before upgrading (schema v14).
+**Historical record; implementation accepted as part of the completed initial product.** Individual unchecked test items below remain historical or unverified. Back up the SQLite database before upgrading (schema v14).
 
 ## Parental controls
 

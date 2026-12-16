@@ -5,7 +5,6 @@ const views = [
   ['13', ''],
   ['14', 'Portal Management'],
   ['20', 'YouTube'],
-  ['local-library', 'Local Library'],
 ];
 
 for (const [reference, section] of views) {
@@ -23,3 +22,11 @@ for (const [reference, section] of views) {
     await expect(page).toHaveScreenshot(reference + '.png', { maxDiffPixelRatio: .005 });
   });
 }
+
+
+test('deferred library settings cannot be opened through a legacy URL', async ({ page }) => {
+  await page.goto('/#settings/Local%20Library');
+  await expect(page.getByRole('button', { name: 'Local Library', exact: true })).toBeDisabled();
+  await expect(page.getByRole('heading', { name: 'Portal Management', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '+ Add Folder', exact: true })).toHaveCount(0);
+});

@@ -1,4 +1,4 @@
-# A5.5 verification
+# verification
 
 Status: implementation on a5.5-containerization; CI and owner acceptance pending. Do not interpret a successful build as production/device acceptance.
 
@@ -19,4 +19,4 @@ Status: implementation on a5.5-containerization; CI and owner acceptance pending
 
 Run the native dotenv test after building the server: `uv run --no-project python tests/a5_5_native_env.py`. Install uv for the Python test and container smoke helper. Run container tests with `bash scripts/container-smoke.sh docker` or `bash scripts/container-smoke.sh podman`.
 
-See [deployment](DEPLOYMENT.md) and [Android release](ANDROID-RELEASE.md).
+See [deployment](../DEPLOYMENT.md) and [Android release](../ANDROID-RELEASE.md).
