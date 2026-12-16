@@ -718,7 +718,7 @@ async fn category_items(
         .collect())
 }
 
-fn catalog_item(row: Value, kind: Kind) -> Option<Item> {
+pub fn catalog_item(row: Value, kind: Kind) -> Option<Item> {
     Some(Item {
         id: catalog_id(&row, kind)?,
         kind: kind_name(kind).into(),

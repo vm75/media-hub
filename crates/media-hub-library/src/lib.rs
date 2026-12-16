@@ -409,6 +409,25 @@ impl Library {
         let rows=stmt.query_map(params![account,scope,kind,category],|r|r.get(0))?.collect::<Result<Vec<String>>>()?;
         Ok(Some((checkpoint,rows)))
     }
+    pub fn load_catalog_scan_state(&self,account:&str,scope:&str,kind:&str,category:&str)
+        ->Result<Option<(String,std::collections::HashMap<String,[u8;32]>,usize)>>{
+        use sha2::{Digest,Sha256};
+        let checkpoint=self.db.query_row("SELECT checkpoint FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 AND updated>=unixepoch()-604800",
+            params![account,scope,kind,category],|r|r.get::<_,String>(0)).optional()?;
+        let Some(checkpoint)=checkpoint else{return Ok(None)};
+        let mut stmt=self.db.prepare_cached("SELECT id,raw FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4")?;
+        let mut rows=stmt.query(params![account,scope,kind,category])?;
+        let mut seen=std::collections::HashMap::new();
+        let mut bytes=0usize;
+        while let Some(row)=rows.next()?{
+            let id:String=row.get(0)?;
+            let raw=row.get_ref(1)?.as_str()?;
+            bytes=bytes.saturating_add(raw.len());
+            if seen.len()>=250_000||bytes>256*1024*1024||id.len()>512{return Ok(None);}
+            seen.insert(id,Sha256::digest(raw.as_bytes()).into());
+        }
+        Ok(Some((checkpoint,seen,bytes)))
+    }
     pub fn discard_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str)->Result<()> {
         let tx=self.db.transaction()?;
         tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
@@ -446,6 +465,49 @@ impl Library {
         self.db.query_row("SELECT EXISTS(SELECT 1 FROM json_each(?4) j JOIN membership m
             ON m.account=?1 AND m.kind=?2 AND m.id=j.value WHERE m.category<>?3)",
             params![account,kind,category,ids],|r|r.get(0))
+    }
+    /// Append the validated terminal page, then reconcile in a single write
+    /// transaction. Decode one staged observation at a time instead of
+    /// materializing the entire category in the server process.
+    pub fn finish_staged_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str,
+        last:&[Item],decode:impl Fn(&str)->Option<Item>)->Result<(usize,bool)>{
+        let tx=self.db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO catalog_scan VALUES(?1,?2,?3,?4,'',unixepoch())",params![account,scope,kind,category])?;
+        let start:i64=tx.query_row("SELECT COALESCE(MAX(rank)+1,0) FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",
+            params![account,scope,kind,category],|r|r.get(0))?;
+        for (i,item) in last.iter().enumerate(){
+            if item.kind!=kind{return Err(rusqlite::Error::InvalidQuery);}
+            tx.execute("INSERT OR IGNORE INTO catalog_scan_rows VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![account,scope,kind,category,item.id,start+i as i64,item.raw])?;
+        }
+        let overlap=tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_scan_rows s JOIN membership m
+            ON m.account=s.account AND m.kind=s.kind AND m.id=s.id WHERE s.account=?1 AND s.scope=?2 AND s.kind=?3 AND s.category=?4 AND m.category<>?4)",
+            params![account,scope,kind,category],|r|r.get::<_,bool>(0))?;
+        tx.execute("DELETE FROM catalog_order WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;
+        tx.execute("DELETE FROM membership WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;
+        let count={
+            let mut stmt=tx.prepare_cached("SELECT id,raw FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 ORDER BY rank,id")?;
+            let mut rows=stmt.query(params![account,scope,kind,category])?;
+            let mut upsert=tx.prepare_cached(UPSERT_MEDIA)?;
+            let mut membership=tx.prepare_cached("INSERT INTO membership VALUES(?1,?2,?3,?4)")?;
+            let mut order=tx.prepare_cached("INSERT INTO catalog_order VALUES(?1,?2,?3,?4,?5)")?;
+            let mut rank=0usize;
+            while let Some(row)=rows.next()?{
+                let id=row.get_ref(0)?.as_str()?;
+                let raw=row.get_ref(1)?.as_str()?;
+                let item=decode(raw).filter(|i|i.kind==kind&&i.id==id).ok_or(rusqlite::Error::InvalidQuery)?;
+                upsert.execute(params![account,kind,item.id,item.parent,item.title,item.raw,item.added])?;
+                membership.execute(params![account,kind,id,category])?;
+                order.execute(params![account,kind,category,id,rank as i64])?;
+                rank+=1;
+            }
+            rank
+        };
+        tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,1,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=1,updated=excluded.updated",params![account,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.commit()?;
+        Ok((count,overlap))
     }
     pub fn finish_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str,items:&[Item])->Result<()> {
         let tx=self.db.transaction()?;

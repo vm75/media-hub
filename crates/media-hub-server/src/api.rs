@@ -774,12 +774,12 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
     let scope=(job_key.0.clone(),job_key.1);
     let key=grant.catalog_account().to_owned();
     let kind_text=kind_name(kind);
-    let mut pages=Box::default();
+    let mut pages=if kind==Kind::Live{Box::default()}else{Box::new(media_hub_providers::stalker::CatalogPages::staged())};
     if kind!=Kind::Live {
         let (scan_key,identity,scan_category)=(key.clone(),scope.0.clone(),category.clone());
-        let restored=app.reads.run(move |db|db.load_catalog_scan(&scan_key,&identity,kind_text,&scan_category)).await.map_err(|_|Error::internal())?;
-        if let Some((checkpoint,raw))=restored {
-            if let Some(restored)=media_hub_providers::stalker::CatalogPages::restore(&checkpoint,raw,kind){
+        let restored=app.reads.run(move |db|db.load_catalog_scan_state(&scan_key,&identity,kind_text,&scan_category)).await.map_err(|_|Error::internal())?;
+        if let Some((checkpoint,seen,bytes))=restored {
+            if let Some(restored)=media_hub_providers::stalker::CatalogPages::restore_staged(&checkpoint,seen,bytes){
                 pages=Box::new(restored);
             } else {
                 let (key,identity,category)=(grant.catalog_account().to_owned(),scope.0.clone(),category.clone());
@@ -823,19 +823,23 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
                 return Err(Error::provider_failure(reason));
             }
             Ok(Ok(rows))=>{
-                let count=rows.len();
                 let (key,category,account,events)=(key.clone(),category.clone(),grant.account.clone(),app.events.clone());
                 let expected=scope.clone();
                 let owner=app.portal(grant);
                 let committed=app.store.run(move |db|owner.with_catalog_scope(&expected,||{
                     // Shared media metadata can change in other categories.
-                    let overlap=db.catalog_has_overlaps(&key,kind_text,&category,&rows)?;
-                    db.finish_catalog_scan(&key,&expected.0,kind_text,&category,&rows)?;
+                    let (count,overlap)=if kind==Kind::Live{
+                        let overlap=db.catalog_has_overlaps(&key,kind_text,&category,&rows)?;
+                        db.finish_catalog_scan(&key,&expected.0,kind_text,&category,&rows)?;
+                        (rows.len(),overlap)
+                    }else{
+                        db.finish_staged_catalog_scan(&key,&expected.0,kind_text,&category,&rows,
+                            |raw|media_hub_core::catalog_item(serde_json::from_str(raw).ok()?,kind))?
+                    };
                     events.publish_catalog(account,kind_text,(!overlap).then_some(category));
-                    Ok(())
+                    Ok(count)
                 })).await.map_err(|_|Error::internal())?;
-                if committed.is_none(){return Err(Error::missing());}
-                return Ok(count);
+                return committed.ok_or_else(Error::missing);
             }
             Ok(Err((next,rows)))=>{
                 if kind!=Kind::Live {

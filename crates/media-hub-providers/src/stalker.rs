@@ -185,9 +185,32 @@ pub struct CatalogPages {
     rows: Vec<Value>,
     validate_boundary: bool,
     seen: HashMap<String,[u8;32]>,
+    staged:bool,
+    staged_bytes:usize,
 }
 
+// Explicit resource limits for one validated VOD/series scan. Live bulk
+// snapshots use the existing provider response-size and page limits.
+const MAX_STAGED_CATALOG_ROWS:usize=250_000;
+const MAX_STAGED_CATALOG_BYTES:usize=256*1024*1024;
 impl CatalogPages {
+    /// The server persists each validated page; retain only boundary data and
+    /// identity digests, not every raw provider record in the worker.
+    pub fn staged()->Self{Self{staged:true,..Default::default()}}
+    pub fn restore_staged(checkpoint:&str,seen:HashMap<String,[u8;32]>,bytes:usize)->Option<Self>{
+        let v:Value=serde_json::from_str(checkpoint).ok()?;
+        if v["version"].as_u64()!=Some(1){return None;}
+        let page=number(&v["page"])?;
+        let pages=number(&v["pages"])?;
+        let count=number(&v["count"])?;
+        let total=number(&v["total"])?;
+        let previous=v["previous"].as_array()?.clone();
+        if page==0||page>=pages||pages>10_000||previous.is_empty()||count<previous.len()||count>=total||
+            seen.len()>count||total>MAX_STAGED_CATALOG_ROWS||bytes>MAX_STAGED_CATALOG_BYTES||
+            seen.keys().any(|id|id.len()>512){return None;}
+        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows:Vec::new(),
+            validate_boundary:true,seen,staged:true,staged_bytes:bytes})
+    }
     // Only an accepted, nonterminal page can create a durable checkpoint.
     pub fn checkpoint(&self) -> Option<String> {
         let p=&self.pages;
@@ -218,7 +241,7 @@ impl CatalogPages {
             let digest:[u8;32]=Sha256::digest(row.to_string().as_bytes()).into();
             if seen.insert(catalog_id(row,kind)?,digest).is_some(){return None;}
         }
-        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true,seen})
+        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true,seen,staged:false,staged_bytes:0})
     }
 }
 
@@ -864,23 +887,34 @@ impl Stalker {
                 return Err(Error::Response("catalog total missing"));
             }
             if kind!=Kind::Live {
+                if progress.staged&&page.total_items>MAX_STAGED_CATALOG_ROWS{return Err(Error::Response("catalog row budget exceeded"));}
                 for row in &page.rows {
                     if !catalog_kind(row,kind){continue;}
                     let id=catalog_id(row,kind).ok_or(Error::Response("catalog item identity missing"))?;
                     if field(row,&["name","title"]).is_none(){return Err(Error::Response("catalog item title missing"));}
                     // Identical overlapping rows are supported by existing portals.
                     // Conflicting identities or a repeated whole page remain unsafe.
-                    let digest:[u8;32]=Sha256::digest(row.to_string().as_bytes()).into();
-                    if progress.seen.insert(id,digest).is_some_and(|old|old!=digest){
-                        return Err(Error::Response("catalog duplicate identity"));
+                    let raw=row.to_string();
+                    let digest:[u8;32]=Sha256::digest(raw.as_bytes()).into();
+                    if progress.staged&&id.len()>512{return Err(Error::Response("catalog identity too long"));}
+                    match progress.seen.insert(id,digest){
+                        Some(old) if old!=digest=>return Err(Error::Response("catalog duplicate identity")),
+                        None if progress.staged=>{
+                            progress.staged_bytes=progress.staged_bytes.saturating_add(raw.len());
+                            if progress.seen.len()>MAX_STAGED_CATALOG_ROWS||progress.staged_bytes>MAX_STAGED_CATALOG_BYTES{
+                                return Err(Error::Response("catalog staging budget exceeded"));
+                            }
+                        }
+                        _=>{}
                     }
                 }
             }
+            let staged=progress.staged;
             if !progress.pages.accept(page, |rows| {
-                progress.rows.extend_from_slice(rows);
+                if !staged{progress.rows.extend_from_slice(rows);}
                 Ok(())
             })? { return Ok(None); }
-            std::mem::take(&mut progress.rows)
+            if staged{progress.last_catalog_rows(kind)}else{std::mem::take(&mut progress.rows)}
         };
         let mut seen = HashSet::new();
         let mut valid=Vec::new();
