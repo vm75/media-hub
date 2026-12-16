@@ -26,4 +26,4 @@ Media Hub is deployed. This document tracks observed defects and unverified scen
 - Verify remote-control physical lifecycle/revocation and longer idle soak (24 hours was proposed; the documented shorter run does not prove it). The owner declined physical logout to preserve enrollment; synthetic revocation passed. Revisit only with a disposable enrollment or explicit owner approval.
 - Recheck relevant authorization, profile/parental isolation, relay boundaries and secret redaction on releases.
 
-See the [verification index](verification/README.md) for original evidence and exact test procedures. Release availability does not prove every qualification check passed.
+See the [historical verification records](https://github.com/vm75/media-hub/tree/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs) for original evidence and exact test procedures. Release availability does not prove every qualification check passed.

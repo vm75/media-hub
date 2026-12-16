@@ -1,17 +1,15 @@
 # Media Hub
 
-Media Hub is a media player for Stalker IPTV and YouTube, with a Rust server and a shared React interface for Android TV and web browsers. The browser is the desktop client.
+Media Hub is a self-hosted media player for Stalker IPTV and YouTube, with a Rust server and shared React UI for Android TV and web browsers. The browser is the desktop client. Use your own authorized media sources.
 
-- [Deploy the server](docs/DEPLOYMENT.md) with Docker, Podman Compose (including rootless), or native Cargo.
-- [Install and configure Android TV](docs/ANDROID-TV.md) using the APKs on [GitHub Releases](https://github.com/vm75/media-hub/releases).
-- [Connect an AI assistant](docs/MCP-USAGE.md) to control Android TV playback through authenticated MCP.
-- [Build, test and contribute](AGENTS.md); see the [CI and regression guide](docs/CI.md).
+Deploy using Docker, rootless Podman Compose or native Cargo. Install the signed Android TV APKs from [GitHub Releases](https://github.com/vm75/media-hub/releases).
 
 ## Documentation
 
-- [Architecture](docs/ARCHITECTURE.md) — implemented system and component boundaries.
-- [Requirements](docs/REQUIREMENTS.md) and [UI navigation](docs/UI_NAVIGATION.md) — supported product behavior.
-- [Known issues](docs/KNOWN-ISSUES.md) — defects and remaining qualification checks.
-- [Documentation index](docs/README.md) — deployment, development, technical reference and maintenance.
+- [User guide](docs/USER_GUIDE.md) — installation, deployment, operation, MCP and troubleshooting.
+- [Architecture](docs/ARCHITECTURE.md) — implemented system, protocol, storage, playback and navigation decisions.
+- [Development reference](docs/DEVELOPMENT.md) — build, testing, CI, releases and protocol capture.
+- [Known issues](docs/KNOWN-ISSUES.md) — defects and outstanding verification.
+- [TODO](docs/TODO.md) — planned maintenance and optional future work.
 
-Release versioning, container publication and signed APK distribution are described in the [release procedure](docs/RELEASE.md).
+Contributors: follow [AGENTS.md](AGENTS.md).
