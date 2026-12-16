@@ -47,7 +47,7 @@ git tag -a "v$version" -m "Media Hub v$version"
 git push origin "v$version"
 ```
 
-A pushed stable version tag matching VERSION triggers the release workflow. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
+A pushed stable version tag matching VERSION triggers the release workflow. If the tag is created by automation using GITHUB_TOKEN, explicitly dispatch the workflow on that existing tag (`gh workflow run publish-image.yml --ref v0.2.0`, substituting the intended tag). Dispatch on a branch cannot publish. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
 - ghcr.io/vm75/media-hub and docker.io/vm75/media-hub: exact version, v-prefixed version, latest, and full commit SHA tags (Linux amd64).
 - GitHub Releases: `media-hub-vMAJOR.MINOR.PATCH-armeabi-v7a.apk`, `media-hub-vMAJOR.MINOR.PATCH-arm64-v8a.apk`, and their `.sha256` files.
 
