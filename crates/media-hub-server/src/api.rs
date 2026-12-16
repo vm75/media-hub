@@ -550,15 +550,9 @@ struct CatalogItems {
 }
 
 fn snapshot_revision(scope:&(String,u64), profile:i64, locked:bool, kind:&str, category:Option<&str>,
-    sort:BrowseOrder,pin:bool,titles:&[media_hub_library::CatalogTitle]) -> String {
+    sort:BrowseOrder,pin:bool,projection_digest:&str) -> String {
     use sha2::{Digest,Sha256};
-    let mut digest=Sha256::new();
-    digest.update(json!([scope,profile,locked,kind,category,format!("{sort:?}"),pin]).to_string());
-    for t in titles {
-        digest.update(json!([t.id,t.title,t.channel_number]).to_string());
-        digest.update(b"\n");
-    }
-    format!("{:x}",digest.finalize())
+    format!("{:x}",Sha256::digest(json!([scope,profile,locked,kind,category,format!("{sort:?}"),pin,projection_digest]).to_string()))
 }
 fn stale_catalog()->Error {
     Error(StatusCode::CONFLICT,"catalog_revision_changed","The catalog has changed. Reload the current list.".into(),true, None)
@@ -581,7 +575,7 @@ async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query
     let result=app.reads.run(move |db| {
         let snapshot=db.with_parental_lock(locked,|db|db.server_catalog_snapshot(profile,kind,category.as_deref(),sort,pin,None))?
             .ok_or(rusqlite::Error::InvalidQuery)?;
-        let revision=snapshot_revision(&revision_scope,profile,locked,kind,category.as_deref(),sort,pin,&snapshot.titles);
+        let revision=snapshot_revision(&revision_scope,profile,locked,kind,category.as_deref(),sort,pin,&snapshot.digest);
         Ok::<_,rusqlite::Error>((snapshot,revision))
     }).await.map_err(|_|Error::internal())?;
     if portal.remote_scope()!=scope {return Err(stale_catalog());}
@@ -592,7 +586,7 @@ async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query
     let offset=q.offset.unwrap_or(0);
     let limit=q.limit.unwrap_or(media_hub_library::CATALOG_INDEX_LIMIT as usize);
     let next_offset=(offset.saturating_add(limit)<available).then_some(offset+limit);
-    let items=snapshot.titles.into_iter().skip(offset).take(limit).map(|t|
+    let items=snapshot.titles.iter().skip(offset).take(limit).map(|t|
         json!({"id":t.id,"title":t.title,"channel_number":t.channel_number})).collect::<Vec<_>>();
     if serde_json::to_vec(&items).map_err(|_|Error::internal())?.len()>2*1024*1024{
         return Ok(Json(json!({"bounded":false,"complete":snapshot.complete,"available":available,"items":[]})));
@@ -618,7 +612,7 @@ async fn catalog_items(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<C
     let result=app.reads.run(move |db| {
         let Some(snapshot)=db.with_parental_lock(locked,|db|db.server_catalog_snapshot(profile,kind,q.category.as_deref(),sort,pin,Some(&q.ids)))?
             else {return Ok::<_,rusqlite::Error>(None)};
-        if snapshot_revision(&revision_scope,profile,locked,kind,q.category.as_deref(),sort,pin,&snapshot.titles)!=q.revision {
+        if snapshot_revision(&revision_scope,profile,locked,kind,q.category.as_deref(),sort,pin,&snapshot.digest)!=q.revision {
             return Ok(None);
         }
         let rows=snapshot.rows;

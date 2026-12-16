@@ -38,3 +38,7 @@ jobs:
       - run: npm --prefix apps/web-ui run test:browser -- --browser=firefox
         env:
           MEDIA_HUB_BROWSER_TEST_FORMAT: webm
+      - name: Large-catalog production browser regression
+        run: npm --prefix apps/web-ui run test:browser -- performance.spec.ts
+        env:
+          MEDIA_HUB_PERF_FIXTURE: '1'

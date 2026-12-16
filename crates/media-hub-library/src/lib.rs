@@ -28,6 +28,7 @@ pub struct Library {
     server_favorites: bool,
     adult_locked: bool,
     window_digests: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,usize,String)>>>,
+    compact_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<CompactProjection>)>>>,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -60,8 +61,15 @@ pub struct CatalogTitle {
     pub title:String,
     pub channel_number:Option<i64>,
 }
+struct CompactProjection{
+    titles:std::sync::Arc<Vec<CatalogTitle>>,
+    allowed:HashSet<String>,
+    digest:String,
+    bounded:bool,
+}
 pub struct CatalogSnapshot {
-    pub titles:Vec<CatalogTitle>,
+    pub titles:std::sync::Arc<Vec<CatalogTitle>>,
+    pub digest:String,
     pub rows:Vec<Entry>,
     pub bounded:bool,
     pub complete:bool,
@@ -167,7 +175,7 @@ impl Library {
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")?;
-        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()) })
+        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()),compact_projections:Some(Default::default()) })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
         self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")
@@ -178,7 +186,7 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None })
+        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None,compact_projections:None })
     }
     /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
@@ -819,17 +827,34 @@ impl Library {
     /// IDs must occur in the authorized title projection; callers cannot broaden its scope.
     pub fn server_catalog_snapshot(&self, profile:i64, kind:&str, category:Option<&str>, order:BrowseOrder,
         pin_favorites:bool, ids:Option<&[String]>) -> Result<Option<CatalogSnapshot>> {
+        use sha2::{Digest,Sha256};
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
         let tx=self.db.unchecked_transaction()?;
         let account=self.profile_account(profile)?;
-        let sql=self.server_catalog_sql(kind,category,order,pin_favorites,true)?;
-        let titles:Vec<CatalogTitle>={
-            let mut stmt=self.db.prepare_cached(&sql)?;
-            let rows=stmt.query_map(params![account,kind,category,profile,"",CATALOG_INDEX_LIMIT+1,0],|r|
-                Ok(CatalogTitle{id:r.get(0)?,title:r.get(1)?,channel_number:r.get(2)?}))?;
-            rows.collect::<Result<_>>()?
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([account,profile,kind,category,format!("{order:?}"),pin_favorites,self.adult_locked]).to_string();
+        let cached=self.compact_projections.as_ref().and_then(|cache|{
+            let cache=cache.borrow();
+            cache.iter().find(|(v,k,_)|*v==version&&version==before&&k==&key).map(|(_,_,p)|p.clone())
+        });
+        let projection=if let Some(hit)=cached{hit}else{
+            let sql=self.server_catalog_sql(kind,category,order,pin_favorites,true)?;
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut rows=stmt.query(params![account,kind,category,profile,"",CATALOG_INDEX_LIMIT+1,0])?;
+            let mut titles=Vec::new();let mut allowed=HashSet::new();let mut digest=Sha256::new();let mut bytes=0usize;
+            let mut bounded=true;
+            while let Some(row)=rows.next()?{
+                let title=CatalogTitle{id:row.get(0)?,title:row.get(1)?,channel_number:row.get(2)?};
+                let encoded=serde_json::json!([title.id,title.title,title.channel_number]).to_string();
+                bytes=bytes.saturating_add(encoded.len()+48);
+                if titles.len()>=CATALOG_INDEX_LIMIT as usize||bytes>2*1024*1024{bounded=false;break;}
+                digest.update(encoded.as_bytes());digest.update(b"\n");
+                allowed.insert(title.id.clone());titles.push(title);
+            }
+            if !bounded{titles.clear();allowed.clear();}
+            std::sync::Arc::new(CompactProjection{titles:std::sync::Arc::new(titles),allowed,digest:format!("{:x}",digest.finalize()),bounded})
         };
-        // Large All views use the existing bounded, filtered catalog API.
-        let bounded=titles.len()<=CATALOG_INDEX_LIMIT as usize;
+        let bounded=projection.bounded;
         let complete=if let Some(category)=category {
             self.category_synced(&account,kind,category)?
         } else {
@@ -842,9 +867,8 @@ impl Library {
         let mut rows=Vec::new();
         if let Some(ids)=ids {
             if !bounded {return Ok(None);}
-            let allowed:HashSet<_>=titles.iter().map(|t|t.id.as_str()).collect();
             let mut seen=HashSet::new();
-            if ids.iter().any(|id|!allowed.contains(id.as_str())||!seen.insert(id.as_str())) {return Ok(None);}
+            if ids.iter().any(|id|!projection.allowed.contains(id)||!seen.insert(id.as_str())) {return Ok(None);}
             let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),
                 CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
                 FROM json_each(?4) requested
@@ -859,7 +883,16 @@ impl Library {
             }))?.collect::<Result<_>>()?;
         }
         tx.commit()?;
-        Ok(Some(CatalogSnapshot{titles,rows,bounded,complete}))
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after{
+            if let Some(cache)=&self.compact_projections{
+                let mut cache=cache.borrow_mut();
+                cache.retain(|(v,k,_)|*v==version&&k!=&key);
+                cache.push_back((version,key,projection.clone()));
+                while cache.len()>4{cache.pop_front();}
+            }
+        }
+        Ok(Some(CatalogSnapshot{titles:projection.titles.clone(),digest:projection.digest.clone(),rows,bounded,complete}))
     }
 
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {

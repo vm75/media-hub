@@ -104,7 +104,7 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!localStorage.getItem('test-compact-catalog') };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!localStorage.getItem('test-oversized-catalog') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -264,11 +264,19 @@ test.beforeEach(async ({ page }) => {
         const count = kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
         data = { all: hidden ? 0 : count, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: count } };
       }
+      else if (path === 'catalog/index' && localStorage.getItem('test-oversized-catalog')) {
+        data={bounded:false,complete:true,available:44000,items:[]};
+      }
       else if (path === 'catalog/index' && localStorage.getItem('test-compact-catalog')) {
         data={bounded:true,complete:true,available:6000,revision:'a'.repeat(64),items:Array.from({length:6000},(_,i)=>({id:'m'+i,title:'Compact movie '+String(i).padStart(4,'0')}))};
       }
       else if (path === 'catalog/items' && localStorage.getItem('test-compact-catalog')) {
         data={items:request.body.ids.map((id:string)=>({...movie(),id,title:'Compact movie '+id.slice(1).padStart(4,'0')}))};
+      }
+      else if (path === 'catalog' && url.searchParams.get('window')==='true' && localStorage.getItem('test-oversized-catalog')){
+        const offset=Number(url.searchParams.get('offset')||0),q=url.searchParams.get('q')||'';
+        const matching=q==='43999'?[43999]:Array.from({length:44000},(_,i)=>i);
+        data={total:matching.length,revision:'b'.repeat(64),limit:100,items:matching.slice(offset,offset+100).map(i=>({...movie(),id:'m'+i,title:'Window movie '+String(i).padStart(5,'0')}))};
       }
       else if (path === 'catalog') {
         const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
@@ -2517,7 +2525,27 @@ test('compact catalog jumps to item 6000 without replaying rich pages', async ({
   expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
   const requests=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')));
   expect(requests.length).toBeLessThanOrEqual(2);
-  await page.getByRole('textbox',{name:'Filter movies...'}).fill('5999');
+  await page.getByRole('searchbox',{name:'Filter movies'}).fill('5999');
+  await expect(last).toBeVisible();
+  await expect(grid.locator('.card-link')).toHaveCount(1);
+});
+
+test('oversized catalog jumps directly to final rich window and keeps bounded DOM',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('test-oversized-catalog','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  const grid=page.locator('.catalog-virtual-grid');
+  const first=grid.getByRole('button',{name:'Window movie 00000',exact:true});
+  const last=grid.getByRole('button',{name:'Window movie 43999',exact:true});
+  await expect(first).toBeVisible();
+  await first.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeFocused();
+  expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
+  const offsets=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')&&new URL(r.path,location.origin).searchParams.get('window')==='true').map((r:any)=>Number(new URL(r.path,location.origin).searchParams.get('offset'))));
+  expect(offsets).toContain(43900);
+  expect(offsets.length).toBeLessThanOrEqual(4);
+  await page.getByRole('searchbox',{name:'Filter movies'}).fill('43999');
   await expect(last).toBeVisible();
   await expect(grid.locator('.card-link')).toHaveCount(1);
 });
