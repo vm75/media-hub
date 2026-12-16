@@ -58,7 +58,8 @@ impl Relay {
 }
 
 async fn selection_allowed(app:&App,grant:&Grant,selection:&Start)->bool {
-    if !app.session_current(grant) || !app.catalog_current(grant) { return false; }
+    // Existing leases survive changes to stream limits and other same-provider settings.
+    if !app.session_current(grant) || app.portal(grant).catalog_namespace()!=grant.catalog_account() { return false; }
     if grant.adult_session.is_some() { return true; }
     if selection.kind == "saved" {
         let Ok(id) = selection.id.parse::<i64>() else { return false; };
@@ -176,7 +177,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let mut slot = sessions.active.lock().await;
         if let Some(active) = slot.values_mut().find(|active| key.is_some() && active.request_key == key
             && active.grant.profile == grant.profile && active.grant.session_key == grant.session_key
-            && active.grant.adult_session == grant.adult_session && active.grant.catalog_scope()==grant.catalog_scope()) {
+            && active.grant.adult_session == grant.adult_session && active.grant.catalog_account()==grant.catalog_account()) {
             if active.selection != q || active.browser != browser { return Err(Error::conflict()); }
             if !selection_allowed(&app,&grant,&q).await { return Err(Error::missing()); }
             active.last=Instant::now();

@@ -597,7 +597,8 @@ impl Portal {
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
         let account=self.catalog_namespace();
         // The worker's physical account is the final provider-identity check.
-        let authorized=self.store.run(move|db|db.profile_account(profile)).await?;
+        let cached = self.catalog_profiles.lock().unwrap().iter().any(|((namespace,_),mapped)|namespace==&account && *mapped==profile);
+        let authorized=if cached {account.clone()}else{self.store.run(move|db|db.profile_account(profile)).await?};
         if authorized!=account{return Err("Connect to this title's portal first".into());}
         if state.connected {
             self.connected.store(true, Ordering::Release);
