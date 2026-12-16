@@ -1,4 +1,5 @@
 mod api;
+mod catalog_jobs;
 mod browser;
 mod artwork;
 mod browser_media;

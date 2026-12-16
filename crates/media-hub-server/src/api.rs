@@ -44,6 +44,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/catalog/counts", get(catalog_counts))
         .route("/api/v1/catalog/refresh", post(refresh))
         .route("/api/v1/catalog/sync", post(sync))
+        .route("/api/v1/catalog/sync/{id}",get(sync_status).delete(cancel_sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/watch-next", put(change_watch_next))
         .route("/api/v1/history", get(history))
@@ -258,7 +259,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true,
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "scoped_catalog_sync": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 
@@ -635,30 +636,41 @@ async fn adjacent_live_channel(State(app): State<Shared>, headers: HeaderMap, Qu
     Ok(Json(adjacent.map_or(Value::Null, |row| entry(&app, row, &artwork_base, &portal))))
 }
 
+async fn authorize_catalog_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<&str>)->Result<()> {
+    if let Some(id)=category {
+        if id=="*"||!identifier(id){return Err(Error::invalid());}
+        let (id,profile,locked)=(id.to_owned(),grant.profile,grant.adult_session.is_none());
+        let visible=app.reads.run(move |db|db.with_parental_lock(locked,|db|db.cached_categories(profile,kind_name(kind))))
+            .await.map_err(|_|Error::internal())?;
+        if !visible.iter().any(|row|row.id==id&&!row.hidden){return Err(Error::missing());}
+    }
+    Ok(())
+}
+
 async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Refresh>) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
-    let kind = kind(&input.kind)?;
-    if input.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
-        return Err(Error::invalid());
-    }
-    if grant.adult_session.is_none() && kind==Kind::Live {
-        if let Some(id)=input.category.clone(){
-            let visible=app.reads.run(move |db|db.with_parental_lock(true,|db|db.cached_categories(grant.profile,"live")))
-                .await.map_err(|_|Error::internal())?;
-            if !visible.iter().any(|row|row.id==id){return Err(Error::missing());}
+    let grant=auth(&app,&headers).await?;
+    let kind=kind(&input.kind)?;
+    authorize_catalog_scope(&app,&grant,kind,input.category.as_deref()).await?;
+    tokio::spawn(async move{
+        let count=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true).await?;
+        Ok(Json(json!({"count":count})))
+    }).await.map_err(|_|Error::internal())?
+}
+
+async fn refresh_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>,background:bool,refresh_live:bool,notify:bool)->Result<usize>{
+    let portal=app.portal(grant);
+    let scope=portal.remote_scope();
+    let key=(scope.0.clone(),scope.1,kind_name(kind),category.clone());
+    portal.catalog_flights.run(key.clone(),async{
+        if let Some(category)=category {
+            refresh_items(app,&portal,grant,kind,category,refresh_live,notify,background,key).await
+        }else{
+            let mut guard=if background {portal.background_lock().await}else{portal.lock().await?};
+            if portal.remote_scope()!=scope{return Err(Error::missing());}
+            portal.connect(&mut guard,grant.profile).await.map_err(Error::provider_failure)?;
+            refresh_categories(app,&portal,grant,kind).await.map(|rows|rows.len())
         }
-    }
-    let portal = app.portal(&grant);
-    tokio::spawn(async move {
-        let mut state = portal.try_lock().ok_or_else(Error::busy)?;
-        portal.connect(&mut state, grant.profile).await.map_err(Error::provider_failure)?;
-        let count = if let Some(category) = input.category {
-            refresh_items(&app, &portal, &grant, kind, category, kind == Kind::Live, true, state, false).await?
-        } else {
-            refresh_categories(&app, &portal, &grant, kind).await?.len()
-        };
-        Ok(Json(json!({"count": count})))
-    }).await.map_err(|_| Error::internal())?
+    }).await
 }
 
 async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind) -> Result<Vec<media_hub_library::Category>> {
@@ -677,10 +689,10 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
 
 async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind, category: String,
                        mut refresh_live: bool, notify: bool,
-                       mut guard: crate::scheduler::Guard<crate::portals::Connection>, background: bool) -> Result<usize> {
+                       background: bool, job_key:crate::catalog_jobs::Key) -> Result<usize> {
     let _trace = diagnostics::Span::new("catalog.refresh_items");
     diagnostics::log(format_args!("catalog refresh items kind={} notify={notify}", kind_name(kind)));
-    let scope=portal.remote_scope();
+    let scope=(job_key.0.clone(),job_key.1);
     let key=portal.key.clone();
     let kind_text=kind_name(kind);
     let mut pages=Box::default();
@@ -703,12 +715,24 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
     let mut last_event=std::time::Instant::now()-std::time::Duration::from_secs(2);
     loop {
         if portal.remote_scope()!=scope {return Err(Error::missing());}
-        let (reply,result)=oneshot::channel();
-        portal.commands.send(Command::CategoryStep{
-            account:key.clone(),kind,id:category.clone(),refresh_live,pages,reply,
-        }).map_err(|_|Error::portal())?;
-        let response=result.await.map_err(|_|Error::portal())?;
-        drop(guard);
+        // A selected category joins or promotes the same scan; admission is
+        // released after each provider page, before SQLite staging.
+        let mut guard=if background && !portal.catalog_jobs.interested(&job_key) {
+            portal.background_lock().await
+        }else{portal.lock().await?};
+        if portal.remote_scope()!=scope{return Err(Error::missing());}
+        let owner=app.portal(grant);
+        let account=key.clone();
+        let id=category.clone();
+        let profile=grant.profile;
+        let response=crate::scheduler::run_page(async move {
+            owner.connect(&mut guard,profile).await.map_err(Error::provider_failure)?;
+            let (reply,result)=oneshot::channel();
+            owner.commands.send(Command::CategoryStep{account,kind,id,refresh_live,pages,reply}).map_err(|_|Error::portal())?;
+            let response=result.await.map_err(|_|Error::portal())?;
+            drop(guard);
+            Ok(response)
+        }).await?;
         match response {
             Err(reason)=>{
                 if reason.starts_with("unexpected portal response:") {
@@ -750,16 +774,69 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
             }
         }
         refresh_live=false;
-        guard=if background {portal.background_lock().await}else{portal.lock().await?};
-        if portal.remote_scope()!=scope{return Err(Error::missing());}
-        portal.connect(&mut guard,grant.profile).await.map_err(Error::provider_failure)?;
     }
 }
 
-async fn sync(State(app): State<Shared>, headers: HeaderMap) -> Result<impl IntoResponse> {
-    let grant = auth(&app, &headers).await?;
-    start_catalog_sync(app, grant);
-    Ok((StatusCode::ACCEPTED, Json(json!({"scheduled":true}))))
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SyncInput{kind:Option<String>,category:Option<String>,intent:Option<String>}
+async fn sync(State(app):State<Shared>,headers:HeaderMap,input:Option<Json<SyncInput>>)->Result<impl IntoResponse>{
+    let grant=auth(&app,&headers).await?;
+    let Some(Json(input))=input else{
+        start_catalog_sync(app,grant);
+        return Ok((StatusCode::ACCEPTED,Json(json!({"scheduled":true}))));
+    };
+    let Some(kind_text)=input.kind else{
+        if input.category.is_some()||input.intent.is_some(){return Err(Error::invalid());}
+        start_catalog_sync(app,grant);
+        return Ok((StatusCode::ACCEPTED,Json(json!({"scheduled":true}))));
+    };
+    crate::login::check_origin(&headers)?;
+    let kind=kind(&kind_text)?;
+    if !matches!(input.intent.as_deref(),Some("browse"|"refresh")) || (input.intent.as_deref()==Some("browse")&&input.category.is_none()) {
+        return Err(Error::invalid());
+    }
+    authorize_catalog_scope(&app,&grant,kind,input.category.as_deref()).await?;
+    let portal=app.portal(&grant);
+    let scope=portal.remote_scope();
+    let key=(scope.0,scope.1,kind_name(kind),input.category.clone());
+    let (id,job,created)=portal.catalog_jobs.admit(&grant,key)?;
+    let status=job.status();
+    if created {
+        tokio::spawn(async move{
+            if !job.start(){return;}
+            if portal.remote_scope()!=(job.key.0.clone(),job.key.1){job.finish(Err(Error::missing()));return;}
+            let result=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true).await;
+            job.finish(result);
+        });
+    }
+    Ok((StatusCode::ACCEPTED,Json(json!({"scheduled":true,"id":id,"status":status}))))
+}
+
+async fn sync_status(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<Value>>{
+    let grant=auth(&app,&headers).await?;
+    let portal=app.portal(&grant);
+    let job=portal.catalog_jobs.get(&grant,&id).ok_or_else(Error::missing)?;
+    if portal.remote_scope()!=(job.key.0.clone(),job.key.1){return Err(Error::missing());}
+    let kind=kind(job.key.2)?;
+    authorize_catalog_scope(&app,&grant,kind,job.key.3.as_deref()).await?;
+    let mut status=job.status();
+    if let Some(category)=job.key.3.clone(){
+        let (profile,locked,key)=(grant.profile,grant.adult_session.is_none(),portal.key.clone());
+        let (available,complete)=app.reads.run(move |db|db.with_parental_lock(locked,|db|{
+            let counts=db.catalog_counts(profile,kind_name(kind))?;
+            Ok::<_,rusqlite::Error>((counts.categories.get(&category).copied().unwrap_or(0),db.category_synced(&key,kind_name(kind),&category)?))
+        })).await.map_err(|_|Error::internal())?;
+        status["available"]=json!(available);
+        status["complete"]=json!(complete);
+    }
+    Ok(Json(status))
+}
+async fn cancel_sync(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<String>)->Result<Json<Value>>{
+    crate::login::check_origin(&headers)?;
+    let grant=auth(&app,&headers).await?;
+    if !app.portal(&grant).catalog_jobs.withdraw(&grant,&id){return Err(Error::missing());}
+    Ok(Json(json!({"withdrawn":true})))
 }
 
 pub async fn maintain_catalog(app: Shared, grant: Grant) {
@@ -817,8 +894,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                             .await.unwrap_or(false) { continue; }
                         // Yield the account lock between categories so playback and
                         // foreground requests can acquire it before more background work.
-                        let guard = portal.background_lock().await;
-                        if refresh_items(&app, &portal, &grant, kind, category.id, refresh_live, last_event.elapsed().as_secs() >= 5, guard, true).await.is_ok() {
+                        if refresh_scope(&app,&grant,kind,Some(category.id),true,refresh_live,last_event.elapsed().as_secs()>=5).await.is_ok() {
                             refresh_live = false;
                             if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
                         }
