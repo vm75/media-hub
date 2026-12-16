@@ -18,6 +18,7 @@ test.beforeEach(async ({ page }) => {
     let heldWatched: (() => void) | undefined;
     let holdWatched = false;
     let watchedMovie = false;
+    let liveHistoryCleared = false;
     let passwordConfigured = false;
     let parentalPin = '', adultUnlocked = false;
     const mockPortals: any[] = [{
@@ -72,7 +73,10 @@ test.beforeEach(async ({ page }) => {
         data: JSON.stringify({ requestId: request.requestId, value })
       })));
       if (['list', 'save'].includes(request.type)) {
-        reply([{ id: 'grant', label: 'Test grant', url: 'https://example.test' }]); return;
+        const saved = request.type === 'list' && localStorage.getItem('test-no-grants') ? [] : [{ id: 'grant', label: 'Test grant', url: 'https://example.test' }];
+        if (request.type === 'list' && localStorage.getItem('test-slow-grants')) setTimeout(() => reply(saved), 1000);
+        else reply(saved);
+        return;
       }
       if (request.type === 'openExternal' && ytFail) {
         queueMicrotask(() => w.mediaHubServer.onmessage?.(new MessageEvent('message', {
@@ -254,7 +258,7 @@ test.beforeEach(async ({ page }) => {
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
           : view === 'next' && !watchNextHidden && !watchedEpisode ? [historyEpisode()]
           : view === 'next' && !watchNextHidden && localStorage.getItem('test-watch-next-two') && !watchedNextEpisode ? [historyEpisode(true)]
-          : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
+          : view === 'live' && !liveHistoryCleared && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
         if (request.profileId === 2) data = [];
@@ -315,7 +319,8 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'watch') {
         if (request.method === 'PUT') {
-          if (request.body.kind === 'episode') {
+          if (request.body.kind === 'clear_live_history') liveHistoryCleared = true;
+          else if (request.body.kind === 'episode') {
             if (localStorage.getItem('test-watch-next-two') && request.body.episode === 'episode/2') watchedNextEpisode = request.body.watched;
             else watchedEpisode = request.body.watched;
           }
@@ -416,6 +421,34 @@ test.beforeEach(async ({ page }) => {
     } };
     localStorage.setItem('media-hub-active-grant', 'grant');
   });
+});
+
+test('startup waits for saved connections before showing sign-in or Home', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-slow-grants', '1'));
+  await page.goto('/');
+  await expect(page.getByText('Loading saved connections…')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Connect to Media Hub server' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
+  await page.addInitScript(() => localStorage.setItem('test-no-grants', '1'));
+  await page.reload();
+  await expect(page.getByText('Loading saved connections…')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Connect to Media Hub server' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Connect to Media Hub server' })).toBeVisible();
+});
+
+test('remove a channel from Recently Opened Channels', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-recent-live', '1'));
+  await page.goto('/');
+  const card = page.getByRole('region', { name: 'Recently Opened Channels' }).getByRole('button', { name: 'Authorized test channel' });
+  await expect(card).toBeVisible();
+  await card.click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Authorized test channel' }).getByRole('button', { name: 'Remove from Recently Opened Channels' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests)).toContainEqual(
+    expect.objectContaining({ method: 'PUT', path: '/api/v1/watch', body: { kind: 'clear_live_history', id: 'l1' } })
+  );
+  await expect(card).toHaveCount(0);
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Authorized test channel/ }).first()).toBeVisible();
 });
 
 test('native A3 uses server data, sends favorite, and resumes and closes a lease', async ({ page }) => {
@@ -923,7 +956,7 @@ test('all four Home media menus share the same layout and first action focus', a
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const cases=[
-    ['Recently Opened Channels','Authorized test channel', /favorites/,1],
+    ['Recently Opened Channels','Authorized test channel', /favorites/,2],
     ['Continue Watching','Authorized test movie', /Mark as watched/,3],
     ['Watch Next','Next test episode', /Mark current episode as watched/,3],
     ['Watch Next','Test YouTube upload', /Mark as watched/,2],
@@ -1358,7 +1391,8 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
         const rect = el.closest('.filter')!.getBoundingClientRect();
         const bounds = tools.getBoundingClientRect();
         return Math.abs(rect.right - bounds.right) <= 2 &&
-          (rect.left >= group.right - 2 || rect.top >= group.bottom - 2);
+          ((rect.left >= group.right - 2 && rect.left - group.right <= 10) ||
+            (rect.top >= group.bottom - 2 && Math.abs(group.right - bounds.right) <= 2));
       })).toBe(true);
     }
   }

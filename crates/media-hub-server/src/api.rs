@@ -1047,6 +1047,8 @@ async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Mark {
+    #[serde(rename = "clear_live_history")]
+    ClearLiveHistory { id: String },
     StartFrom { id:String, season:String, episode:String },
     Dismiss { id:String, season:Option<String>, episode:Option<String> },
     Movie { id: String, watched: bool },
@@ -1057,6 +1059,21 @@ enum Mark {
 
 async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<Mark>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
+    if let Mark::ClearLiveHistory { id } = &input {
+        if !identifier(id) { return Err(Error::invalid()); }
+        let id = id.clone();
+        let events = app.events.clone();
+        let changed = app.store.run(move |db| {
+            let visible = db.with_parental_lock(grant.adult_session.is_none(), |db|
+                db.entry(grant.catalog_profile(), "live", &id))?.is_some();
+            if !visible { return Ok::<_,rusqlite::Error>(false); }
+            db.clear_live_history(grant.catalog_profile(), &id)?;
+            events.publish_item(grant.account, grant.profile, "watch", "live", id);
+            Ok(true)
+        }).await.map_err(|_| Error::internal())?;
+        if !changed { return Err(Error::missing()); }
+        return Ok(Json(json!({"updated": true})));
+    }
     let start=matches!(input,Mark::StartFrom{..});
     let dismiss=matches!(input,Mark::Dismiss{..});
     let (id, is_series, season, episode, watched) = match input {

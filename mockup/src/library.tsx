@@ -9,7 +9,7 @@ const defaultWatchNext = ['westworld', 'calculus', 'succession', 'mandalorian', 
 
 export function useCards() {
   const { open, favorite, profile, start } = useSession();
-  return (item: Media, options: { favorite?: boolean; caption?: string | null; progress?: number; play?: boolean; watched?: boolean; menu?: 'favorite' | 'continue' | 'next' } = {}) =>
+  return (item: Media, options: { favorite?: boolean; caption?: string | null; progress?: number; play?: boolean; watched?: boolean; menu?: 'favorite' | 'recent' | 'continue' | 'next' } = {}) =>
     options.favorite || options.menu ? <BrowseCard key={item.id} item={item} open={() => open(item)}
       active={profile.favorites.includes(item.id)} favorite={() => favorite(item.id)} caption={options.caption} progress={options.progress} watched={options.watched} menu={options.menu} showFavoriteIndicator={!!options.favorite} />
       : <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
@@ -18,7 +18,7 @@ export function useCards() {
 }
 
 function BrowseCard({ item, open, active, favorite, caption, progress, watched, menu, showFavoriteIndicator }: {
-  item: Media; open: () => void; active: boolean; favorite: () => void; caption?: string | null; progress?: number; watched?: boolean; menu?: 'favorite' | 'continue' | 'next'; showFavoriteIndicator: boolean;
+  item: Media; open: () => void; active: boolean; favorite: () => void; caption?: string | null; progress?: number; watched?: boolean; menu?: 'favorite' | 'recent' | 'continue' | 'next'; showFavoriteIndicator: boolean;
 }) {
   const [openMenu, setOpenMenu] = useState(false);
   const { profile, updateProfile } = useSession();
@@ -41,6 +41,7 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
     close();
   }
   const actions = [
+    ...(menu === 'recent' ? [{ label: 'Remove from Recently Opened Channels', run: () => { updateProfile(current => ({ ...current, recentChannels: (current.recentChannels ?? (current.name === 'Personal' ? recentChannels : [])).filter(id => id !== item.id) })); close(); } }] : []),
     ...(menu === 'continue' ? [
       { label: 'Mark as watched', primary: true, run: () => { updateProfile(current => ({ ...current, progress: { ...current.progress, [item.id]: 1 }, dismissedContinue: (current.dismissedContinue ?? []).filter(id => id !== item.id) })); close(); } },
       { label: 'Remove from Continue Watching', run: () => { updateProfile(current => ({ ...current, dismissedContinue: [...new Set([...(current.dismissedContinue ?? []), item.id])] })); close(); } },
@@ -72,7 +73,7 @@ export function Home() {
   const dismissed = profile.dismissedContinue ?? [];
   const continuing = resume.map(getMedia).filter(item => visible(item) && !dismissed.includes(item.id) && profile.progress[item.id] > 0 && profile.progress[item.id] < 1 && (item.kind !== 'YouTube' || (state.google && state.includeContinue)));
   return <div className="home"><Heading title="Home" />
-    <Shelf title="Recently Opened Channels">{recent.length ? recent.map(getMedia).filter(visible).map(item => card(item, { menu: 'favorite' })) : <Empty>No channels opened yet</Empty>}</Shelf>
+    <Shelf title="Recently Opened Channels">{recent.length ? recent.map(getMedia).filter(visible).map(item => card(item, { menu: 'recent' })) : <Empty>No channels opened yet</Empty>}</Shelf>
     <Shelf title="Continue Watching">{continuing.length ? continuing.map(item => card(item, {
       menu: 'continue', play: true, progress: profile.progress[item.id],
       caption: `${({ breaking: 'S4 E6', stranger: 'S3 E2', dune: '2021' } as Record<string, string>)[item.id] ?? (item.kind === 'YouTube' ? item.category : item.meta)} · ${Math.round(profile.progress[item.id] * 100)}%${item.kind === 'YouTube' ? ' watched' : ''}`,

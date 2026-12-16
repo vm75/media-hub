@@ -202,6 +202,15 @@ impl Library {
         Ok((session,resume))
     }
 
+    /// Forget live-channel recency without changing favorites or blocking future sessions.
+    /// Retain session IDs and close old history records so late checkpoints cannot restore them
+    /// or be applied to another session if SQLite reuses a deleted row ID.
+    pub fn clear_live_history(&self, profile:i64, id:&str)->Result<()> {
+        self.db.execute("UPDATE watch_sessions SET played=0,finished=0,position=0,duration=0,ended=COALESCE(ended,unixepoch())
+            WHERE profile=?1 AND kind='live' AND media_id=?2",params![profile,id])?;
+        Ok(())
+    }
+
     pub fn dismiss_resume(&self,profile:i64,kind:&str,id:&str)->Result<()> {
         self.db.execute("INSERT INTO watch_delivery(profile,kind,id) VALUES(?1,?2,?3)
             ON CONFLICT(profile,kind,id) DO UPDATE SET session=NULL,receipt=NULL,eligible=0",params![profile,kind,id])?;
@@ -828,6 +837,22 @@ mod tests {
         assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().entry.item.id,known[2].watch_id);
     }
 
+    #[test]
+    fn clearing_live_history_is_profile_scoped_and_rewatchable(){
+        let (mut db,a,b)=fixture();
+        let old=db.begin_session(a,"live","l","Channel").unwrap();
+        db.checkpoint_session(old,0,0,35,false,false).unwrap();
+        let other=db.begin_session(b,"live","l","Channel").unwrap();
+        db.checkpoint_session(other,0,0,35,false,true).unwrap();
+        db.clear_live_history(a,"l").unwrap();
+        assert!(db.personal_items(a,PersonalView::LiveHistory,20).unwrap().is_empty());
+        assert_eq!(db.personal_items(b,PersonalView::LiveHistory,20).unwrap().len(),1);
+        db.checkpoint_session(old,0,0,60,false,true).unwrap();
+        assert!(db.personal_items(a,PersonalView::LiveHistory,20).unwrap().is_empty());
+        let new=db.begin_session(a,"live","l","Channel").unwrap();
+        db.checkpoint_session(new,0,0,35,false,true).unwrap();
+        assert_eq!(db.personal_items(a,PersonalView::LiveHistory,20).unwrap().len(),1);
+    }
     #[test]
     fn history_resume_and_live_are_separate_and_scoped(){
         let (mut db,a,b)=fixture();

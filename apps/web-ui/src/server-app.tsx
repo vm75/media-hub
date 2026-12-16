@@ -211,6 +211,7 @@ function UpdateButton() {
 
 export function ServerApp({ bridge }: { bridge: ServerBridge }) {
   const [grants, setGrants] = useState<SavedGrant[]>([]);
+  const [initialized, setInitialized] = useState(false);
   const [active, setActive] = useState(() => localStorage.getItem('media-hub-active-grant') ?? '');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -227,7 +228,7 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
     return () => document.documentElement.classList.remove(platform);
   }, [browser]);
   useEffect(() => {
-    void bridge.list().then(setGrants, e => setError(errorText(e))).finally(() => setLoading(false));
+    void bridge.list().then(setGrants, e => setError(errorText(e))).finally(() => { setLoading(false); setInitialized(true); });
   }, [bridge]);
   const selected = grants.find(grant => grant.id === active);
   function choose(id: string) {
@@ -265,6 +266,7 @@ export function ServerApp({ bridge }: { bridge: ServerBridge }) {
     finally { setLoading(false); }
   }
   useEffect(() => { if (!selected && !loading) restoreFocus(); }, [selected, loading]);
+  if (!initialized) return <main className="connection-page"><p className="connection-status" role="status">Loading saved connections…</p></main>;
   if (selected) return <ProfileConnection key={selected.id} bridge={bridge} grant={selected} chooseGrant={() => choose('')} signInAgain={signInAgain} />;
   return <main className="connection-page">
     <section className="connection-card panel" aria-labelledby="connection-title">
@@ -1033,6 +1035,12 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
     } catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
+  async function clearLiveHistory(row: HistoryRow) {
+    setSaving(true); setError('');
+    try { await api.clearLiveHistory(row.item.id); close(); refreshTopic('watch', row.item); }
+    catch (e) { setError(errorText(e)); }
+    finally { setSaving(false); }
+  }
   async function changeNext(row: HistoryRow, action: 'hide' | 'latest') {
     if (!row.catalog_id) return;
     setSaving(true); setError('');
@@ -1064,6 +1072,7 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
         ...((menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) ? [{
           label: view === 'next' ? 'Mark current episode as watched' : 'Mark as watched', primary: true, run: () => void markWatched(menu),
         }] : []),
+        ...(view === 'live' ? [{ label: 'Remove from Recently Opened Channels', run: () => void clearLiveHistory(menu) }] : []),
         ...(view === 'resume' ? [{ label: 'Remove from Continue Watching', run: () => void dismiss(menu) }] : []),
         ...(view === 'next' && menu.catalog_id ? [
           { label: 'Mark latest as watched', run: () => void changeNext(menu,'latest') },

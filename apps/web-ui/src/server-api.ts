@@ -387,6 +387,7 @@ export class ServerApi {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
+  clearLiveHistory(id: string) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'clear_live_history', id }); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   refreshWatchNext() {
     return this.call<{scheduled:boolean; id:string}>('POST',endpoint('watch-next/refresh'),{});

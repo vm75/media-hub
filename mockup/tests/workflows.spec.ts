@@ -605,7 +605,8 @@ test('browse header returns to the original content on every media screen', asyn
         const rect = el.closest('.filter')!.getBoundingClientRect();
         const bounds = tools.getBoundingClientRect();
         return Math.abs(rect.right - bounds.right) <= 2 &&
-          (rect.left >= group.right - 2 || rect.top >= group.bottom - 2);
+          ((rect.left >= group.right - 2 && rect.left - group.right <= 10) ||
+            (rect.top >= group.bottom - 2 && Math.abs(group.right - bounds.right) <= 2));
       })).toBe(true);
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('ArrowRight');
@@ -811,4 +812,16 @@ test('remote settings start disabled and expose opt-in controls', async ({page})
   await expect(page.getByRole('button',{name:'Rotate credential'})).toBeDisabled();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeFocused();
+});
+
+
+test('Home channel history can be cleared using its context menu', async ({ page }) => {
+  await page.goto('/#home');
+  const shelf = page.getByRole('region', { name: 'Recently Opened Channels' });
+  const card = shelf.locator('.card-link').first();
+  const count = await shelf.locator('.card-link').count();
+  expect(count).toBeGreaterThan(0);
+  await card.click({ button: 'right' });
+  await page.getByRole('dialog').getByRole('button', { name: 'Remove from Recently Opened Channels' }).click();
+  await expect(shelf.locator('.card-link')).toHaveCount(count - 1);
 });
