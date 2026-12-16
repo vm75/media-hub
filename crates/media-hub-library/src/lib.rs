@@ -297,7 +297,8 @@ impl Library {
             AND (?2='live' OR EXISTS(SELECT 1 FROM profiles p WHERE p.account=c.account AND NOT EXISTS(
                 SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.id)))
             ORDER BY c.name COLLATE NOCASE,c.id")?;
-        stmt.query_map(params![account,kind],|r|r.get(0))?.collect()
+        let rows=stmt.query_map(params![account,kind],|r|r.get(0))?;
+        rows.collect()
     }
     pub fn prune_catalog_scans(&mut self)->Result<usize>{
         // Only expired staging rows are removed, never published snapshots.
