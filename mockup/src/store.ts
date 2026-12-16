@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { excludedDefaults, videos, type Section } from './catalog';
+import { excludedDefaults, getMedia, videos, type Section } from './catalog';
 
 export interface Profile {
   name: string;
@@ -92,6 +92,7 @@ export function useStore() {
       const restored: State = { ...seed, ...JSON.parse(saved) };
       return { ...restored, profiles: restored.profiles.map(profile => ({
         ...profile,
+        recentChannels: profile.recentChannels?.filter(id => getMedia(id).kind === 'Live TV' && getMedia(id).category !== 'Adult'),
         favorites: profile.favorites.filter(id => !videos.some(video => video.id === id)),
         excluded: profile.adultUnlocked === undefined ? { ...profile.excluded, 'Live TV': profile.excluded['Live TV'].filter(name => name !== 'Adult') } : profile.excluded,
         adultUnlocked: false,

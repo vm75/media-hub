@@ -186,12 +186,17 @@ impl Library {
     }
     pub fn begin_session(&self,profile:i64,kind:&str,id:&str,title:&str)->Result<i64>{
         if !matches!(kind,"live"|"movie"|"episode"|"recording"){return Err(rusqlite::Error::InvalidQuery);}
-        // Preserve the unique playback/lease ID but never accumulate recency for
-        // protected live channels, even when the caller has unlocked adult access.
-        let suppress_history=kind=="live" && self.adult_channel(profile,id)?;
-        self.db.execute("INSERT INTO watch_sessions(profile,kind,media_id,title,ended)
-            VALUES(?1,?2,?3,?4,CASE WHEN ?5 THEN unixepoch() ELSE NULL END)",params![profile,kind,id,title,suppress_history])?;
-        Ok(self.db.last_insert_rowid())
+        // A lease ID must remain unique even when no history row is created or
+        // an existing row is deleted after a channel is classified as adult.
+        let session:i64=self.db.query_row("UPDATE playback_session_sequence
+            SET last_id=MAX(last_id,(SELECT COALESCE(MAX(id),0) FROM watch_sessions))+1
+            WHERE singleton=1 RETURNING last_id",[],|r|r.get(0))?;
+        if kind=="live" && self.adult_channel(profile,id)? {
+            return Ok(session);
+        }
+        self.db.execute("INSERT INTO watch_sessions(id,profile,kind,media_id,title)
+            VALUES(?1,?2,?3,?4,?5)",params![session,profile,kind,id,title])?;
+        Ok(session)
     }
     pub fn begin_playback(&mut self, profile:i64, kind:&str, id:&str, title:&str, receipt:Option<&str>) -> Result<(i64,i64)> {
         let resume=self.watch_state(profile,kind,id)?.filter(|(_,watched)| !watched).map_or(0,|(p,_)|p);
@@ -269,7 +274,7 @@ impl Library {
         // Recheck in the same transaction in case a catalog refresh classified
         // the channel as protected after playback started.
         if kind=="live" && self.adult_channel(profile,&id)? {
-            tx.execute("UPDATE watch_sessions SET played=0,finished=0,position=0,duration=0,ended=COALESCE(ended,unixepoch()) WHERE id=?1",[session])?;
+            tx.execute("DELETE FROM watch_sessions WHERE id=?1",[session])?;
             return tx.commit();
         }
         let (position,duration,played)=(position.max(0),duration.max(0),played.max(0));
@@ -874,8 +879,8 @@ mod tests {
                 let (session,_)=db.begin_playback(profile,"live",id,id,None).unwrap();
                 db.checkpoint_session(session,0,0,35,false,false).unwrap();
                 db.checkpoint_session(session,0,0,60,true,true).unwrap();
-                let played:i64=db.db.query_row("SELECT played FROM watch_sessions WHERE id=?1",[session],|r|r.get(0)).unwrap();
-                assert_eq!(played,0);
+                let stored:bool=db.db.query_row("SELECT EXISTS(SELECT 1 FROM watch_sessions WHERE id=?1)",[session],|r|r.get(0)).unwrap();
+                assert!(!stored);
             }
             for locked in [true,false] {
                 db.with_parental_lock(locked,|db|->Result<()> {
@@ -888,7 +893,13 @@ mod tests {
                 }).unwrap();
             }
         }
-        let played:i64=db.db.query_row("SELECT played FROM watch_sessions WHERE id=?1",[active],|r|r.get(0)).unwrap();
+        let count:i64=db.db.query_row("SELECT COUNT(*) FROM watch_sessions WHERE kind='live' AND media_id IN ('restricted','flagged')",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+        // Deleting history must never let a late checkpoint target a new lease.
+        let next=db.begin_session(a,"live","l","Channel").unwrap();
+        assert!(next>active && next>old);
+        db.checkpoint_session(active,0,0,99,true,true).unwrap();
+        let played:i64=db.db.query_row("SELECT played FROM watch_sessions WHERE id=?1",[next],|r|r.get(0)).unwrap();
         assert_eq!(played,0);
     }
 

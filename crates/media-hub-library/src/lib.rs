@@ -309,8 +309,10 @@ impl Library {
     }
 
     pub fn category(&self, account: &str, kind: &str, id: &str, name: &str) -> Result<()> {
-        self.db.execute("INSERT INTO categories VALUES(?1,?2,?3,?4) ON CONFLICT(account,kind,id) DO UPDATE SET name=excluded.name",params![account,kind,id,name])?;
-        Ok(())
+        let tx=self.db.unchecked_transaction()?;
+        tx.execute("INSERT INTO categories VALUES(?1,?2,?3,?4) ON CONFLICT(account,kind,id) DO UPDATE SET name=excluded.name",params![account,kind,id,name])?;
+        if kind=="live" { parental::purge_adult_live_history(&tx,Some(account))?; }
+        tx.commit()
     }
     pub fn register_categories(
         &mut self,
@@ -341,6 +343,7 @@ impl Library {
             }
             categories
         };
+        if kind=="live" { parental::purge_adult_live_history(&tx,Some(account))?; }
         tx.commit()?;
         Ok(categories)
     }
@@ -457,6 +460,7 @@ impl Library {
             }
         }
         tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=excluded.complete,updated=excluded.updated",params![account,kind,category,complete])?;
+        if kind=="live" { parental::purge_adult_live_history(tx,Some(account))?; }
         Ok(())
     }
     pub fn load_catalog_scan(&self,account:&str,scope:&str,kind:&str,category:&str)->Result<Option<(String,Vec<String>)>> {

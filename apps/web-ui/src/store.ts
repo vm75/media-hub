@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { excludedDefaults, type Section } from './catalog';
+import { excludedDefaults, getMedia, type Section } from './catalog';
 
 export interface Profile {
   name: string;
@@ -65,7 +65,12 @@ export function useStore() {
   const [state, setState] = useState<State>(() => {
     try {
       const saved = localStorage.getItem(storageKey);
-      return saved ? { ...seed, ...JSON.parse(saved) } : seed;
+      if (!saved) return seed;
+      const restored: State = { ...seed, ...JSON.parse(saved) };
+      return { ...restored, profiles: restored.profiles.map(profile => ({
+        ...profile,
+        recentChannels: profile.recentChannels?.filter(id => getMedia(id).kind === 'Live TV' && getMedia(id).category !== 'Adult'),
+      })) };
     } catch {
       return seed;
     }

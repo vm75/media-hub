@@ -8,7 +8,8 @@ fn category_protected(alias:&str)->String {
          OR lower({alias}.name) LIKE '%erotic%')")
 }
 
-fn item_protected()->String {
+// Confirmed classification excludes uncertainty about incomplete category sync.
+fn item_confirmed_protected()->String {
     let category=category_protected("ac");
     format!("((CASE WHEN json_valid(m.raw) THEN
             COALESCE(CAST(json_extract(m.raw,'$.censored') AS TEXT) IN ('1','true'),0)
@@ -17,11 +18,29 @@ fn item_protected()->String {
             ELSE 0 END)
          OR EXISTS(SELECT 1 FROM membership am JOIN categories ac
             ON ac.account=am.account AND ac.kind=am.kind AND ac.id=am.category
-            WHERE am.account=m.account AND am.kind='live' AND am.id=m.id AND {category})
-         OR EXISTS(SELECT 1 FROM categories ac
+            WHERE am.account=m.account AND am.kind='live' AND am.id=m.id AND {category}))")
+}
+
+fn item_protected()->String {
+    let confirmed=item_confirmed_protected();
+    let category=category_protected("ac");
+    format!("({confirmed} OR EXISTS(SELECT 1 FROM categories ac
             WHERE ac.account=m.account AND ac.kind='live' AND {category}
               AND NOT EXISTS(SELECT 1 FROM sync_state ss WHERE ss.account=ac.account
                 AND ss.kind=ac.kind AND ss.category=ac.id AND ss.complete=1)))")
+}
+
+/// Remove existing history only for channels positively identified as adult.
+/// Missing catalog data is not evidence that old normal history should be deleted.
+pub(super) fn purge_adult_live_history(db:&Connection,account:Option<&str>)->Result<()> {
+    let protected=item_confirmed_protected();
+    let matching=format!("EXISTS(SELECT 1 FROM profiles p JOIN media m ON m.account=p.account
+        WHERE p.id=h.profile AND (?1 IS NULL OR p.account=?1) AND m.kind='live'
+          AND m.id=h.media_id AND {protected})");
+    db.execute(&format!("DELETE FROM watch_sessions AS h WHERE h.kind='live' AND {matching}"),[account])?;
+    let matching=matching.replace("h.media_id","h.id");
+    db.execute(&format!("DELETE FROM watch AS h WHERE h.kind='live' AND {matching}"),[account])?;
+    Ok(())
 }
 
 impl Library {
