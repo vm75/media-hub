@@ -154,7 +154,7 @@ impl Library {
         if ids.is_empty() { return Ok(Default::default()); }
         let mut stmt = self.db.prepare_cached(
             "SELECT series, COUNT(DISTINCT id) FROM series_nodes
-             WHERE account=?1 AND season IS NULL
+             WHERE account=?1 AND season=''
                AND series IN (SELECT value FROM json_each(?2))
              GROUP BY series",
         )?;
@@ -167,7 +167,7 @@ impl Library {
     pub fn cached_season_counts(&self, account: &str) -> Result<std::collections::HashMap<String, usize>> {
         let mut map = std::collections::HashMap::new();
         let mut stmt = self.db.prepare_cached(
-            "SELECT series, COUNT(DISTINCT id) FROM series_nodes WHERE account=?1 AND season IS NULL GROUP BY series",
+            "SELECT series, COUNT(DISTINCT id) FROM series_nodes WHERE account=?1 AND season='' GROUP BY series",
         )?;
         let rows = stmt.query_map(params![account], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as usize))

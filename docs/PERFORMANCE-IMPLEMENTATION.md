@@ -1,6 +1,6 @@
 # Catalog performance implementation plan
 
-**Proposed. No runtime changes have shipped under this plan.** The [performance proposal](PERFORMANCE-IMPROVEMENT-PLAN.md) owns the workload, evidence, provider constraints and [timing targets](PERFORMANCE-IMPROVEMENT-PLAN.md#6-proposed-measurable-acceptance-criteria). This document defines the work order and proposed contracts. All new routes, settings, schema changes and checks below are prospective. Record measured results separately in `docs/PERFORMANCE-VERIFICATION.md` starting with step 1.
+**Implementation started; no delivery gate has been qualified.** See [verification and remaining work](PERFORMANCE-VERIFICATION.md). The [performance proposal](PERFORMANCE-IMPROVEMENT-PLAN.md) owns the workload, evidence, provider constraints and [timing targets](PERFORMANCE-IMPROVEMENT-PLAN.md#6-proposed-measurable-acceptance-criteria). This document defines the work order and proposed contracts. All new routes, settings, schema changes and checks below are prospective. Record measured results separately in `docs/PERFORMANCE-VERIFICATION.md` starting with step 1.
 
 ## Delivery sequence
 
