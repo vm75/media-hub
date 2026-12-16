@@ -112,6 +112,7 @@ pub struct Portal {
     pub(crate) guides: crate::scheduler::Flights<((String,u64),String,String),Value>,
     pub(crate) series: crate::scheduler::Flights<((String,u64),String,crate::media::SeriesRead),usize>,
     pub(crate) series_jobs: crate::catalog_jobs::Jobs,
+    pub(crate) watch_next_jobs: crate::catalog_jobs::Jobs,
     pub(crate) archive_sync: Arc<Semaphore>,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
@@ -398,6 +399,7 @@ impl Portal {
             guides: crate::scheduler::Flights::new(),
             series: crate::scheduler::Flights::new(),
             series_jobs: Default::default(),
+            watch_next_jobs: Default::default(),
             archive_sync: Arc::new(Semaphore::new(1)),
             runtime: RwLock::new(runtime),
             commands,
@@ -611,6 +613,10 @@ impl Portal {
             }
         }
     }
+    pub(crate) async fn watch_next_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state.acquire(crate::scheduler::Priority::WatchNext).await.ok_or_else(crate::api::Error::busy)
+    }
+
     pub(crate) async fn interactive_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
         self.state.acquire(crate::scheduler::Priority::Interactive).await.ok_or_else(crate::api::Error::busy)
     }

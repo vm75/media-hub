@@ -278,6 +278,7 @@ pub(crate) enum SeriesRead {
     Episodes(String),
     RefreshSeasons(bool),
     RefreshEpisodes(String,bool),
+    WatchNext(Option<String>),
 }
 
 async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Option<&str>) -> Result<Option<Vec<media_hub_library::SeriesNode>>> {
@@ -287,11 +288,11 @@ async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Op
 }
 
 async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>) -> Result<Vec<media_hub_library::SeriesNode>> {
-    fetch_series_list(app, grant, movie, season, None, false).await
+    fetch_series_list(app, grant, movie, season, None, false, false).await
 }
 
-async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>, job: Option<&crate::catalog_jobs::Key>, newest_first: bool) -> Result<Vec<media_hub_library::SeriesNode>> {
-    let force=job.is_some();
+async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>, job: Option<&crate::catalog_jobs::Key>, newest_first: bool, watch_only: bool) -> Result<Vec<media_hub_library::SeriesNode>> {
+    let force=job.is_some() || watch_only;
     let portal = app.portal(grant);
     let scope = grant.catalog_scope().0.clone();
     if !force {
@@ -299,17 +300,30 @@ async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Opt
             return Ok(list);
         }
     }
-    let read = if force { season.map_or(SeriesRead::RefreshSeasons(newest_first), |id| SeriesRead::RefreshEpisodes(id.to_owned(),newest_first)) }
+    let read = if watch_only {SeriesRead::WatchNext(season.map(str::to_owned))}
+        else if force { season.map_or(SeriesRead::RefreshSeasons(newest_first), |id| SeriesRead::RefreshEpisodes(id.to_owned(),newest_first)) }
         else { season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned())) };
     portal.series.run((grant.catalog_scope().clone(), movie.to_owned(), read), async {
+        let tail_probe=if watch_only {
+            let (account,id,season)=(grant.catalog_account().to_owned(),movie.to_owned(),season.map(str::to_owned));
+            let (recent,allow_tail)=app.reads.run(move|db|db.watch_probe_plan(&account,&id,season.as_deref())).await.map_err(|_|Error::internal())?;
+            if recent {return Ok(0);}
+            allow_tail
+        }else{false};
+        let ui_waiting=||watch_only && [true,false].into_iter().any(|order|
+            portal.series_jobs.interested(&series_job_key(grant,movie,season,false,order)) ||
+            portal.series_jobs.interested(&series_job_key(grant,movie,None,true,order)));
         let mut pages = Box::new(media_hub_providers::stalker::SeriesPages::with_order(newest_first));
+        let mut last_event:Option<std::time::Instant>=None;
+        let mut dirty=false;
         loop {
             if !app.catalog_current(grant) { return Err(Error::missing()); }
             let mut attempts=0;
             let mut connection=loop {
-                if job.is_some_and(|key|!portal.series_jobs.demanded(key)){return Err(Error::catalog_canceled());}
+                if ui_waiting() || job.is_some_and(|key|!portal.series_jobs.demanded(key)){return Err(Error::catalog_canceled());}
                 if !app.catalog_current(grant){return Err(Error::missing());}
-                match portal.interactive_lock().await {
+                let acquired=if watch_only {portal.watch_next_lock().await}else{portal.interactive_lock().await};
+                match acquired {
                     Ok(guard)=>break guard,
                     Err(error) if force && error.code()=="portal_busy" && attempts<3=>{
                         attempts+=1;
@@ -318,7 +332,7 @@ async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Opt
                     Err(error)=>return Err(error),
                 }
             };
-            if job.is_some_and(|key|!portal.series_jobs.demanded(key)){return Err(Error::catalog_canceled());}
+            if ui_waiting() || job.is_some_and(|key|!portal.series_jobs.demanded(key)){return Err(Error::catalog_canceled());}
             if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
             if !force {
                 if let Some(list) = cached_series_list(app, grant.catalog_account(), movie, season).await? {
@@ -329,13 +343,19 @@ async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Opt
             let profile = grant.catalog_profile();
             let movie = movie.to_owned();
             let season = season.map(str::to_owned);
-            let step = crate::scheduler::run_page(async move {
+            let (step,changed) = crate::scheduler::run_page(async move {
                 worker.connect(&mut connection, profile).await.map_err(Error::provider_failure)?;
                 let (reply, done) = oneshot::channel();
-                worker.commands.send(Command::SeriesListPage { profile, movie, season, pages, reply })
+                worker.commands.send(Command::SeriesListPage { profile, movie, season, pages, tail_probe:tail_probe && watch_only, reply })
                     .map_err(|_| Error::portal())?;
                 done.await.map_err(|_| Error::portal())?.map_err(Error::provider_failure)
             }).await?;
+            dirty|=changed;
+            if watch_only && dirty && (step.is_ok() || last_event.is_none_or(|at|at.elapsed()>=std::time::Duration::from_secs(3))){
+                app.events.publish(grant.account.clone(),None,"series");
+                last_event=Some(std::time::Instant::now());
+                dirty=false;
+            }
             match step {
                 Ok(count) => return Ok(count),
                 Err(next) => pages = next,
@@ -510,7 +530,7 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
             if !job.start(){return;}
             let result=if !app.catalog_current(&grant){Err(Error::missing())}
             else if q.full {refresh_series_ordered(app.clone(),grant.clone(),id,false,newest_first).await}
-            else {fetch_series_list(&app,&grant,&id,q.season.as_deref(),Some(&key),newest_first).await.map(|rows|rows.len())};
+            else {fetch_series_list(&app,&grant,&id,q.season.as_deref(),Some(&key),newest_first,false).await.map(|rows|rows.len())};
             portal.series_jobs.record(&key,&result);
             job.finish(result);
             app.events.publish(grant.account.clone(),None,"series");
@@ -524,6 +544,95 @@ pub async fn cancel_series_refresh(State(app):State<Shared>,headers:HeaderMap,ax
     let grant=api::auth(&app,&headers).await?;
     if !app.portal(&grant).series_jobs.withdraw(&grant,&id){return Err(Error::missing());}
     Ok(Json(json!({"withdrawn":true})))
+}
+
+/// Profile-scoped admission; the task is independent of HTTP and bounded by
+/// caller demand, portal generation, authorization and a 30-minute deadline.
+pub async fn refresh_watch_next(State(app):State<Shared>,headers:HeaderMap)->Result<(StatusCode,Json<Value>)>{
+    crate::login::check_origin(&headers)?;
+    let grant=api::auth(&app,&headers).await?;
+    let portal=app.portal(&grant);
+    let (scope,generation)=grant.catalog_scope().clone();
+    let key=(scope,generation,"watch-next",Some(json!([grant.profile,grant.adult_session.is_none()]).to_string()));
+    let (handle,job,created)=portal.watch_next_jobs.admit(&grant,key.clone(),"refresh")?;
+    let status=job.status();
+    if created {
+        tokio::spawn(async move{
+            if !job.start(){return;}
+            let mut shutdown=app.shutdown.subscribe();
+            let withdrawn=async{
+                loop{
+                    let changed=portal.watch_next_jobs.changed();
+                    if !portal.watch_next_jobs.demanded(&key) || !app.catalog_current(&grant){return;}
+                    tokio::select!{
+                        _=changed=>{},
+                        _=tokio::time::sleep(std::time::Duration::from_secs(1))=>{},
+                    }
+                }
+            };
+            let result=tokio::select!{
+                _=withdrawn=>Err(Error::catalog_canceled()),
+                _=shutdown.changed()=>Err(Error::catalog_canceled()),
+                _=tokio::time::sleep(std::time::Duration::from_secs(30*60))=>Err(Error::busy()),
+                result=refresh_tracked_series(&app,&grant)=>result,
+            };
+            job.finish(result);
+        });
+    }
+    Ok((StatusCode::ACCEPTED,Json(json!({"scheduled":true,"id":handle,"status":status}))))
+}
+
+pub async fn cancel_watch_next_refresh(State(app):State<Shared>,headers:HeaderMap,axum::extract::Path(id):axum::extract::Path<String>)->Result<Json<Value>>{
+    crate::login::check_origin(&headers)?;
+    let grant=api::auth(&app,&headers).await?;
+    if !app.portal(&grant).watch_next_jobs.withdraw(&grant,&id){return Err(Error::missing());}
+    Ok(Json(json!({"withdrawn":true})))
+}
+
+async fn refresh_tracked_series(app:&Shared,grant:&Grant)->Result<usize>{
+    let (account,profile,locked)=(grant.catalog_account().to_owned(),grant.catalog_profile(),grant.adult_session.is_none());
+    let ids=app.reads.run(move|db|db.with_parental_lock(locked,|db|{
+        let ids=db.tracked_watch_next_series(profile)?;
+        // Unchecked/oldest first. Do not let a long list starve its tail.
+        let mut work=Vec::new();
+        for id in ids {
+            let (recent,_)=db.watch_probe_plan(&account,&id,None)?;
+            work.push((recent,id));
+        }
+        work.sort();
+        Ok::<_,rusqlite::Error>(work.into_iter().map(|(_,id)|id).collect::<Vec<_>>())
+    })).await.map_err(|_|Error::internal())?;
+    let mut refreshed=0;
+    let mut first_error=None;
+    for id in ids {
+        if !app.catalog_current(grant){return Err(Error::missing());}
+        // The user may have removed a show or changed visibility while the
+        // batch was queued. Recheck before each show.
+        let (movie,profile,locked)=(id.clone(),grant.catalog_profile(),grant.adult_session.is_none());
+        let still_tracked=app.reads.run(move|db|db.with_parental_lock(locked,|db|{
+            if !db.watch_next_tracked(profile,&movie)?{return Ok::<_,rusqlite::Error>(false);}
+            let Some(catalog_id)=db.series_catalog_id(profile,&movie)?else{return Ok(false)};
+            Ok(db.entry(profile,"series",&catalog_id)?.is_some())
+        })).await.map_err(|_|Error::internal())?;
+        if !still_tracked{continue;}
+        let result=async{
+            let seasons=fetch_series_list(app,grant,&id,None,None,true,true).await?;
+            if let Some(latest)=seasons.last(){
+                fetch_series_list(app,grant,&id,Some(&latest.id),None,true,true).await?;
+            }
+            Ok::<_,Error>(())
+        }.await;
+        match result{
+            Ok(())=>{refreshed+=1;},
+            Err(error) if error.code()=="catalog_canceled"=>{},
+            Err(error)=>{
+                if error.retry_after().is_some() || error.code()=="portal_authentication"{return Err(error);}
+                if first_error.is_none(){first_error=Some(error);}
+                app.events.publish(grant.account.clone(),None,"series");
+            }
+        }
+    }
+    if let Some(error)=first_error{Err(error)}else{Ok(refreshed)}
 }
 
 #[derive(Deserialize)]

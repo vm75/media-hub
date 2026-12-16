@@ -640,6 +640,24 @@ impl Library {
         }
         tx.commit()
     }
+    /// Include caught-up shows, not just the currently displayed Watch Next
+    /// cards. Filter the profile's hidden, excluded and adult-restricted rows.
+    pub fn tracked_watch_next_series(&self,profile:i64)->Result<Vec<String>> {
+        let mut stmt=self.db.prepare("SELECT substr(p.key,length('watch_next_added:')+1)
+            FROM profile_preferences p WHERE p.profile=?1 AND p.key GLOB 'watch_next_added:*' AND p.value='1'
+            AND NOT EXISTS(SELECT 1 FROM profile_preferences h WHERE h.profile=p.profile
+              AND h.key='watch_next_hidden:'||substr(p.key,length('watch_next_added:')+1) AND h.value='1')
+            ORDER BY p.key")?;
+        let ids=stmt.query_map([profile],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>>>()?;
+        let mut visible=Vec::new();
+        for series in ids {
+            if let Some(id)=self.series_catalog_id(profile,&series)? {
+                if self.entry(profile,"series",&id)?.is_some(){visible.push(series);}
+            }
+        }
+        Ok(visible)
+    }
+
     pub fn watch_next_tracked(&self,profile:i64,series:&str)->Result<bool> {
         if self.watch_next_hidden(profile,series)? {return Ok(false);}
         Ok(self.preference(profile,&format!("watch_next_added:{series}"))?.as_deref()==Some("1"))
@@ -863,6 +881,8 @@ mod tests {
         assert!(!db.query(b,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);
         assert!(db.search(a,"Show",20,0).unwrap()[0].watched);
         assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        assert_eq!(db.tracked_watch_next_series(a).unwrap(),vec!["s".to_owned()]);
+        assert!(db.tracked_watch_next_series(b).unwrap().is_empty());
         db.cache_series_nodes("portal","s",Some("2"),&[node("1","Episode 1"),node("2","New")]).unwrap();
         assert!(!db.series_status(a,"s").unwrap().caught_up());
         assert!(!db.query(a,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);

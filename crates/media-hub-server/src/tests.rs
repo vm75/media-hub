@@ -1191,6 +1191,88 @@ async fn details_falls_back_to_catalog_metadata_when_portal_declines_movie_detai
 }
 
 #[tokio::test]
+async fn active_watch_next_refresh_is_profile_scoped_and_asynchronous() {
+    let fixture=Fixture::new();
+    let app=App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
+    let router=api::router(app.clone());
+    let (status,_)=request(&router,"POST","/api/v1/watch-next/refresh",None,Some(json!({}))).await;
+    assert_eq!(status,StatusCode::UNAUTHORIZED);
+    let (status,job)=request(&router,"POST","/api/v1/watch-next/refresh",Some(A),Some(json!({}))).await;
+    assert_eq!(status,StatusCode::ACCEPTED);
+    let path=format!("/api/v1/watch-next/refresh/{}",job["id"].as_str().unwrap());
+    let (status,_)=request(&router,"DELETE",&path,Some(B),None).await;
+    assert_eq!(status,StatusCode::NOT_FOUND);
+    let (status,_)=request(&router,"DELETE",&path,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn watch_next_refresh_discovers_new_episodes_of_caught_up_show() {
+    use axum::{extract::Query, routing::get, Json};
+    use std::collections::HashMap;
+    let calls=std::sync::Arc::new(AtomicU64::new(0));
+    let counter=calls.clone();
+    let fixture_router=Router::new().route("/stalker_portal/server/load.php",get(
+        move |Query(query):Query<HashMap<String,String>>|{
+            let counter=counter.clone();
+            async move{
+                let js=match query["action"].as_str(){
+                    "handshake"=>json!({"token":"handshake-token","random":"fixture"}),
+                    "get_profile"=>json!({"token":"profile-token"}),
+                    "get_ordered_list"=>{
+                        counter.fetch_add(1,Ordering::Relaxed);
+                        if query.get("season_id").is_some_and(|s|s=="0"){
+                            json!({"total_items":1,"max_page_items":1,"data":[{"id":"s1","season_id":"s1","name":"Season 1","is_season":true}]})
+                        }else{
+                            json!({"total_items":2,"max_page_items":2,"data":[
+                                {"id":"e1","episode_id":"e1","name":"Old episode","is_episode":true,"series_number":1},
+                                {"id":"e2","episode_id":"e2","name":"New episode","is_episode":true,"series_number":2}]})
+                        }
+                    }
+                    other=>panic!("unexpected fixture operation {other}"),
+                };
+                Json(json!({"js":js}))
+            }
+        }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("http://{}",listener.local_addr().unwrap());
+    let _server=tokio::spawn(async move{axum::serve(listener,fixture_router).await.unwrap();});
+    let fixture=Fixture::new();
+    let app=App::new_for_test(fixture.config(&url),None).unwrap();
+    let account=app.portals["one"].key.clone();
+    let a=app.authenticate(A).unwrap().profile;
+    app.store.run(move|db|{
+        db.category(&account,"series","5","Series")?;
+        db.merge_category(&account,"series","5",&[Item{
+            id:"show-1".into(),kind:"series".into(),parent:None,title:"Show One".into(),
+            raw:json!({"id":"show-1","movie_id":"series-1","name":"Show One","is_series":1}).to_string(),added:None,
+        }],true)?;
+        db.merge_series(&account,"series-1",&[media_hub_library::EpisodeRecord{
+            watch_id:json!(["series-1","s1","e1"]).to_string(),season:"s1".into(),id:"e1".into(),
+            title:"Old episode".into(),season_order:0,episode_order:0,
+        }],true)?;
+        db.add_watch_next(a,"series-1")?;
+        db.mark_series(a,"series-1",None,None,true)?;
+        Ok::<_,rusqlite::Error>(())
+    }).await.unwrap();
+    let router=api::router(app.clone());
+    assert_eq!(request(&router,"GET","/api/v1/history?view=next",Some(A),None).await.1,json!([]));
+    assert_eq!(request(&router,"POST","/api/v1/watch-next/refresh",Some(B),Some(json!({}))).await.0,StatusCode::ACCEPTED);
+    assert_eq!(request(&router,"POST","/api/v1/watch-next/refresh",Some(A),Some(json!({}))).await.0,StatusCode::ACCEPTED);
+    tokio::time::timeout(std::time::Duration::from_secs(5),async{
+        loop {
+            let (_,rows)=request(&router,"GET","/api/v1/history?view=next",Some(A),None).await;
+            if rows[0]["episode"][2]=="e2"{break;}
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }).await.expect("new episode must reach Watch Next without opening the show");
+    assert_eq!(calls.load(Ordering::Relaxed),2);
+    assert_eq!(request(&router,"GET","/api/v1/history?view=next",Some(B),None).await.1,json!([]));
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn opening_partial_series_completes_hierarchy_before_marking() {
     use axum::{extract::Query, routing::get, Json};
     use std::collections::HashMap;

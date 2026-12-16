@@ -388,6 +388,12 @@ export class ServerApi {
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
+  refreshWatchNext() {
+    return this.call<{scheduled:boolean; id:string}>('POST',endpoint('watch-next/refresh'),{});
+  }
+  cancelWatchNextRefresh(id:string) {
+    return this.call<{withdrawn:boolean}>('DELETE',endpoint('watch-next/refresh/'+encodeURIComponent(id)));
+  }
   changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest' | 'add') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
   markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
   startFrom(id: string, season: string, episode: string) {

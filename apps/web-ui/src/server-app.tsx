@@ -474,6 +474,46 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   currentPortal.current = info.value?.portal;
   const [checkingPortal, setCheckingPortal] = useState(false);
   useEffect(() => { void api.syncCatalog().catch(() => {}); }, [api]);
+  // Refresh the selected profile only while its client is active. The server
+  // deduplicates callers and checks scope freshness before contacting a portal.
+  const activePortalId = info.value?.portal.id;
+  useEffect(() => {
+    if (resolvedProfile === undefined || !activePortalId || signedOut || pendingProfile !== undefined) return;
+    let disposed = false;
+    let generation = 0;
+    let handle: string | undefined;
+    const cancel = () => {
+      generation++;
+      const id = handle;
+      handle = undefined;
+      if (id) void api.cancelWatchNextRefresh(id).catch(() => {});
+    };
+    const refresh = () => {
+      if (disposed || document.hidden) return;
+      const current = ++generation;
+      void api.refreshWatchNext().then(result => {
+        if (disposed || generation !== current || document.hidden) {
+          void api.cancelWatchNextRefresh(result.id).catch(() => {});
+          return;
+        }
+        const previous = handle;
+        handle = result.id;
+        if (previous && previous !== handle) void api.cancelWatchNextRefresh(previous).catch(() => {});
+      }, () => {});
+    };
+    const visibility = () => document.hidden ? cancel() : refresh();
+    refresh();
+    const timer = window.setInterval(refresh, 30 * 60 * 1000);
+    document.addEventListener('visibilitychange', visibility);
+    window.addEventListener('online', refresh);
+    return () => {
+      disposed = true;
+      cancel();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visibility);
+      window.removeEventListener('online', refresh);
+    };
+  }, [api, resolvedProfile, activePortalId, signedOut, pendingProfile, revisions.parental, online]);
   useEffect(() => {
     let timer: number | undefined;
     let disconnected = false;

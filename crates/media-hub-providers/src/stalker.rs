@@ -268,6 +268,20 @@ impl SeriesPages {
 
     /// Canonical provider rank of the latest validated batch, independent of
     /// traversal order. Do not publish the oldest probe before the newest page.
+    /// Only use a full, parseable first page as the immutable head anchor
+    /// for an append-oriented tail check. A partial/ambiguous page forces a scan.
+    pub fn probe_head(&self) -> Option<&[SeriesEntry]> {
+        let head=self.batches.get(&1)?;
+        let page=self.observed_page?;
+        let batch=self.batches.get(&page)?;
+        let total=self.pages.total?;
+        let expected=total.checked_sub((page-1)*self.page_size)?.min(self.page_size);
+        if self.newest_first && page>1 && head.len()==self.page_size
+            && expected>0 && batch.len()==expected {
+            Some(head)
+        }else{None}
+    }
+
     pub fn observed_page(&self) -> Option<(usize, &[SeriesEntry])> {
         let page = self.observed_page?;
         Some(((page - 1) * self.page_size, self.batches.get(&page)?.as_slice()))

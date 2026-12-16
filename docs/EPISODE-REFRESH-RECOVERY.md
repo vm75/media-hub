@@ -92,3 +92,28 @@ provider ordering must be checked in live qualification. The complete list
 is committed in canonical order irrespective of fetch order. No unverified
 provider sort parameter is sent. Full-refresh season traversal also follows
 the preference. Legacy playback and bulk API callers retain canonical order.
+
+## Active-profile Watch Next refresh
+
+The connected browser/TV client admits a profile-scoped refresh on startup,
+profile change, foreground return and every 30 minutes while visible. The
+server includes tracked shows that are already caught up (and therefore absent
+from the visible shelf), but excludes hidden and unauthorized shows. Each
+batch is bounded and withdrawable; a provider page already running is allowed
+to finish. Playback and interactive reads outrank Watch Next, which outranks
+catalog scans and general maintenance. Shared provider scope flights and
+persistent freshness stamps prevent duplicate work across profiles.
+
+For each tracked show, refresh the season directory and its latest season.
+A missing baseline or reconciliation deadline requires a full selected-season
+scan. Otherwise use page 1 for bounds and inspect the tail newest-first until
+a complete page agrees with cached identities, titles, numbers and canonical
+ranks, with an unchanged first-page anchor. New observations are merged without
+deleting history or claiming complete coverage. A tail probe does not prove
+that older pages are unchanged: full reconciliation is due every 24 hours.
+Older seasons are not periodically crawled; opening or explicitly refreshing
+one remains the way to check its updates. No database cleanup is required. Progress notifications are coalesced when
+new pages arrive, rather than waiting for a large season to finish.
+Schema 29 adds separate probe timestamps, preserving prior data. The actual
+interval depends on the number of tracked shows, portal availability and
+interactive load; the 30-minute interval is a scheduling target, not a guarantee.

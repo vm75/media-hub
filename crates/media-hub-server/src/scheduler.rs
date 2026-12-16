@@ -12,6 +12,7 @@ pub enum Priority {
     Playback,
     Interactive,
     Read,
+    WatchNext,
     Catalog,
     Background,
 }
@@ -100,6 +101,7 @@ impl<T> Scheduler<T> {
                 Priority::Playback => 32,
                 Priority::Interactive => 28,
                 Priority::Read => 22,
+                Priority::WatchNext => 18,
                 Priority::Catalog => 16,
                 Priority::Background => 12,
             };
@@ -122,7 +124,7 @@ impl<T> Scheduler<T> {
                     let mut state = self.state.lock().unwrap();
                     // Fairness among maintenance lanes must never delay playback
                     // or a user waiting for episodes, details or selected content.
-                    let urgent = state.waiting.iter().any(|w| w.1 <= Priority::Interactive);
+                    let urgent = state.waiting.iter().any(|w| w.1 <= Priority::Interactive || w.1 == Priority::WatchNext);
                     let index = if state.grants % 8 == 7 && !urgent {
                         0
                     } else {
@@ -206,6 +208,8 @@ mod tests {
         tokio::task::yield_now().await;
         let catalog = enqueue(Priority::Catalog);
         tokio::task::yield_now().await;
+        let watch_next = enqueue(Priority::WatchNext);
+        tokio::task::yield_now().await;
         let interactive = enqueue(Priority::Interactive);
         tokio::task::yield_now().await;
         let playback = enqueue(Priority::Playback);
@@ -213,6 +217,7 @@ mod tests {
         drop(held);
         drop(playback.await.unwrap());
         drop(interactive.await.unwrap());
+        drop(watch_next.await.unwrap());
         drop(catalog.await.unwrap());
         drop(background.await.unwrap());
     }

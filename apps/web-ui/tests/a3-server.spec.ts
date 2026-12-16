@@ -646,6 +646,7 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   // TV Show from details: Down from controls jumps to next episode, Up from seek jumps to previous episode.
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  await page.getByRole('button', { name: /^Season 1\b/ }).click();
   await page.getByRole('button', { name: 'Episode two', exact: true }).click();
   await emitLoaded(1);
   const heading = page.locator('.overlay-header h1');

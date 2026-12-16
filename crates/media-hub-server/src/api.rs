@@ -48,6 +48,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/catalog/sync/{id}",get(sync_status).delete(cancel_sync))
         .route("/api/v1/watch", get(watch).put(mark))
         .route("/api/v1/watch-next", put(change_watch_next))
+        .route("/api/v1/watch-next/refresh", post(crate::media::refresh_watch_next))
+        .route("/api/v1/watch-next/refresh/{id}", delete(crate::media::cancel_watch_next_refresh))
         .route("/api/v1/history", get(history))
         .route("/api/v1/events", get(events))
         .route("/api/v1/browser/events", get(browser_events))

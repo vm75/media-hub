@@ -78,7 +78,8 @@ pub enum Command {
         movie: String,
         season: Option<String>,
         pages: Box<SeriesPages>,
-        reply: Reply<Result<usize, Box<SeriesPages>>>,
+        tail_probe: bool,
+        reply: Reply<(Result<usize, Box<SeriesPages>>, bool)>,
     },
     Play(
         i64,
@@ -300,7 +301,7 @@ pub fn worker_with_store(
                     .await;
                     continue;
                 }
-                Command::SeriesListPage { profile, movie, season, mut pages, reply } => {
+                Command::SeriesListPage { profile, movie, season, mut pages, tail_probe, reply } => {
                     respond_unit(reply, async {
                         let store = store.as_ref().ok_or("Library unavailable")?;
                         let account = store.run(move |db| db.profile_account(profile)).await?;
@@ -308,17 +309,32 @@ pub fn worker_with_store(
                             .ok_or("Connect to this series' portal first")?;
                         let Some(entries) = pages.advance(portal, &movie, season.as_deref()).await
                             .map_err(|error| error.to_string())? else {
+                            let mut changed=false;
                             if let Some((offset,entries))=pages.observed_page() {
-                                let nodes:Vec<_>=entries.iter().map(|e|media_hub_library::SeriesNode {
+                                let to_nodes=|entries:&[SeriesEntry]|entries.iter().map(|e|media_hub_library::SeriesNode {
                                     id:e.id.clone(),title:e.title.clone(),number:e.number.clone(),
-                                }).collect();
-                                store.run(move |db|db.merge_series_page(&account,&movie,season.as_deref(),offset,&nodes)).await?;
+                                }).collect::<Vec<_>>();
+                                let nodes=to_nodes(entries);
+                                let head=if tail_probe {pages.probe_head().map(to_nodes)}else{None};
+                                let (matched,inserted)=store.run(move |db|{
+                                    if let (Some(season),Some(head))=(season.as_deref(),head.as_ref()) {
+                                        if db.series_page_matches(&account,&movie,season,0,head).map_err(|e|e.to_string())?
+                                            && db.series_page_matches(&account,&movie,season,offset,&nodes).map_err(|e|e.to_string())? {
+                                            db.record_watch_probe(&account,&movie,season).map_err(|e|e.to_string())?;
+                                            return Ok::<_,String>((true,0));
+                                        }
+                                    }
+                                    let inserted=db.merge_series_page(&account,&movie,season.as_deref(),offset,&nodes).map_err(|e|e.to_string())?;
+                                    Ok((false,inserted))
+                                }).await?;
+                                if matched {return Ok((Ok(0),false));}
+                                changed=inserted>0;
                             }
-                            return Ok(Err(pages));
+                            return Ok((Err(pages),changed));
                         };
                         let count = entries.len();
                         series::cache_list(store, account, movie, season, &entries).await?;
-                        Ok(Ok(count))
+                        Ok((Ok(count),true))
                     }).await;
                     continue;
                 }
