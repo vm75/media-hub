@@ -469,8 +469,14 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let (rows, progresses, season_counts) = app.reads.run(move |db| {
         let rows = db.with_parental_lock(locked,|db|db.server_catalog(grant.profile, kind, query.category.as_deref(),
             &query.q, limit, query.offset, sort, pin))?;
-        let progresses = if kind == "movie" { db.resume_progresses(grant.profile, Some("movie"))? } else { Default::default() };
-        let season_counts = if kind == "series" { db.cached_season_counts(&account)? } else { Default::default() };
+        let progresses = if kind == "movie" {
+            let ids: Vec<_> = rows.iter().map(|row| row.item.id.clone()).collect();
+            db.resume_progresses_for_ids(grant.profile, kind, &ids)?
+        } else { Default::default() };
+        let season_counts = if kind == "series" {
+            let ids: Vec<_> = rows.iter().map(crate::media::series_id).collect();
+            db.cached_season_counts_for_ids(&account, &ids)?
+        } else { Default::default() };
         Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
     }).await.map_err(|_| Error::internal())?;
     let artwork_base = portal.artwork_base();

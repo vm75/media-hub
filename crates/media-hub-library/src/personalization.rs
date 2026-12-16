@@ -133,6 +133,37 @@ impl Library {
         }
         Ok(map)
     }
+    /// Catalog overlays must read only the already-authorized page of IDs.
+    pub fn resume_progresses_for_ids(&self, profile: i64, kind: &str, ids: &[String]) -> Result<std::collections::HashMap<(String, String), f32>> {
+        if ids.is_empty() { return Ok(Default::default()); }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT kind, id, position, duration FROM watch
+             WHERE profile=?1 AND kind=?2 AND duration>0 AND position>0
+               AND id IN (SELECT value FROM json_each(?3))",
+        )?;
+        let rows = stmt.query_map(params![profile, kind, serde_json::json!(ids).to_string()], |row| {
+            let pos: i64 = row.get(2)?;
+            let dur: i64 = row.get(3)?;
+            Ok(((row.get(0)?, row.get(1)?), (pos as f32 / dur as f32).clamp(0.0, 1.0)))
+        })?;
+        rows.collect()
+    }
+
+    /// The IDs here are canonical series identities, not necessarily catalog IDs.
+    pub fn cached_season_counts_for_ids(&self, account: &str, ids: &[String]) -> Result<std::collections::HashMap<String, usize>> {
+        if ids.is_empty() { return Ok(Default::default()); }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT series, COUNT(DISTINCT id) FROM series_nodes
+             WHERE account=?1 AND season IS NULL
+               AND series IN (SELECT value FROM json_each(?2))
+             GROUP BY series",
+        )?;
+        let rows = stmt.query_map(params![account, serde_json::json!(ids).to_string()], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as usize))
+        })?;
+        rows.collect()
+    }
+
     pub fn cached_season_counts(&self, account: &str) -> Result<std::collections::HashMap<String, usize>> {
         let mut map = std::collections::HashMap::new();
         let mut stmt = self.db.prepare_cached(
@@ -693,6 +724,28 @@ mod tests {
         (db,a,b)
     }
     fn node(id:&str,title:&str)->SeriesNode {SeriesNode{id:id.into(),title:title.into(),number:Some(id.into())}}
+    #[test]
+    fn catalog_overlays_are_limited_to_requested_ids_and_scope() {
+        let (mut db, a, b) = fixture();
+        let (session, _) = db.begin_playback(a, "movie", "m", "Movie", Some("first")).unwrap();
+        assert!(db.save_playback(session, a, Some("first"), (30, 200, 30, false), true).unwrap());
+        let ids = vec!["m".into(), "m".into(), "missing".into()];
+        assert_eq!(db.resume_progresses_for_ids(a, "movie", &ids).unwrap(), db.resume_progresses(a, Some("movie")).unwrap());
+        assert!(db.resume_progresses_for_ids(a, "movie", &["missing".into()]).unwrap().is_empty());
+        assert!(db.resume_progresses_for_ids(b, "movie", &ids).unwrap().is_empty());
+        assert!(db.resume_progresses_for_ids(a, "live", &ids).unwrap().is_empty());
+        assert!(db.resume_progresses_for_ids(a, "movie", &[]).unwrap().is_empty());
+
+        db.cache_series_nodes("portal", "s", None, &[node("1", "One"), node("2", "Two")]).unwrap();
+        db.cache_series_nodes("portal", "other", None, &[node("1", "One")]).unwrap();
+        let series = vec!["s".into(), "s".into(), "missing".into()];
+        let counts = db.cached_season_counts_for_ids("portal", &series).unwrap();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts.get("s"), Some(&2));
+        assert!(db.cached_season_counts_for_ids("other-account", &series).unwrap().is_empty());
+        assert!(db.cached_season_counts_for_ids("portal", &[]).unwrap().is_empty());
+    }
+
     #[test]
     fn replay_recovery_and_dismissal_are_scoped_to_the_latest_session() {
         let (mut db,a,b)=fixture();
