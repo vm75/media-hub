@@ -669,10 +669,10 @@ impl Library {
     pub fn set_watch_next_hidden(&self,profile:i64,series:&str,hidden:bool)->Result<()> {
         self.set_preference(profile,&format!("watch_next_hidden:{series}"),if hidden {"1"} else {"0"})
     }
-    /// Mark just the latest known episode. Older unwatched episodes remain available in details.
+    /// Mark just the latest cached episode, even with partial series coverage.
+    /// Older unwatched episodes remain available in details; refresh is independent.
     pub fn catch_up_watch_next(&mut self,profile:i64,series:&str)->Result<bool>{
         let status=self.series_status(profile,series)?;
-        if !status.complete {return Ok(false);}
         let Some(last)=status.episodes.last() else{return Ok(false);};
         let tx=self.db.transaction()?;
         tx.execute("DELETE FROM watch_delivery WHERE profile=?1 AND kind='episode' AND id=?2",params![profile,last.episode.watch_id])?;
@@ -915,6 +915,30 @@ mod tests {
         assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
         db.add_watch_next(a,"s").unwrap();
         assert_eq!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().len(),1);
+    }
+    #[test]
+    fn watch_next_toggles_with_only_the_latest_season_cached(){
+        let (mut db,a,b)=fixture();
+        db.add_watch_next(a,"s").unwrap();
+        assert!(!db.catch_up_watch_next(a,"s").unwrap());
+        db.cache_series_nodes("portal","s",None,&[node("1","Season 1"),node("2","Season 2")]).unwrap();
+        db.cache_series_nodes("portal","s",Some("2"),&[node("1","Previous"),node("2","Latest")]).unwrap();
+        let status=db.series_status(a,"s").unwrap();
+        assert!(!status.complete);
+        let previous=&status.episodes[0].episode.watch_id;
+        let latest=&status.episodes[1].episode.watch_id;
+        db.mark(a,"episode",previous,true).unwrap();
+        assert_eq!(&db.watch_next_episode(a,"s").unwrap().unwrap().entry.item.id,latest);
+        assert!(db.catch_up_watch_next(a,"s").unwrap());
+        assert!(db.watch_next_episode(a,"s").unwrap().is_none());
+        assert!(!db.series_complete(a,"s").unwrap());
+        assert_eq!(db.watch_state(b,"episode",latest).unwrap(),None);
+        db.mark(a,"episode",latest,false).unwrap();
+        assert_eq!(&db.watch_next_episode(a,"s").unwrap().unwrap().entry.item.id,latest);
+        db.mark(a,"episode",latest,true).unwrap();
+        db.cache_series_nodes("portal","s",Some("2"),&[node("1","Previous"),node("2","Latest"),node("3","New")]).unwrap();
+        assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().episode.unwrap().2,"3");
+        assert!(!db.series_complete(a,"s").unwrap());
     }
     #[test]
     fn watch_next_opt_out_and_catch_up_are_independent_and_scoped(){

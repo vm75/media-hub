@@ -1,5 +1,6 @@
 import { traceUi } from './diagnostics';
 import { Profiler, createContext, useContext, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { EpisodePreview } from './ui';
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
@@ -914,16 +915,16 @@ type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: (
   play: (item: ServerItem, selection?: Selection, episode?: string, extra?: { goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string }) => void; favorite: (item: ServerItem) => void;
   playback: ServerPlayback; back: () => boolean; notice: (message: string) => void; openDownloads: () => void };
 
-function ItemCard({ item, grantId, catalogId, open, favorite, onHold, caption, progress, watched }: {
+function ItemCard({ item, grantId, catalogId, open, favorite, onHold, caption, progress, watched, episodePreview }: {
   item: ServerItem; grantId: string; catalogId?: string | null; open: () => void; favorite?: () => void; onHold?: () => void;
-  caption?: string | null; progress?: number; watched?: boolean;
+  caption?: string | null; progress?: number; watched?: boolean; episodePreview?: EpisodePreview;
 }) {
   const isFavorite = useFavoriteState();
   const [menu, setMenu] = useState(false);
   const close = () => setMenu(false);
   useBackLayer(menu, close);
   return <><Card item={media(item, grantId, { catalogId })} open={open} active={isFavorite(item)} portalFavorite={item.portal_favorite}
-    caption={caption} progress={progress} watched={watched}
+    caption={caption} progress={progress} watched={watched} episodePreview={episodePreview}
     passiveFavorite={!!favorite} onHold={onHold ?? (favorite ? () => setMenu(true) : undefined)} />
     {menu && <ActionDialog title={item.title} subtitle={item.kind === 'live' ? 'Live TV' : item.kind === 'movie' ? 'Movie' : 'TV show'} close={close} actions={[
       { label: item.favorite ? 'Remove from favorites' : 'Add to favorites', primary: true, run: () => { close(); favorite?.(); } },
@@ -962,6 +963,17 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
   </div>;
 }
 
+// Prefer the standalone episode title so separators in the series name are harmless.
+function homeEpisodeInfo(row: HistoryRow): (EpisodePreview & { label: string }) | undefined {
+  if (row.item.kind !== 'episode') return undefined;
+  const raw = row.episode_title ?? row.item.title.split(' · ').slice(1).join(' · ');
+  const [heading, date, ...description] = raw.split('|');
+  if (!heading?.trim() || !description.length) return undefined;
+  const synopsis = description.join('|').trim();
+  if (!date?.trim() && !synopsis) return undefined;
+  return { label: heading.trim(), date: date?.trim() ?? '', synopsis };
+}
+
 function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): string | undefined {
   const { item, episode } = row;
   if (view === 'resume') {
@@ -976,7 +988,7 @@ function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): str
     }
   }
   if (view === 'next' && item.kind === 'episode') {
-    const epPart = item.title.includes(' · ') ? item.title.split(' · ').slice(1).join(' · ') : episode?.[3] ? `E${episode[3]}` : 'Episode';
+    const epPart = homeEpisodeInfo(row)?.label ?? row.episode_title ?? (item.title.includes(' · ') ? item.title.split(' · ').slice(1).join(' · ') : episode?.[3] ? `E${episode[3]}` : 'Episode');
     return `Next: ${epPart}`;
   }
   return undefined;
@@ -1022,10 +1034,11 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
     catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
-  return <><Shelf title={title}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} />}{result.value?.length
+  return <><Shelf title={title} showEpisodePreview={view === 'next' && !menu}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} />}{result.value?.length
       ? result.value.map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} grantId={grantId} catalogId={row.catalog_id}
         progress={view === 'resume' && row.item.progress != null && row.item.progress > 0 && row.item.progress < 1 ? row.item.progress : undefined}
         caption={homeCardCaption(view, row)}
+        episodePreview={view === 'next' ? homeEpisodeInfo(row) : undefined}
         favorite={row.item.kind !== 'episode' ? () => favorite(row.item) : undefined}
         onHold={(row.item.kind !== 'episode' || (row.episode && row.catalog_id)) ? () => {
           setError('');

@@ -1328,6 +1328,18 @@ async fn opening_partial_series_completes_hierarchy_before_marking() {
     assert_eq!(cached["complete"],false);
     assert_eq!(cached["episodes"].as_array().unwrap().len(),1);
     assert_eq!(cached["seasons"].as_array().unwrap().len(),2);
+    assert_eq!(next[0]["episode_title"],"Ep 1");
+    // Catch up and undo against the cached episode without fetching Season 2.
+    assert_eq!(request(&router,"PUT","/api/v1/watch-next",Some(A),
+        Some(json!({"id":"show-1","action":"latest"}))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/history?view=next",Some(A),None).await.1,json!([]));
+    let (_,partial)=request(&router,"GET",browse,Some(A),None).await;
+    assert_eq!(partial["complete"],false);
+    assert_eq!(partial["episodes"].as_array().unwrap().len(),1);
+    assert_eq!(request(&router,"PUT","/api/v1/watch",Some(A),
+        Some(json!({"kind":"episode","id":"show-1","season":"s1","episode":"e1","watched":false}))).await.0,StatusCode::OK);
+    let (_,restored)=request(&router,"GET","/api/v1/history?view=next",Some(A),None).await;
+    assert_eq!(restored[0]["episode_title"],"Ep 1");
     let (status,_) = request(&router,"POST","/api/v1/series",Some(A),Some(json!({"id":"show-1","browse":true,"season":"not-authorized"}))).await;
     assert_eq!(status,StatusCode::NOT_FOUND);
     let (status,job)=request(&router,"POST","/api/v1/series",Some(A),Some(json!({"id":"show-1","browse":true,"season":"s2","force":true}))).await;
