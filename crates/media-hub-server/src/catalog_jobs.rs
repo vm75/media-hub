@@ -37,16 +37,16 @@ impl Job {
     fn active(&self)->bool{self.phase.lock().unwrap().active()}
     pub fn status(&self)->Value{self.phase.lock().unwrap().value()}
 }
-struct Handle{client:String,profile:i64,job:Arc<Job>}
+struct Handle{client:String,profile:i64,intent:String,job:Arc<Job>}
 #[derive(Default)]
 struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>}
 #[derive(Default)]
 pub struct Jobs(Mutex<Registry>);
 impl Jobs{
-    pub fn admit(&self,grant:&Grant,key:Key)->Result<(String,Arc<Job>,bool)>{
+    pub fn admit(&self,grant:&Grant,key:Key,intent:&str)->Result<(String,Arc<Job>,bool)>{
         let mut state=self.0.lock().unwrap();
         state.jobs.retain(|_,job|job.active());
-        if let Some((id,handle))=state.handles.iter().find(|(_,h)|h.client==grant.client&&h.profile==grant.profile&&h.job.key==key&&h.job.active()){
+        if let Some((id,handle))=state.handles.iter().find(|(_,h)|h.client==grant.client&&h.profile==grant.profile&&h.intent==intent&&h.job.key==key&&h.job.active()){
             return Ok((id.clone(),handle.job.clone(),false));
         }
         while state.handles.len()>=128 {
@@ -61,7 +61,7 @@ impl Jobs{
         let mut random=[0u8;16];getrandom::fill(&mut random).map_err(|_|Error::internal())?;
         let id:String=random.iter().map(|b|format!("{b:02x}")).collect();
         state.order.push_back(id.clone());
-        state.handles.insert(id.clone(),Handle{client:grant.client.clone(),profile:grant.profile,job:job.clone()});
+        state.handles.insert(id.clone(),Handle{client:grant.client.clone(),profile:grant.profile,intent:intent.to_owned(),job:job.clone()});
         Ok((id,job,created))
     }
     pub fn get(&self,grant:&Grant,id:&str)->Option<Arc<Job>>{

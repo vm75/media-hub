@@ -180,7 +180,8 @@ internal class TvServer(private val context: Context, private val remote: Remote
         val lane = when {
             type == "events" || type == "disconnect" || type == "list" -> eventActions
             type != "request" -> executor
-            (method == "GET" && path in cachedPaths) || (method == "POST" && path == "/api/v1/catalog/items") -> cachedReads
+            (method == "GET" && (path in cachedPaths || path.startsWith("/api/v1/catalog/sync/"))) || (method == "POST" && path == "/api/v1/catalog/items") -> cachedReads
+            path == "/api/v1/catalog/sync" || path.startsWith("/api/v1/catalog/sync/") -> localActions
             method == "GET" && path == "/api/v1/catchup" -> archiveReads
             method == "GET" && path in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series") -> metadataReads
             path.startsWith("/api/v1/youtube/") -> youtubeRequests
@@ -189,7 +190,7 @@ internal class TvServer(private val context: Context, private val remote: Remote
             else -> executor
         }
         val cancellable = lane === metadataReads || lane === archiveReads ||
-            (lane === cachedReads && path in setOf("/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/items", "/api/v1/favorites"))
+            (lane === cachedReads && (path in setOf("/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/items", "/api/v1/favorites") || path.startsWith("/api/v1/catalog/sync/")))
         if (cancellable) synchronized(reads) {
             if (reads.size >= 32 || reads.containsKey(id)) {
                 send(reply, JSONObject().put("requestId", id).put("error", "Too many pending reads. Retry shortly."))

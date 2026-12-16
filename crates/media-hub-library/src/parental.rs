@@ -17,7 +17,11 @@ fn item_protected()->String {
             ELSE 0 END)
          OR EXISTS(SELECT 1 FROM membership am JOIN categories ac
             ON ac.account=am.account AND ac.kind=am.kind AND ac.id=am.category
-            WHERE am.account=m.account AND am.kind='live' AND am.id=m.id AND {category}))")
+            WHERE am.account=m.account AND am.kind='live' AND am.id=m.id AND {category})
+         OR EXISTS(SELECT 1 FROM categories ac
+            WHERE ac.account=m.account AND ac.kind='live' AND {category}
+              AND NOT EXISTS(SELECT 1 FROM sync_state ss WHERE ss.account=ac.account
+                AND ss.kind=ac.kind AND ss.category=ac.id AND ss.complete=1)))")
 }
 
 impl Library {

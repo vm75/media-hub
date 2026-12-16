@@ -800,7 +800,7 @@ async fn sync(State(app):State<Shared>,headers:HeaderMap,input:Option<Json<SyncI
     let portal=app.portal(&grant);
     let scope=portal.remote_scope();
     let key=(scope.0,scope.1,kind_name(kind),input.category.clone());
-    let (id,job,created)=portal.catalog_jobs.admit(&grant,key)?;
+    let (id,job,created)=portal.catalog_jobs.admit(&grant,key,input.intent.as_deref().unwrap_or("refresh"))?;
     let status=job.status();
     if created {
         tokio::spawn(async move{

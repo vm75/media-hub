@@ -3,7 +3,7 @@ import { Profiler, createContext, useContext, useCallback, useEffect, useLayoutE
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, type CatalogTitle, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
@@ -1290,6 +1290,59 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const index = useLoad(indexKey,catalogRevision,signal=>api.catalogIndex(kind,category,sort,pinFavorites,signal),
     capabilities.value?.catalog_index===true && kind!=='live' && category!=='favorites');
   const compact=kind!=='live' && category!=='favorites' && capabilities.value?.catalog_index===true && index.value?.bounded===true && !!index.value.revision;
+  const [coldStatus,setColdStatus]=useState<CatalogJobStatus>();
+  const [manualJob,setManualJob]=useState<{id:string;category:string}>();
+  const coldDemand=capabilities.value?.scoped_catalog_sync===true && category!=='' && category!=='favorites' && index.value?.complete===false;
+  useEffect(()=>{
+    setColdStatus(undefined);
+    if(!coldDemand)return;
+    let active=true;
+    let handle:string|undefined;
+    let timer:number|undefined;
+    const controller=new AbortController();
+    const poll=async()=>{
+      if(!active||!handle)return;
+      try {
+        const status=await api.catalogJob(handle,controller.signal);
+        if(!active)return;
+        setColdStatus(status);
+        if(status.state==='queued'||status.state==='running')timer=window.setTimeout(()=>void poll(),2000);
+      }catch(e){if(active)setColdStatus({state:'failed',error:errorText(e)});}
+    };
+    timer=window.setTimeout(()=>{
+      void api.syncCatalogScope(kind,category,'browse').then(job=>{
+        handle=job.id;
+        if(!active){void api.withdrawCatalogJob(handle).catch(()=>{});return;}
+        setColdStatus(job.status);
+        void poll();
+      },e=>{if(active)setColdStatus({state:'failed',error:errorText(e)});});
+    },250);
+    return ()=>{
+      active=false;controller.abort();window.clearTimeout(timer);
+      if(handle)void api.withdrawCatalogJob(handle).catch(()=>{});
+    };
+  },[api,kind,category,coldDemand,indexKey]);
+  useEffect(()=>{
+    if(!manualJob)return;
+    let active=true;
+    let timer:number|undefined;
+    const controller=new AbortController();
+    const poll=async()=>{
+      try {
+        const status=await api.catalogJob(manualJob.id,controller.signal);
+        if(!active)return;
+        if(status.state==='queued'||status.state==='running'){
+          timer=window.setTimeout(()=>void poll(),2000);
+          return;
+        }
+        setRefreshing(false);setManualJob(undefined);
+        if(status.state==='completed'){retry();notice('');}
+        else if(status.state==='failed')notice(status.error??'Catalog refresh failed');
+      }catch(e){if(active){setRefreshing(false);setManualJob(undefined);notice(errorText(e));}}
+    };
+    void poll();
+    return ()=>{active=false;controller.abort();window.clearTimeout(timer);};
+  },[api,manualJob]);
   const compactTitles=useMemo(()=> {
     const needle=text.trim().toLowerCase();
     const rows=index.value?.items??[];
@@ -1354,6 +1407,13 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   async function refresh() {
     if (refreshing) return;
     setRefreshing(true);
+    if(category!=='favorites'&&capabilities.value?.scoped_catalog_sync===true){
+      try {
+        const job=await api.syncCatalogScope(kind,category,'refresh');
+        setManualJob({id:job.id,category});
+      }catch(e){setRefreshing(false);notice(errorText(e));}
+      return;
+    }
     try { if (category === 'favorites') await api.favorites(kind, 0, true, sort); else await api.refresh(kind, category || undefined); retry(); notice(''); }
     catch (e) { notice(errorText(e)); }
     finally { setRefreshing(false); }
@@ -1366,7 +1426,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const count = counts.value && (category === 'favorites' ? counts.value.favorites
     : category ? counts.value.categories[category] ?? 0 : counts.value.all);
   const more = !compact && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
-  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); };
+  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); setManualJob(undefined); setRefreshing(false); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
     <div className="browse-actions" role="group" aria-label="Browse actions">
@@ -1395,7 +1455,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
       <section data-browse-pane={live ? 'channels' : 'results'} className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
         <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
         {!compact && <Status result={result} retry={retry} />}
-        {compact && !index.value?.complete && <p role="status" className="muted">Catalog incomplete · {index.value?.available ?? 0} cached titles</p>}
+        {compact && !index.value?.complete && <p role="status" className="muted">Catalog incomplete · {index.value?.available ?? 0} cached titles{coldStatus?.state==='running'?' · Loading more from portal…':coldStatus?.state==='queued'?' · Refresh queued':''}</p>}
+        {coldStatus?.state==='failed' && <p role="status" className="muted">{coldStatus.error??'Catalog refresh failed'} <Button onClick={()=>void refresh()}>Retry category</Button></p>}
         {compact && index.error && <p role="status" className="muted">Showing cached titles. <Button onClick={retry}>Retry</Button></p>}
         {compact && !compactTitles.length && <Empty>{index.value?.complete ? 'No matching titles' : 'No matching cached titles yet'}</Empty>}
         {!compact && !items.length && !result.loading && !result.error && <Empty>{text ? 'No matching cached titles' : category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}

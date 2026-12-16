@@ -19,6 +19,7 @@ export type ServerItem = {
   seasons?: number | null;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
+export type CatalogJobStatus = {state:'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; retryable?:boolean};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; items: CatalogTitle[] };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
@@ -296,6 +297,15 @@ export class ServerApi {
   categories(kind: ServerKind) { return this.call<ServerCategory[]>('GET', endpoint('categories', { kind })); }
   catalogCounts(kind: ServerKind) { return this.call<CatalogCounts>('GET', endpoint('catalog/counts', { kind })); }
   syncCatalog() { return this.call<{ scheduled: boolean }>('POST', endpoint('catalog/sync'), {}); }
+  syncCatalogScope(kind:ServerKind,category:string,intent:'browse'|'refresh') {
+    return this.call<{id:string;status:CatalogJobStatus}>('POST',endpoint('catalog/sync'),{kind,...(category&&{category}),intent});
+  }
+  catalogJob(id:string,signal?:AbortSignal) {
+    return this.call<CatalogJobStatus>('GET',endpoint('catalog/sync/'+encodeURIComponent(id)),undefined,undefined,signal);
+  }
+  withdrawCatalogJob(id:string) {
+    return this.call<{withdrawn:boolean}>('DELETE',endpoint('catalog/sync/'+encodeURIComponent(id)));
+  }
   categoryVisibility(kind: ServerKind, id: string, hidden: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('categories'), { kind, id, hidden });
   }
