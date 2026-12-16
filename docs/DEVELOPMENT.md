@@ -168,7 +168,19 @@ The browser workflow builds the Rust server and production web bundle and runs P
 
 ### Deployment
 
-The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [server deployment](USER_GUIDE.md#server-deployment).
+The container smoke workflow exercises the same Compose file with Docker and rootless Podman. It uses synthetic private JSON and no real credentials. PRs run this suite only for container/deployment inputs and shared CI orchestration changes; ordinary Rust/UI changes and version-only updates do not select it. Manual dispatch runs it on demand. The tagged publisher always builds and smoke-tests the exact Docker image before publication. Android CI also exercises release APK signing with an ephemeral test key; never deploy that artifact. Native regression remains independent of container runtimes. See [server deployment](USER_GUIDE.md#server-deployment).
+
+### CI base-image mirrors
+
+CI and release builds use four Linux amd64 mirrors in `ghcr.io/vm75/media-hub-ci-base` (Node, Rust, Debian and BuildKit), defined in `scripts/container-ci-images.env`. Local builds continue to use the original upstream defaults. The trusted **Refresh CI base images** workflow copies the upstream images with Skopeo every Monday and on manual dispatch. It reuses the existing Docker Hub credentials if configured; CI readers use the repository's automatic GitHub token with packages: read. Only the refresh workflow and release publication need packages: write. No Docker Hub pulls are required for normal container builds; refreshing mirrors and pushing releases to Docker Hub still require that registry.
+
+Before the first PR using the mirrors can pass, populate them once from the trusted PR branch using the existing publisher's mirror-only manual mode (does not create a release):
+
+```sh
+gh workflow run publish-image.yml --repo vm75/media-hub --ref refactor/close-a5-docs-disable-library -f refresh_base_images=true
+```
+
+After merge, use `gh workflow run mirror-base-images.yml --repo vm75/media-hub` for on-demand refreshes. If GHCR denies reads, open package `media-hub-ci-base` → Package settings → Manage Actions access and grant `vm75/media-hub` read access (or make the package public if desired). The mirror package is separate from the published product image. Do not grant write access to PR jobs or use pull_request_target. The mirror tags track the existing upstream version tags, not immutable digest pins; record the resulting digests from the mirror job logs. If refresh fails, the last successfully copied tags remain usable. A missing mirror fails the build explicitly, without anonymous fallback.
 
 ### Container image publication
 
@@ -178,7 +190,7 @@ Android verification and tagged release builds use Gradle's Actions cache and re
 
 ### PR-only validation
 
-Open a PR to `main` and wait for **Pull request CI / PR validation** before squash merging. There are no automatic branch-push CI runs. The PR workflow checks the synthetic merge against the base commit, selects suites with `scripts/ci-scope.py`, and requires every selected suite to pass. Documentation-only changes run the lightweight selector and gate, not the product tests. A change limited to an individual CI workflow selects its own suite and workflow lint; the manual Rust workflow selects lint only. Release workflow edits select backend, Android, container and version checks plus lint (no publishing). Shared routing or unknown workflow changes conservatively select all suites. Unknown non-documentation paths select all product suites.
+Open a PR to `main` and wait for **Pull request CI / PR validation** before squash merging. There are no automatic branch-push CI runs. The PR workflow checks the synthetic merge against the base commit, selects suites with `scripts/ci-scope.py`, and requires every selected suite to pass. Documentation-only changes run the lightweight selector and gate, not the product tests. A change limited to an individual CI workflow selects its own suite and workflow lint; the manual Rust workflow selects lint only. Release workflow edits select backend, Android, container and version checks plus lint (no publishing). Shared routing or unknown workflow changes conservatively select all suites. Unknown non-documentation source paths select server, browser, Android and version checks; unknown workflow or shared routing changes still select all suites. Containerfile, Compose, ignore files, deployment smoke scripts and GHCR mirror configuration select container checks.
 
 Manual dispatch of `ci.yml` runs all suites and workflow lint; the individual workflows also support manual dispatch. Rust remains separately available on demand. Manual tag-triggered releases remain supported; version-changing merges to main also trigger automatic tagging and release dispatch. Run the selector tests locally with `uv run --no-project python scripts/ci-scope.py --self-test`.
 

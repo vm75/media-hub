@@ -1,0 +1,32 @@
+name: Refresh CI base images
+on:
+  schedule:
+    - cron: '43 8 * * 1'
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      DOCKERHUB_TOKEN:
+        required: false
+permissions:
+  contents: read
+  packages: write
+concurrency:
+  group: media-hub-base-image-mirrors
+  cancel-in-progress: false
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Skopeo
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends skopeo
+      - name: Refresh amd64 base images in GHCR
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: bash scripts/mirror-base-images.sh

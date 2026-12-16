@@ -3,15 +3,29 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      refresh_base_images:
+        description: Refresh only the GHCR CI base image mirrors (no release)
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
   group: media-hub-release
   cancel-in-progress: false
 jobs:
+  # Bootstrap from a branch before the new mirror workflow exists on main.
+  mirror:
+    if: github.event_name == 'workflow_dispatch' && inputs.refresh_base_images
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/mirror-base-images.yml
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
   validate:
     # Manual recovery/automation must select an existing version tag, never a branch.
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && !inputs.refresh_base_images
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -94,7 +108,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - name: Select GHCR base images
+        run: cat scripts/container-ci-images.env >> "$GITHUB_ENV"
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: image=${{ env.MEDIA_HUB_BUILDKIT_IMAGE }}
       - name: Image metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -114,6 +138,10 @@ jobs:
         with:
           context: .
           file: Containerfile
+          build-args: |
+            MEDIA_HUB_NODE_IMAGE=${{ env.MEDIA_HUB_NODE_IMAGE }}
+            MEDIA_HUB_RUST_IMAGE=${{ env.MEDIA_HUB_RUST_IMAGE }}
+            MEDIA_HUB_DEBIAN_IMAGE=${{ env.MEDIA_HUB_DEBIAN_IMAGE }}
           platforms: linux/amd64
           load: true
           push: false
@@ -123,12 +151,6 @@ jobs:
           cache-to: type=gha,scope=media-hub-amd64,mode=max
       - name: Smoke test the exact release image
         run: bash scripts/container-smoke.sh docker --prebuilt
-      - name: Login to GitHub Container Registry
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:

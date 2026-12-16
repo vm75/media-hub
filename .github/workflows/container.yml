@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  packages: read
 jobs:
   smoke:
     runs-on: ubuntu-24.04
@@ -15,6 +16,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
+      - name: Select GHCR base images
+        run: cat scripts/container-ci-images.env >> "$GITHUB_ENV"
+      - name: Authenticate Docker to GHCR
+        if: matrix.engine == 'docker'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
       - name: Install rootless Podman Compose provider
         if: matrix.engine == 'podman'
         run: |
@@ -23,14 +33,25 @@ jobs:
           podman info --format '{{.Host.Security.Rootless}}'
           test "$(podman info --format '{{.Host.Security.Rootless}}')" = true
           echo "PODMAN_COMPOSE_PROVIDER=podman-compose" >> "$GITHUB_ENV"
+      - name: Authenticate rootless Podman to GHCR
+        if: matrix.engine == 'podman'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
       - uses: docker/setup-buildx-action@v3
         if: matrix.engine == 'docker'
+        with:
+          driver-opts: image=${{ env.MEDIA_HUB_BUILDKIT_IMAGE }}
       - name: Build and cache Docker image
         if: matrix.engine == 'docker'
         uses: docker/build-push-action@v6
         with:
           context: .
           file: Containerfile
+          build-args: |
+            MEDIA_HUB_NODE_IMAGE=${{ env.MEDIA_HUB_NODE_IMAGE }}
+            MEDIA_HUB_RUST_IMAGE=${{ env.MEDIA_HUB_RUST_IMAGE }}
+            MEDIA_HUB_DEBIAN_IMAGE=${{ env.MEDIA_HUB_DEBIAN_IMAGE }}
           platforms: linux/amd64
           load: true
           push: false

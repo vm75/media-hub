@@ -27,6 +27,9 @@ if [[ "$mode" == --prebuilt ]]; then
   up_flags=(--no-build --pull never)
 else
   compose build
+  # Some Compose providers report success after a failed underlying build.
+  # Do not try to pull a nonexistent localhost image in that case.
+  "$engine" image inspect "$MEDIA_HUB_IMAGE" >/dev/null
 fi
 verify_image() {
   if [[ "$mode" == --prebuilt ]]; then

@@ -4,6 +4,10 @@ services:
     build:
       context: .
       dockerfile: Containerfile
+      args:
+        MEDIA_HUB_NODE_IMAGE: ${MEDIA_HUB_NODE_IMAGE:-node:22-bookworm-slim}
+        MEDIA_HUB_RUST_IMAGE: ${MEDIA_HUB_RUST_IMAGE:-rust:1-bookworm}
+        MEDIA_HUB_DEBIAN_IMAGE: ${MEDIA_HUB_DEBIAN_IMAGE:-debian:bookworm-slim}
     env_file:
       - ${MEDIA_HUB_ENV_FILE:-.env}
     environment:
