@@ -11,6 +11,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.RenderProcessGoneDetail
@@ -50,11 +51,15 @@ class TvActivity : ComponentActivity() {
     private lateinit var player: TvPlayer
     private lateinit var server: TvServer
     private var handlingBack = false
+    private var remoteWakePending = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (savedInstanceState == null) remote.launchHint(intent.getStringExtra("remote_request"))
+        if (savedInstanceState == null) {
+            remote.launchHint(intent.getStringExtra("remote_request"))
+            prepareRemoteScreenWake()
+        }
         intent.removeExtra("remote_request")
         val root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(10, 13, 20)) }
         setContentView(root)
@@ -265,13 +270,37 @@ class TvActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) hideBars()
+        if (hasFocus) {
+            hideBars()
+            if (remoteWakePending) {
+                setRemoteScreenWake(false)
+                remoteWakePending = false
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         remote.launchHint(intent.getStringExtra("remote_request"))
+        prepareRemoteScreenWake()
         intent.removeExtra("remote_request")
+    }
+
+    private fun prepareRemoteScreenWake() {
+        if (!remote.hasLaunchHint()) return
+        remoteWakePending = true
+        setRemoteScreenWake(true)
+    }
+
+    @Suppress("DEPRECATION") // The window flag is the API 26 fallback for setTurnScreenOn.
+    private fun setRemoteScreenWake(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setTurnScreenOn(enabled)
+        } else if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON)
+        }
     }
 
     override fun onResume() {

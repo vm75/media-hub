@@ -19,6 +19,7 @@ import android.os.Messenger
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
@@ -40,6 +41,7 @@ import kotlin.random.Random
  * or audio resource is constructed here. All mutations require ACK + execute.
  */
 class RemoteService : Service() {
+    private val tag = "MediaHubRemoteService"
     private val main = Handler(Looper.getMainLooper())
     private lateinit var store: RemoteStore
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -181,6 +183,7 @@ class RemoteService : Service() {
                 val profile = data.getLong("profile")
                 hostResumed = data.getBoolean("resumed")
                 hostReady = data.getBoolean("ready") && hostResumed
+                Log.i(tag, "Activity hello: uiReady=${data.getBoolean("ready")}, resumed=$hostResumed, launchHint=${data.getString("launchId") != null}")
                 if (ref == null || profile <= 0) { hostReady = false; publishStatus(); return }
                 if (ref != c.grantRef) { disable(msg.replyTo, null); return }
                 if (profile != c.profile) {
@@ -194,7 +197,8 @@ class RemoteService : Service() {
                 }
                 suspended = false
                 if (!hostResumed) {
-                    if (pending?.claimed == true) finish("unknown", "outcome_unknown")
+                    if (pending?.claimed == true)
+                        Log.i(tag, "Activity paused during a claimed command; awaiting its result or deadline")
                     setIdle("unavailable")
                 }
                 if (lastLaunchAllowed != launchAllowed() && socket != null && pending == null) closeSocket()
@@ -406,8 +410,10 @@ class RemoteService : Service() {
             "execute" -> {
                 val command = pending ?: return
                 if (!RemoteProtocol.approve(command, value, SystemClock.elapsedRealtime())) return
+                Log.i(tag, "Approved remote ${command.action} execution received")
                 schedule(command)
                 if (!canExecute(command, beforeApproval = false)) {
+                    Log.w(tag, "Approved remote command failed capability checks")
                     finish("failed", if (command.action == "play") "launch_blocked" else "no_active_player"); return
                 }
                 if (hostReady && hostResumed) deliver(command)
@@ -417,6 +423,7 @@ class RemoteService : Service() {
                         startActivity(Intent().setClassName(packageName, "$packageName.TvActivity")
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                             .putExtra("remote_request", command.id))
+                        Log.i(tag, "Requested TV activity for approved play")
                     } catch (_: Exception) { finish("failed", "launch_blocked") }
                 }
             }
@@ -434,10 +441,12 @@ class RemoteService : Service() {
         if (!hostReady || !hostResumed || !canExecute(command, false) ||
             !RemoteProtocol.claim(command, SystemClock.elapsedRealtime())) return
         val c = config ?: return
-        if (!sendHost(RemoteIpc.DELIVER, Bundle().apply {
+        val sent = sendHost(RemoteIpc.DELIVER, Bundle().apply {
             putString("id", command.id); putString("action", command.action); putString("payload", command.payload.toString())
             putLong("expires", command.expires); putString("epoch", epoch); putString("grantRef", c.grantRef); putLong("profile", c.profile)
-        })) finish("failed", "no_active_player")
+        })
+        Log.i(tag, if (sent) "Approved command sent to activity host" else "Approved command could not be sent to activity host")
+        if (!sent) finish("failed", "no_active_player")
     }
     private fun schedule(command: RemoteProtocol.Command) {
         expiry?.let { main.removeCallbacks(it) }
@@ -450,6 +459,7 @@ class RemoteService : Service() {
     }
     private fun finish(result: String, reason: String) {
         val p = pending ?: return
+        Log.i(tag, "Remote ${p.action} finished: $result ($reason)")
         snapshot(true)
         sendWire(wire("command_result", p.id).put("status", result).put("reason", reason)
             .put("playback_generation", generation))

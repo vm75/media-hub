@@ -21,6 +21,7 @@ export interface RemoteBridge {
   permission(): Promise<unknown>;
   state(state: RemoteSnapshot): void;
   result(id: string, status: Result, reason: string): void;
+  trace(stage: 'command_received' | 'play_route_requested' | 'playback_error' | 'playback_progress' | 'command_timeout'): void;
   cleanup(id: string): void;
   subscribe(listener: (event: { remoteCommand?: RemoteCommand; remoteCancel?: string; remoteStatus?: RemoteStatus }) => void): () => void;
 }
@@ -59,7 +60,7 @@ export class RemotePlaybackController {
     this.unsubscribe = this.bridge.subscribe(event => {
       if (event.remoteStatus) { this.enabled = event.remoteStatus.enabled; this.publish(); }
       if (event.remoteCancel) void this.cancel(event.remoteCancel);
-      if (event.remoteCommand) this.execute(event.remoteCommand);
+      if (event.remoteCommand) { this.bridge.trace('command_received'); this.execute(event.remoteCommand); }
     });
     void this.bridge.ready(grant, profile).then(status => {
       if (!this.active) return;
@@ -90,10 +91,10 @@ export class RemotePlaybackController {
       if (!p.launched && (p.owner !== video.owner || p.generation !== video.generation)) {
         this.finish(p, 'unknown', 'playback_changed'); return;
       }
-      if (video.state.status === 'error') { this.finish(p, 'failed', 'playback_error'); return; }
+      if (video.state.status === 'error') { this.bridge.trace('playback_error'); this.finish(p, 'failed', 'playback_error'); return; }
       if (!video.generation || video.state.status !== 'playing') return;
       if (p.baseline === undefined) p.baseline = video.state.positionMs;
-      else if (video.state.positionMs >= p.baseline + 500) this.finish(p, 'succeeded', 'observed');
+      else if (video.state.positionMs >= p.baseline + 500) { this.bridge.trace('playback_progress'); this.finish(p, 'succeeded', 'observed'); }
       return;
     }
     if (p.command.action === 'stop') return;
@@ -144,6 +145,7 @@ export class RemotePlaybackController {
     if (!/^[a-f0-9]{64}$/.test(requestId) || !Number.isFinite(remainingMs) || remainingMs <= 0) return fail('expired');
     const deadline = performance.now() + Math.min(remainingMs, 45_000);
     const p: Pending = { command, deadline, launched: false, timer: window.setTimeout(() => {
+      this.bridge.trace('command_timeout');
       this.finish(p, 'unknown', 'expired');
       void this.cancel(requestId);
     }, Math.max(1, deadline - performance.now())) };
@@ -163,6 +165,7 @@ export class RemotePlaybackController {
       } else {
         p.launched = true;
         this.callbacks.launch(selection, typeof payload.title === 'string' ? payload.title : 'Remote playback', { id: requestId, deadline });
+        this.bridge.trace('play_route_requested');
       }
       return;
     }

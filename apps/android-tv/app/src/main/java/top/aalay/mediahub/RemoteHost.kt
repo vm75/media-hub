@@ -15,8 +15,11 @@ import android.os.Messenger
 import android.os.Process
 import android.os.SystemClock
 import android.provider.Settings
+import android.util.Log
 import androidx.webkit.JavaScriptReplyProxy
 import org.json.JSONObject
+
+private const val TAG = "MediaHubRemoteHost"
 
 /**
  * Main-process bridge from the private service to the authenticated bundled UI.
@@ -56,13 +59,19 @@ internal class RemoteHost(private val activity: Activity) {
                 RemoteIpc.DELIVER -> {
                     val id = msg.data.getString("id").orEmpty()
                     val deadline = msg.data.getLong("expires")
+                    val action = msg.data.getString("action").orEmpty()
+                    val explicitPlayLaunch = action == "play" && launchId == id
                     val current = binding
-                    if (disabling != null || !resumed || current == null || !RemoteProtocol.secret.matches(id) ||
-                        deadline <= SystemClock.elapsedRealtime() || current.grant != msg.data.getString("grantRef") ||
-                        current.profile != msg.data.getLong("profile") || ui == null) {
+                    val validRequest = RemoteProtocol.secret.matches(id)
+                    val deadlineValid = deadline > SystemClock.elapsedRealtime()
+                    val grantMatches = current != null && current.grant == msg.data.getString("grantRef")
+                    val profileMatches = current != null && current.profile == msg.data.getLong("profile")
+                    val webViewReady = ui != null
+                    if (disabling != null || (!resumed && !explicitPlayLaunch) || current == null || !validRequest || !deadlineValid ||
+                        !grantMatches || !profileMatches || !webViewReady) {
+                        Log.w(TAG, "Remote host readiness rejected: disabling=${disabling != null}, resumed=$resumed, launchHint=$explicitPlayLaunch, binding=${current != null}, request=$validRequest, deadline=$deadlineValid, grant=$grantMatches, profile=$profileMatches, webView=$webViewReady")
                         sendResult(id, "failed", "profile_changed"); return@Handler true
                     }
-                    val action = msg.data.getString("action").orEmpty()
                     val payload = JSONObject(requireNotNull(msg.data.getString("payload")))
                     if (action !in RemoteProtocol.actions) { sendResult(id, "failed", "playback_error"); return@Handler true }
                     approval = Approval(id, deadline)
@@ -70,6 +79,7 @@ internal class RemoteHost(private val activity: Activity) {
                     val sent = postUi(JSONObject().put("remoteCommand", JSONObject().put("requestId", id)
                         .put("action", action).put("payload", payload).put("epoch", msg.data.getString("epoch").orEmpty())
                         .put("remainingMs", (deadline - SystemClock.elapsedRealtime()).coerceAtLeast(0))))
+                    Log.i(TAG, if (sent) "Remote command posted to WebView" else "Remote command could not be posted to WebView")
                     if (!sent) { approval = null; sendResult(id, "failed", "no_active_player") }
                 }
                 RemoteIpc.CANCEL -> {
@@ -161,6 +171,7 @@ internal class RemoteHost(private val activity: Activity) {
     fun hasLaunchHint() = launchId != null
     fun resume() {
         resumed = true
+        Log.i(TAG, "Activity host resumed")
         val saved = RemoteStore.status(activity)
         if (saved.optBoolean("enabled") && !bound && disabling == null) {
             // bindService without AUTO_CREATE can retain a dead binding. An
@@ -172,7 +183,7 @@ internal class RemoteHost(private val activity: Activity) {
         }
         hello(); postUi(JSONObject().put("remoteStatus", status()))
     }
-    fun pause() { resumed = false; hello() }
+    fun pause() { resumed = false; Log.i(TAG, "Activity host paused"); hello() }
     fun resetUi() {
         approval = null
         send(RemoteIpc.GONE)
@@ -195,6 +206,7 @@ internal class RemoteHost(private val activity: Activity) {
         val old = binding
         if (old != null && old != Binding(ref, profile)) send(RemoteIpc.SUSPEND)
         binding = Binding(ref, profile); ui = channel
+        Log.i(TAG, "UI readiness registered; activityResumed=$resumed")
         if (RemoteStore.status(activity).optBoolean("enabled") && !bound && resumed) resume()
         hello()
         respond(channel, id, status())
@@ -266,9 +278,18 @@ internal class RemoteHost(private val activity: Activity) {
             "remoteResult" -> {
                 val request = command.getString("commandId")
                 if (approval?.id == request) {
-                    sendResult(request, command.getString("status"), command.optString("reason", "playback_error"))
+                    val result = command.getString("status")
+                    val reason = command.optString("reason", "playback_error")
+                    if (result in setOf("succeeded", "failed", "unknown") && reason.length <= 40)
+                        Log.i(TAG, "UI reported remote result: $result ($reason)")
+                    sendResult(request, result, reason)
                     approval = null
                 }
+            }
+            "remoteTrace" -> {
+                val stage = command.optString("stage")
+                if (stage in setOf("command_received", "play_route_requested", "playback_error", "playback_progress", "command_timeout"))
+                    Log.i(TAG, "UI trace: $stage")
             }
             "remoteCleanup" -> send(RemoteIpc.CLEANUP, Bundle().apply { putString("id", command.getString("commandId")) })
             "remotePermission" -> {

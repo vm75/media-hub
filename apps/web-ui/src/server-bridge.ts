@@ -50,6 +50,7 @@ export class NativeServerBridge implements ServerBridge {
     permission: () => this.call({ type: 'remotePermission' }),
     state: state => this.postRemote({ type: 'remoteState', state }),
     result: (commandId, status, reason) => this.postRemote({ type: 'remoteResult', commandId, status, reason }),
+    trace: stage => this.postRemote({ type: 'remoteTrace', stage }),
     cleanup: commandId => this.postRemote({ type: 'remoteCleanup', commandId }),
     subscribe: listener => { this.remoteListeners.add(listener); return () => { this.remoteListeners.delete(listener); }; },
   };
