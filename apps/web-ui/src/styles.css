@@ -160,11 +160,12 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
   background: var(--panel); color: var(--text); box-shadow: 0 6px 24px #0009;
   font-size: 15px; line-height: 1.45; overflow-wrap: anywhere;
 }
-.episode-preview-bubble strong { display: block; color: var(--muted); }
+.episode-preview-bubble strong { display: block; }
+.episode-preview-date { color: var(--muted); }
 .episode-preview-bubble p {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 6; overflow: hidden;
 }
-.episode-preview-bubble strong + p { margin-top: 5px; }
+.episode-preview-bubble > * + * { margin-top: 5px; }
 .channel-art { height: clamp(57px, 10.2dvh, 100px); display: grid; align-items: center; padding: 14px 18px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); font-size: 23px; font-weight: 650; min-width: 0; overflow: hidden; grid-template-columns: minmax(0, 1fr); position: relative; }
 .channel-art > span:not(.thumbnail-observer) { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .channel-art > .thumbnail { position: absolute; inset: 0; padding: 8px 14px; }

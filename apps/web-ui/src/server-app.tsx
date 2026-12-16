@@ -964,14 +964,21 @@ function ServerHome({ bridge, grant, ...actions }: Actions & { bridge: ServerBri
 }
 
 // Prefer the standalone episode title so separators in the series name are harmless.
-function homeEpisodeInfo(row: HistoryRow): (EpisodePreview & { label: string }) | undefined {
+function homeEpisodeInfo(row: HistoryRow): EpisodePreview | undefined {
   if (row.item.kind !== 'episode') return undefined;
   const raw = row.episode_title ?? row.item.title.split(' · ').slice(1).join(' · ');
-  const [heading, date, ...description] = raw.split('|');
-  if (!heading?.trim() || !description.length) return undefined;
-  const synopsis = description.join('|').trim();
-  if (!date?.trim() && !synopsis) return undefined;
-  return { label: heading.trim(), date: date?.trim() ?? '', synopsis };
+  const [heading, second = '', ...description] = raw.split('|');
+  const number = row.episode?.[3]?.trim();
+  const label = heading.trim() || (number ? 'Episode ' + number : '');
+  let date = second.trim();
+  let synopsis = description.join('|').trim();
+  // Some portals omit the empty date slot rather than returning "heading||synopsis".
+  // A lone second field is a date only if it resembles a calendar date.
+  if (!description.length && date && !/^(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b\.?\s+\d|\d{1,4}[-/.]\d|\d{1,2}\s+[a-z]{3,})/i.test(date)) {
+    synopsis = date;
+    date = '';
+  }
+  return label || date || synopsis ? { label, date, synopsis } : undefined;
 }
 
 function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): string | undefined {
@@ -988,7 +995,7 @@ function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): str
     }
   }
   if (view === 'next' && item.kind === 'episode') {
-    const epPart = homeEpisodeInfo(row)?.label ?? row.episode_title ?? (item.title.includes(' · ') ? item.title.split(' · ').slice(1).join(' · ') : episode?.[3] ? `E${episode[3]}` : 'Episode');
+    const epPart = homeEpisodeInfo(row)?.label || (episode?.[3] ? `E${episode[3]}` : 'Episode');
     return `Next: ${epPart}`;
   }
   return undefined;
@@ -1008,7 +1015,6 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
     setError('');
     try {
       if (row.item.kind === 'movie') await api.markMovie(row.item.id, true);
-      else if (view === 'next' && row.catalog_id) await api.changeWatchNext(row.catalog_id,'latest');
       else if (row.episode && row.catalog_id) await api.markEpisode(row.catalog_id, row.episode[1], row.episode[2], true);
       close();
       refreshTopic('watch', row.catalog_id ? { kind: 'series', id: row.catalog_id } : row.item);
@@ -1056,12 +1062,13 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
       subtitle={menu.item.kind === 'live' ? 'Live TV · Recently opened' : (menu.item.kind === 'movie' ? 'Movie' : 'TV show') + ' · ' + title}
       close={close} error={error} busy={saving} actions={[
         ...((menu.item.kind === 'episode' || (menu.item.kind === 'movie' && view === 'resume')) ? [{
-          label: view === 'next' ? 'Mark latest as watched' : 'Mark as watched', primary: true, run: () => void markWatched(menu),
+          label: view === 'next' ? 'Mark current episode as watched' : 'Mark as watched', primary: true, run: () => void markWatched(menu),
         }] : []),
         ...(view === 'resume' ? [{ label: 'Remove from Continue Watching', run: () => void dismiss(menu) }] : []),
-        ...(view === 'next' && menu.catalog_id ? [{
-          label: 'Remove from Watch Next', run: () => void changeNext(menu,'hide'),
-        }] : []),
+        ...(view === 'next' && menu.catalog_id ? [
+          { label: 'Mark latest as watched', run: () => void changeNext(menu,'latest') },
+          { label: 'Remove from Watch Next', run: () => void changeNext(menu,'hide') },
+        ] : []),
         ...(menu.item.kind !== 'episode' ? [{
           label: menu.item.favorite ? 'Remove from favorites' : 'Add to favorites',
           primary: menu.item.kind === 'live', run: () => { favorite(menu.item); close(); },
