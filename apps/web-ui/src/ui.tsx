@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 import type { PlayerState } from './contracts';
@@ -257,13 +258,17 @@ export function Favorite({ title, active, portal, action, keyboard = false }: { 
 
 export const HOLD_DURATION_MS = 400;
 
-export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite }: {
+export type EpisodePreview = { date: string; synopsis: string };
+
+export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite, episodePreview }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
-  progress?: number; caption?: string | null; watched?: boolean; onHold?: () => void; passiveFavorite?: boolean;
+  progress?: number; caption?: string | null; watched?: boolean; onHold?: () => void; passiveFavorite?: boolean; episodePreview?: EpisodePreview;
 }) {
   const handlers = useHoldAction(open, onHold);
   return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
-    <button className="card-link" aria-label={item.title} data-focus-id={item.id} {...handlers}>
+    <button className="card-link" aria-label={item.title} data-focus-id={item.id}
+      data-episode-date={episodePreview?.date} data-episode-synopsis={episodePreview?.synopsis}
+      aria-description={episodePreview ? [episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}
@@ -272,15 +277,83 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
   </article>;
 }
 
-export function Shelf({ title, children }: { title: string; children: ReactNode }) {
+function previewAnchor(target: EventTarget | null): HTMLButtonElement | null {
+  return target instanceof Element ? target.closest<HTMLButtonElement>('button[data-episode-date][data-episode-synopsis]') : null;
+}
+
+// Portal the bubble out of the scrolling rail so it is not clipped by overflow.
+function EpisodePreviewBubble({ anchor }: { anchor: HTMLButtonElement }) {
+  const bubble = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const position = () => {
+      const element = bubble.current;
+      if (!element) return;
+      const rect = anchor.getBoundingClientRect();
+      const rail = anchor.closest('.rail')?.getBoundingClientRect();
+      if (!anchor.isConnected || rect.bottom <= 0 || rect.top >= window.innerHeight
+        || rect.right <= 0 || rect.left >= window.innerWidth
+        || (rail && (rect.right <= rail.left || rect.left >= rail.right))) {
+        element.style.visibility = 'hidden';
+        return;
+      }
+      const width = element.offsetWidth, height = element.offsetHeight;
+      const left = Math.max(8, Math.min(rect.left + (rect.width - width) / 2, window.innerWidth - width - 8));
+      element.style.left = left + 'px';
+      element.style.top = Math.max(8, rect.top - height - 10) + 'px';
+      element.style.visibility = 'visible';
+    };
+    position();
+    window.addEventListener('scroll', position, true);
+    window.addEventListener('resize', position);
+    const observer = new ResizeObserver(position);
+    observer.observe(anchor);
+    if (bubble.current) observer.observe(bubble.current);
+    return () => {
+      window.removeEventListener('scroll', position, true);
+      window.removeEventListener('resize', position);
+      observer.disconnect();
+    };
+  }, [anchor]);
+  return createPortal(<div ref={bubble} className="episode-preview-bubble" role="tooltip">
+    {anchor.dataset.episodeDate && <strong>{anchor.dataset.episodeDate}</strong>}
+    {anchor.dataset.episodeSynopsis && <p>{anchor.dataset.episodeSynopsis}</p>}
+  </div>, document.body);
+}
+
+export function Shelf({ title, children, showEpisodePreview = false }: { title: string; children: ReactNode; showEpisodePreview?: boolean }) {
   const rail = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const hovered = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!showEpisodePreview) { hovered.current = null; setAnchor(null); }
+  }, [showEpisodePreview]);
+  const focused = () => {
+    const button = previewAnchor(document.activeElement);
+    return button && rail.current?.contains(button) ? button : null;
+  };
   function scroll(direction: number) {
     rail.current?.scrollBy({ left: direction * rail.current.clientWidth * .7, behavior: 'smooth' });
   }
-  return <section className="shelf" aria-label={title}><div className="shelf-heading"><h2>{title}</h2><div>
-    <IconButton tabIndex={-1} label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
-    <IconButton tabIndex={-1} label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
-  </div></div><div className="rail" ref={rail}>{children}</div></section>;
+  return <section className="shelf" aria-label={title}
+    onFocusCapture={showEpisodePreview ? event => setAnchor(previewAnchor(event.target)) : undefined}
+    onBlurCapture={showEpisodePreview ? event => {
+      if (!event.currentTarget.contains(event.relatedTarget)) setAnchor(null);
+      else setAnchor(previewAnchor(event.relatedTarget));
+    } : undefined}
+    onPointerOver={showEpisodePreview ? event => {
+      if (event.pointerType === 'touch') return;
+      const button = previewAnchor(event.target);
+      if (button === hovered.current) return;
+      hovered.current = button;
+      setAnchor(button ?? focused());
+    } : undefined}
+    onPointerLeave={showEpisodePreview ? () => { hovered.current = null; setAnchor(focused()); } : undefined}>
+    <div className="shelf-heading"><h2>{title}</h2><div>
+      <IconButton tabIndex={-1} label={`Previous ${title}`} onClick={() => scroll(-1)}><ChevronLeft /></IconButton>
+      <IconButton tabIndex={-1} label={`More ${title}`} onClick={() => scroll(1)}><ChevronRight /></IconButton>
+    </div></div><div className="rail" ref={rail}>{children}</div>
+    {showEpisodePreview && anchor?.isConnected && <EpisodePreviewBubble anchor={anchor} />}
+  </section>;
 }
 
 /** Reserve a consistent artwork slot, even while loading or on image failure. */

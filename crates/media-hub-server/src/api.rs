@@ -1026,20 +1026,7 @@ struct WatchNextChange { id:String, action:String }
 async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<WatchNextChange>)->Result<Json<Value>>{
     let grant=auth(&app,&headers).await?;
     if !identifier(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"latest"|"add") {return Err(Error::invalid());}
-    if input.action == "latest" {
-        let (id, locked, profile) = (input.id.clone(), grant.adult_session.is_none(), grant.catalog_profile());
-        let series_state = app.reads.run(move |db| {
-            let Some(row) = db.with_parental_lock(locked, |db| db.entry(profile, "series", &id))? else {
-                return Ok::<_, rusqlite::Error>(None);
-            };
-            let series = crate::media::series_id(&row);
-            Ok(Some((series.clone(), !db.series_complete(profile, &series)?)))
-        }).await.map_err(|_| Error::internal())?;
-        let Some((series, incomplete)) = series_state else { return Err(Error::missing()); };
-        if incomplete {
-            crate::media::refresh_series(app.clone(), grant.clone(), series, false).await?;
-        }
-    }
+    // Watch Next acts on cached episodes. Active-profile refresh discovers new metadata independently.
     let events=app.events.clone();
     let changed=app.store.run(move |db|{
         let Some(row)=db.with_parental_lock(grant.adult_session.is_none(),|db|db.entry(grant.catalog_profile(),"series",&input.id))? else{return Ok::<_,rusqlite::Error>(false);};
@@ -1151,6 +1138,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         let candidate_limit = if watch_next { u32::MAX } else { 50 };
         for mut row in db.personal_items(grant.catalog_profile(), view, candidate_limit)? {
             let mut known_catalog_id = None;
+            let mut episode_title = None;
             if matches!(view, PersonalView::ContinueSeries) {
                 let series = crate::media::series_id(&row.entry);
                 if !seen_series.insert(series.clone()) { continue; }
@@ -1159,6 +1147,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 if let Some(id) = &known_catalog_id {
                     if let Some(entry) = db.entry(grant.catalog_profile(), "series", id)? { row.entry = entry; }
                 }
+                episode_title = Some(next.entry.item.title.clone());
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
                 next.entry.item.raw = row.entry.item.raw;
                 row = next;
@@ -1170,7 +1159,7 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
             };
             let progress = progresses.get(&(row.entry.item.kind.clone(), row.entry.item.id.clone())).copied();
             rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, &portal, progress, None), "episode": row.episode,
-                "catalog_id": catalog_id, "last_played": row.last_played}));
+                "catalog_id": catalog_id, "episode_title": episode_title, "last_played": row.last_played}));
             if rows.len() == 50 { break; }
         }
         Ok::<_, rusqlite::Error>(rows)
