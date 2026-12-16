@@ -251,16 +251,16 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     }
     if version < 25 {
         let tx=db.unchecked_transaction()?;
-        tx.execute_batch("CREATE TABLE catalog_scan(
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS catalog_scan(
             account TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,
             checkpoint TEXT NOT NULL,updated INTEGER NOT NULL,
             PRIMARY KEY(account,scope,kind,category));
-            CREATE TABLE catalog_scan_rows(
+            CREATE TABLE IF NOT EXISTS catalog_scan_rows(
             account TEXT NOT NULL,scope TEXT NOT NULL,kind TEXT NOT NULL,category TEXT NOT NULL,
             id TEXT NOT NULL,rank INTEGER NOT NULL,raw TEXT NOT NULL,
             PRIMARY KEY(account,scope,kind,category,id),
             FOREIGN KEY(account,scope,kind,category) REFERENCES catalog_scan(account,scope,kind,category) ON DELETE CASCADE);
-            CREATE INDEX catalog_scan_rank ON catalog_scan_rows(account,scope,kind,category,rank);
+            CREATE INDEX IF NOT EXISTS catalog_scan_rank ON catalog_scan_rows(account,scope,kind,category,rank);
             PRAGMA user_version=25;")?;
         tx.commit()?;
     }
