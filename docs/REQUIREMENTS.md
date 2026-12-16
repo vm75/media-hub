@@ -8,7 +8,7 @@ Android TV and browser are the production clients, sharing one UI and Rust serve
 - Sort name ascending/descending; Live TV also channel number ascending/descending; Movies and TV Series also last update. Pin favorites is optional. Provider added time, first-seen time and last observed update are distinct.
 - Show cached title counts for visible categories, provider channel numbers in Live TV and season and episode counts for the loaded series hierarchy.
 - Show thumbnails, channel logos, movie/show information and episode details. Cache images asynchronously and use an unambiguous iptv-org logo match when the portal has no usable channel artwork.
-- Recently watched, resume movies/episodes, next unwatched episode across seasons. Record live history separately.
+- Recently watched, resume movies/episodes, next unwatched episode across seasons. Record live history separately. Allow clearing a channel from the current profile's recently opened history; future viewing can add it again.
 - Mark movie, episode, season, series watched/unwatched; marking a series affects known episodes only. Newly discovered episodes make it no longer caught up. Support mark through episode.
 - Details actions and series resume priority follow the [Android TV behavior guide](ANDROID-TV.md#movie-and-series-details-actions) and are shared by Android TV and browser.
 - Profiles share a portal account, catalog and server favorites, but own history, resume, exclusions, preferences and named custom collections. Collections do not mutate portal favorites. Legacy clients retain their reference-specific local favorites.
