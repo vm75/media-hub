@@ -29,6 +29,7 @@ export type Portal = {
   label: string;
   url?: string;
   active?: boolean;
+  catalog_generation?: string;
   connected?: boolean | null;
   busy?: boolean;
   can_manage?: boolean;
@@ -296,7 +297,7 @@ export class ServerApi {
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string, token: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password, token }); }
   health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
-  portals() { return this.call<Portal[]>('GET', endpoint('portals')); }
+  portals(signal?: AbortSignal) { return this.call<Portal[]>('GET', endpoint('portals'), undefined, undefined, signal); }
   portalDetails(id: string) { return this.call<PortalDetails>('GET', endpoint('portals/' + encodeURIComponent(id))); }
   createPortal(input: PortalInput) { return this.call<Portal>('POST', endpoint('portals'), input); }
   updatePortal(id: string, input: PortalInput) { return this.call<Portal>('PUT', endpoint('portals/' + encodeURIComponent(id)), input); }

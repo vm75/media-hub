@@ -414,7 +414,7 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
 #[derive(Deserialize)]
 pub struct SearchQuery { q: String, kind:Option<String>, limit: Option<u32>, #[serde(default)] offset: u32,
     #[serde(default)] window:bool,revision:Option<String> }
-fn window_revision(scope:&(String,u64),digest:&str)->String{
+pub(crate) fn window_revision(scope:&(String,u64),digest:&str)->String{
     use sha2::{Digest,Sha256};format!("{:x}",Sha256::digest(json!([scope,digest]).to_string()))
 }
 

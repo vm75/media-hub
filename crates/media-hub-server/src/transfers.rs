@@ -44,7 +44,12 @@ pub async fn maintain(app: Shared, grant: Grant) {
 }
 
 pub(crate) async fn allow_saved(app:&App,grant:&Grant,id:i64)->Result<()> {
-    if !app.session_current(grant) || !app.catalog_current(grant) { return Err(Error::missing()); }
+    if !app.catalog_current(grant) { return Err(Error::missing()); }
+    saved_visible(app,grant,id).await
+}
+
+pub(crate) async fn saved_visible(app:&App,grant:&Grant,id:i64)->Result<()> {
+    if !app.session_current(grant) { return Err(Error::missing()); }
     if grant.adult_session.is_some() { return Ok(()); }
     let (account,profile)=(grant.catalog_account().to_owned(),grant.catalog_profile());
     let allowed=app.reads.run(move|db|{

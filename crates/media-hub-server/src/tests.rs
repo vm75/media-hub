@@ -690,6 +690,9 @@ async fn saved_media_is_account_scoped_ranged_and_revocable() {
     let url = lease["url"].as_str().unwrap();
     let session = format!("/api/v1/playback/{}",lease["id"].as_i64().unwrap());
     let transfer = format!("/api/v1/transfers/{id}");
+    assert_eq!(request(&router,"PUT","/api/v1/portals/one",Some(A),Some(json!({
+        "label":"one","url":"http://127.0.0.1:9","mac":"02:00:00:00:00:01","allow_multiple_streams":false
+    }))).await.0,StatusCode::OK);
     let response = router.clone().oneshot(Request::builder().uri(url).header("range","bytes=2-5").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(response.status(),StatusCode::PARTIAL_CONTENT);
     assert_eq!(response.headers()["content-range"],"bytes 2-5/10");
@@ -701,6 +704,29 @@ async fn saved_media_is_account_scoped_ranged_and_revocable() {
     assert_eq!(request(&router,"GET",url,None,None).await.0,StatusCode::NOT_FOUND);
     assert_eq!(request(&router,"DELETE",&transfer,Some(A),None).await.0,StatusCode::OK);
     assert!(!file.exists());
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn completed_catalog_status_count_uses_the_locked_viewer_snapshot() {
+    let fixture=Fixture::new();
+    let app=App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
+    let portal=&app.portals["one"];
+    let account=portal.key.clone();
+    let (scope,generation)=portal.remote_scope();
+    app.store.run(move|db|{
+        db.category(&account,"live","news","News")?;
+        let rows=[
+            Item{id:"visible".into(),kind:"live".into(),parent:None,title:"Visible".into(),raw:"{}".into(),added:None},
+            Item{id:"restricted".into(),kind:"live".into(),parent:None,title:"Restricted".into(),raw:json!({"censored":true}).to_string(),added:None},
+        ];
+        db.merge_category(&account,"live","news",&rows,true)
+    }).await.unwrap();
+    portal.catalog_jobs.record(&(scope,generation,"live",Some("news".into())),&Ok(999));
+    let response=request(&api::router(app.clone()),"GET","/api/v1/catalog/status?kind=live&category=news",Some(A),None).await.1;
+    assert_eq!(response["state"],"completed");
+    assert_eq!(response["count"],1);
+    assert_eq!(response["available"],1);
     app.stop().await;
 }
 
@@ -1342,7 +1368,9 @@ async fn large_catalog_progressive_sync_and_warm_reads_under_contention() {
     assert_eq!(first["items"][0]["id"],"00000");
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=series&category=other&window=true&q=43999",Some(A),None).await.1["total"],1);
     assert_eq!(request(&router,"GET",&format!("{large}&revision={}","0".repeat(64)),Some(A),None).await.0,StatusCode::CONFLICT);
+    let broad_search_started=Instant::now();
     let (status,search)=request(&router,"GET","/api/v1/search?q=Other%20series&kind=series&window=true&offset=43900&limit=100",Some(A),None).await;
+    assert!(broad_search_started.elapsed()<Duration::from_secs(10),"broad FTS search regressed: {:?}",broad_search_started.elapsed());
     assert_eq!(status,StatusCode::OK);
     assert_eq!(search["total"],44000);
     assert_eq!(search["items"][99]["id"],"43999");

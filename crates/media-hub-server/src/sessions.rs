@@ -63,7 +63,7 @@ async fn selection_allowed(app:&App,grant:&Grant,selection:&Start)->bool {
     if grant.adult_session.is_some() { return true; }
     if selection.kind == "saved" {
         let Ok(id) = selection.id.parse::<i64>() else { return false; };
-        return crate::transfers::allow_saved(app,grant,id).await.is_ok();
+        return crate::transfers::saved_visible(app,grant,id).await.is_ok();
     }
     if matches!(selection.kind.as_str(),"live"|"catchup") {
         let (profile,id)=(grant.catalog_profile(),selection.id.clone());

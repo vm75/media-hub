@@ -699,7 +699,8 @@ async fn refresh(State(app): State<Shared>, headers: HeaderMap, Json(input): Jso
     let kind=kind(&input.kind)?;
     authorize_catalog_scope(&app,&grant,kind,input.category.as_deref()).await?;
     tokio::spawn(async move{
-        let count=refresh_scope(&app,&grant,kind,input.category,false,kind==Kind::Live,true,true).await?;
+        refresh_scope(&app,&grant,kind,input.category.clone(),false,kind==Kind::Live,true,true).await?;
+        let count=visible_coverage(&app,&grant,kind,input.category).await?;
         Ok(Json(json!({"count":count})))
     }).await.map_err(|_|Error::internal())?
 }
@@ -900,11 +901,19 @@ async fn add_coverage(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>
     let coverage=app.count_reads.run(move|db|db.with_parental_lock(locked,|db|
         db.catalog_scope_coverage(profile,&scope,kind_name(kind),category.as_deref()))).await.map_err(|_|Error::internal())?;
     if !app.catalog_current(grant)||!app.session_current(grant){return Err(stale_catalog());}
+    if value["state"]=="completed" { value["count"]=json!(coverage.available); }
     value["available"]=json!(coverage.available);value["complete"]=json!(coverage.complete);
     value["last_success"]=json!(coverage.last_success);
     value["observed_rows"]=json!(coverage.observed_rows);value["reported_rows"]=json!(coverage.reported_rows);
     value["last_progress"]=json!(coverage.last_progress);
     Ok(value)
+}
+async fn visible_coverage(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>)->Result<u64>{
+    let (profile,locked,scope)=(grant.catalog_profile(),grant.adult_session.is_none(),grant.catalog_scope().0.clone());
+    let coverage=app.count_reads.run(move|db|db.with_parental_lock(locked,|db|
+        db.catalog_scope_coverage(profile,&scope,kind_name(kind),category.as_deref()))).await.map_err(|_|Error::internal())?;
+    if !app.catalog_current(grant)||!app.session_current(grant){return Err(stale_catalog());}
+    Ok(coverage.available)
 }
 async fn catalog_status(State(app):State<Shared>,headers:HeaderMap,Query(q):Query<CoverageQuery>)->Result<Json<Value>>{
     let grant=auth(&app,&headers).await?;

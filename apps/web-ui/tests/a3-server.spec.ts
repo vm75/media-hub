@@ -155,7 +155,7 @@ test.beforeEach(async ({ page }) => {
           mockPortals.push(created);
           data = { id: created.id, label: created.label, url: created.url, active: false, connected: false, busy: false, can_manage: true, allow_http_media: created.allow_http_media };
         } else {
-          data = mockPortals.map(p => ({ id: p.id, label: p.label, url: p.url, active: p.active, connected: p.connected, busy: p.busy, can_manage: p.can_manage, allow_http_media: !!p.allow_http_media }));
+          data = mockPortals.map(p => ({ id: p.id, label: p.label, url: p.url, catalog_generation: localStorage.getItem('test-generation') ?? '1', active: p.active, connected: p.connected, busy: p.busy, can_manage: p.can_manage, allow_http_media: !!p.allow_http_media }));
         }
       }
       else if (/^portals\/[^/]+\/connection$/.test(path)) {
@@ -2575,4 +2575,28 @@ test('large live and catch-up channel lists jump directly to the final window',a
     await page.keyboard.press('Home');
     await expect(first).toBeFocused();
   });
+});
+
+test('resync keeps the current title only for the same provider generation', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('link', {name:'Movies',exact:true}).click();
+  await page.getByRole('button', {name:'Authorized test movie',exact:true}).click();
+  const play = page.locator('[data-focus-id="detail-play"]');
+  await expect(play).toBeVisible();
+  const reconnect = (replace: boolean) => page.evaluate(replace => {
+    const tv = (window as any).a3Test;
+    tv.event('offline');
+    if (replace) localStorage.setItem('test-generation', '2');
+    tv.event('resync');
+  }, replace);
+  const reads = () => page.evaluate(() => (window as any).a3Test.requests.filter(
+    (r:any) => r.path?.startsWith('/api/v1/watch?')).length);
+  const before = await reads();
+  await reconnect(false);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(play).toBeVisible();
+  await reconnect(true);
+  await expect(page.locator('[data-focus-id="nav:Home"]')).toHaveAttribute('aria-current','page');
+  await expect(play).toHaveCount(0);
+  expect(await page.evaluate(() => window.mediaHubBack?.())).toBe(false);
 });

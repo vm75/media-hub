@@ -7,13 +7,13 @@ use std::{collections::{HashMap,VecDeque},sync::{Arc,Mutex},time::{Duration,Inst
 pub type Key=(String,u64,&'static str,Option<String>);
 
 #[derive(Clone)]
-enum Phase {Queued,Running,Completed(usize),Failed(String,&'static str,bool,Option<u64>),Canceled}
+enum Phase {Queued,Running,Completed,Failed(String,&'static str,bool,Option<u64>),Canceled}
 impl Phase {
     fn active(&self)->bool{matches!(self,Self::Queued|Self::Running)}
     fn value(&self)->Value{match self{
         Self::Queued=>json!({"state":"queued"}),
         Self::Running=>json!({"state":"running"}),
-        Self::Completed(count)=>json!({"state":"completed","count":count}),
+        Self::Completed=>json!({"state":"completed"}),
         Self::Failed(message,code,retryable,retry_after)=>json!({"state":"failed","error":message,"code":code,"retryable":retryable,"retry_after":retry_after}),
         Self::Canceled=>json!({"state":"canceled"}),
     }}
@@ -32,12 +32,12 @@ impl Job {
     pub fn finish(&self,result:Result<usize>){
         let mut phase=self.phase.lock().unwrap();
         if matches!(*phase,Phase::Canceled){return;}
-        *phase=match result{Ok(count)=>Phase::Completed(count),Err(error)=>Phase::Failed(error.message().to_owned(),error.code(),error.retryable(),error.retry_after())};
+        *phase=match result{Ok(_)=>Phase::Completed,Err(error)=>Phase::Failed(error.message().to_owned(),error.code(),error.retryable(),error.retry_after())};
     }
     fn active(&self)->bool{self.phase.lock().unwrap().active()}
     pub fn status(&self)->Value{self.phase.lock().unwrap().value()}
 }
-struct Handle{client:String,profile:i64,intent:String,job:Arc<Job>}
+struct Handle{client:String,profile:i64,job:Arc<Job>}
 #[derive(Default)]
 struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>,required:HashMap<Key,usize>,cooldowns:HashMap<Key,(u32,Instant)>,provider_cooldown:Option<((String,u64),Instant)>,last_results:HashMap<Key,(Instant,Phase)>}
 #[derive(Default)]
@@ -83,7 +83,7 @@ impl Jobs{
     pub fn record(&self,key:&Key,result:&Result<usize>){
         let mut state=self.0.lock().unwrap();
         let phase=match result{
-            Ok(count)=>Phase::Completed(*count),
+            Ok(_)=>Phase::Completed,
             Err(error) if error.code()=="catalog_canceled"=>Phase::Canceled,
             Err(error)=>Phase::Failed(error.message().to_owned(),error.code(),error.retryable(),error.retry_after()),
         };
@@ -107,7 +107,7 @@ impl Jobs{
         state.cooldowns.insert(key.clone(),(count,Instant::now()+Duration::from_secs(seconds)));
     }
 
-    pub fn admit(&self,grant:&Grant,key:Key,intent:&str)->Result<(String,Arc<Job>,bool)>{
+    pub fn admit(&self,grant:&Grant,key:Key,_intent:&str)->Result<(String,Arc<Job>,bool)>{
         let mut state=self.0.lock().unwrap();
         state.jobs.retain(|k,job|{
             if k.0!=key.0||k.1!=key.1{
@@ -115,9 +115,7 @@ impl Jobs{
                 false
             }else{job.active()}
         });
-        if let Some((id,handle))=state.handles.iter().find(|(_,h)|h.client==grant.client&&h.profile==grant.profile&&h.intent==intent&&h.job.key==key&&h.job.active()){
-            return Ok((id.clone(),handle.job.clone(),false));
-        }
+        // Each caller receives a distinct handle so one tab cannot withdraw another tab's demand.
         while state.handles.len()>=128 {
             let Some(pos)=state.order.iter().position(|id|state.handles.get(id).is_none_or(|h|!h.job.active())) else{return Err(Error::busy())};
             if let Some(id)=state.order.remove(pos){state.handles.remove(&id);}
@@ -130,7 +128,7 @@ impl Jobs{
         let mut random=[0u8;16];getrandom::fill(&mut random).map_err(|_|Error::internal())?;
         let id:String=random.iter().map(|b|format!("{b:02x}")).collect();
         state.order.push_back(id.clone());
-        state.handles.insert(id.clone(),Handle{client:grant.client.clone(),profile:grant.profile,intent:intent.to_owned(),job:job.clone()});
+        state.handles.insert(id.clone(),Handle{client:grant.client.clone(),profile:grant.profile,job:job.clone()});
         drop(state);self.1.notify_waiters();
         Ok((id,job,created))
     }

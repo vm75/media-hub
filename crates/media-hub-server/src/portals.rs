@@ -384,7 +384,9 @@ impl Portal {
             allowed_media_origins,
             active_id,
             entries,
-            remote_revision: 0,
+            remote_revision: getrandom::u64().unwrap_or_else(|_|
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_nanos() as u64),
         };
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
@@ -519,6 +521,7 @@ impl Portal {
                     "label": entry.label,
                     "url": entry.settings.endpoint,
                     "active": active,
+                    "catalog_generation": runtime.remote_revision.to_string(),
                     "connected": active && connected,
                     "busy": active && connecting,
                     "can_manage": can_manage,

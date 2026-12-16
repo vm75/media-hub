@@ -1,13 +1,13 @@
 //! Daily, rate-limited verification of advertised Stalker catch-up.
 use crate::{api::{self, Error, Result}, state::{Grant, Shared}};
 use media_hub_core::Command;
+use media_hub_library::BrowseSort;
+use sha2::{Digest,Sha256};
 use tokio::sync::oneshot;
 use axum::{extract::{State,Query}, http::HeaderMap, Json};
-use media_hub_library::BrowseSort;
 use media_hub_providers::stalker::archive_enabled;
 use serde_json::{json, Value};
 use serde::Deserialize;
-use sha2::{Digest,Sha256};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 pub(crate) struct ArchiveCache(Mutex<HashMap<(String,String),bool>>);
@@ -48,6 +48,19 @@ pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap, Quer
     let artwork_base = portal.artwork_base();
     let profile = grant.catalog_profile();
     let locked = grant.adult_session.is_none();
+    if q.window {
+        let scope=portal.archive_scope();
+        let result_scope=grant.catalog_scope().clone();
+        let limit=q.limit.unwrap_or(100).clamp(1,100);
+        let (rows,total,digest,offset,anchor)=app.reads.run(move|db|db.with_parental_lock(locked,|db|
+            db.server_catchup_window(profile,&scope,q.offset,limit,q.anchor.as_deref())))
+            .await.map_err(|_|Error::internal())?;
+        if !app.catalog_current(&grant){return Err(api::stale_catalog());}
+        let revision=crate::media::window_revision(&result_scope,&digest);
+        if q.revision.as_ref().is_some_and(|r|r!=&revision){return Err(api::stale_catalog());}
+        let items:Vec<_>=rows.into_iter().map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
+        return Ok(Json(json!({"items":items,"total":total,"revision":revision,"limit":limit,"offset":offset,"anchor":anchor})));
+    }
     let rows = app.reads.run(move |db|db.with_parental_lock(locked,|db|
         db.server_catalog(profile,"live",None,"",u32::MAX,0,BrowseSort::ChannelNumber,true)))
         .await.map_err(|_|Error::internal())?;

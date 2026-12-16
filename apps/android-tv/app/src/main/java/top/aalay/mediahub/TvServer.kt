@@ -191,7 +191,7 @@ internal class TvServer(private val context: Context, private val remote: Remote
             else -> executor
         }
         val cancellable = lane === metadataReads || lane === archiveReads ||
-            (lane === cachedReads && (path in setOf("/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/status", "/api/v1/catalog/items", "/api/v1/favorites") || path.startsWith("/api/v1/catalog/sync/")))
+            (lane === cachedReads && cancellableRead(path))
         if (cancellable) synchronized(reads) {
             if (reads.size >= 32 || reads.containsKey(id)) {
                 send(reply, JSONObject().put("requestId", id).put("error", "Too many pending reads. Retry shortly."))
@@ -580,3 +580,10 @@ internal class TvServer(private val context: Context, private val remote: Remote
             "/api/v1/favorites", "/api/v1/catchup/channels", "/api/v1/catchup/refresh", "/api/v1/transfers", "/api/v1/capabilities")
     }
 }
+
+private val cancellablePaths = setOf(
+    "/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/status", "/api/v1/catalog/items",
+    "/api/v1/favorites", "/api/v1/search", "/api/v1/catchup/channels"
+)
+internal fun cancellableRead(path: String) =
+    path in cancellablePaths || path.startsWith("/api/v1/catalog/sync/")

@@ -29,6 +29,7 @@ pub struct Library {
     adult_locked: bool,
     window_digests: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,usize,String)>>>,
     compact_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<CompactProjection>)>>>,
+    catchup_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<Vec<CatchupRow>>)>>>,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -67,6 +68,8 @@ struct CompactProjection{
     digest:String,
     bounded:bool,
 }
+#[derive(Clone)]
+struct CatchupRow { rowid:i64,id:String,favorite:bool,channel_number:Option<i64> }
 pub struct CatalogSnapshot {
     pub titles:std::sync::Arc<Vec<CatalogTitle>>,
     pub digest:String,
@@ -184,7 +187,7 @@ impl Library {
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")?;
-        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()),compact_projections:Some(Default::default()) })
+        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()),compact_projections:Some(Default::default()),catchup_projections:Some(Default::default()) })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
         self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")
@@ -195,7 +198,7 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None,compact_projections:None })
+        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None })
     }
     /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
@@ -813,6 +816,66 @@ impl Library {
         }))?;
         rows.collect()
     }
+
+    /// Read a catch-up page without materializing rich rows for the full live catalog.
+    pub fn server_catchup_window(&self, profile:i64, scope:&str, offset:usize, limit:usize,
+        anchor:Option<&str>) -> Result<(Vec<Entry>,usize,String,usize,Option<usize>)> {
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let data_version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([profile,scope,self.adult_locked]).to_string();
+        let cached=self.catchup_projections.as_ref().and_then(|cache|{
+            let mut cache=cache.borrow_mut();
+            cache.retain(|(version,_,_)|*version==data_version);
+            if before==data_version {cache.iter().find(|(_,cached_key,_)|cached_key==&key).map(|(_,_,rows)|rows.clone())} else {None}
+        });
+        let was_cached=cached.is_some();
+        let adult=self.adult_item_visible_sql();
+        let membership=visible_membership("p.id");
+        let rows=if let Some(rows)=cached { rows } else {
+        let sql=format!("SELECT m.rowid,m.id,
+            CASE WHEN json_valid(m.raw) THEN (lower(CAST(json_extract(m.raw,'$.archive') AS TEXT)) IN ('1','true') OR
+                lower(CAST(json_extract(m.raw,'$.enable_tv_archive') AS TEXT)) IN ('1','true') OR
+                lower(CAST(json_extract(m.raw,'$.tv_archive') AS TEXT)) IN ('1','true') OR
+                lower(CAST(json_extract(m.raw,'$.has_archive') AS TEXT)) IN ('1','true') OR
+                CAST(json_extract(m.raw,'$.tv_archive_duration') AS INTEGER)>0) ELSE 0 END AS advertised,
+            (f.id IS NOT NULL) AS favorite,{CHANNEL_NUMBER} AS channel_number
+            FROM profiles p JOIN media m ON m.account=p.account AND m.kind='live'
+            LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+            WHERE p.id=?1 AND {adult} AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
+                AND c.kind=m.kind AND c.id=m.id AND {membership})
+            AND NOT EXISTS(SELECT 1 FROM archive_availability a WHERE a.scope=?2 AND a.channel=m.id AND a.available=0)");
+        let rows={
+            let mut stmt=tx.prepare(&sql)?;
+            let mapped=stmt.query_map(params![profile,scope],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,r.get::<_,Option<i64>>(4)?)))?;
+            mapped.collect::<Result<Vec<_>>>()?
+        };
+        let mut rows=rows.into_iter().filter(|r|r.2).map(|r|CatchupRow{rowid:r.0,id:r.1,favorite:r.3,channel_number:r.4}).collect::<Vec<_>>();
+        rows.sort_by(|a,b| b.favorite.cmp(&a.favorite).then_with(||a.channel_number.is_none().cmp(&b.channel_number.is_none())).then_with(||a.channel_number.cmp(&b.channel_number)).then_with(||a.id.cmp(&b.id)));
+        let rows=std::sync::Arc::new(rows);
+        rows
+        };
+        let anchor=anchor.and_then(|id|rows.iter().position(|r|r.id==id));
+        let offset=anchor.map_or(offset,|i|i/limit.max(1)*limit.max(1));
+        let total=rows.len();
+        let selected=rows.iter().skip(offset).take(limit).cloned().collect::<Vec<_>>();
+        let mut entries=Vec::with_capacity(selected.len());
+        for r in selected {
+            let (parent,title,raw,added):(Option<String>,String,String,Option<i64>)=tx.query_row(
+                "SELECT parent,title,raw,added FROM media WHERE rowid=?1",[r.rowid],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))?;
+            entries.push(Entry{item:Item{id:r.id,kind:"live".into(),parent,title,raw,added},favorite:r.favorite,watched:false,position:0,portal_favorite:false,channel_number:r.channel_number});
+        }
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==data_version&&data_version==after&&!was_cached {
+            if let Some(cache)=&self.catchup_projections {
+                let mut cache=cache.borrow_mut();
+                cache.push_back((data_version,key,rows.clone()));
+                while cache.len()>4 {cache.pop_front();}
+            }
+        }
+        Ok((entries,total,format!("{}:{}",scope,data_version),offset,anchor))
+    }
     fn ordered_digest(&self,sql:&str,parameters:impl rusqlite::Params)->Result<(usize,String)>{
         use sha2::{Digest,Sha256};
         let mut stmt=self.db.prepare_cached(sql)?;
@@ -1366,6 +1429,26 @@ mod tests {
         l.merge_category("account", "movie", "two", &[], false)
             .unwrap();
         assert_eq!(q(&l, b).len(), 1);
+    }
+
+    #[test]
+    fn catchup_window_filters_visibility_before_paging_and_hydrates_only_page() {
+        let mut db=Library::memory().unwrap();
+        let profile=db.profile("account","Default").unwrap();
+        db.category("account","live","news","News").unwrap();
+        db.category("account","live","adult","Adult").unwrap();
+        let rows=(1..=3).map(|n|Item{id:n.to_string(),kind:"live".into(),parent:None,
+            title:format!("Channel {n}"),raw:serde_json::json!({"archive":n!=3,"number":n,"censored":n==2}).to_string(),added:None}).collect::<Vec<_>>();
+        db.merge_category("account","live","news",&rows,true).unwrap();
+        db.merge_category("account","live","adult",&[],true).unwrap();
+        db.exclude(profile,"live","adult",true).unwrap();
+        db.set_archive_availability("scope","3",false).unwrap();
+        let locked=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_eq!(locked.1,1);
+        assert_eq!(locked.0[0].item.id,"1");
+        let unlocked=db.with_parental_lock(false,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_eq!(unlocked.1,2);
+        assert_eq!(unlocked.0.len(),1);
     }
 }
 

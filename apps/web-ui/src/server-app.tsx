@@ -470,13 +470,44 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     void playback.drain().then(async () => { if (api.isAdultUnlocked()) await api.lockAdult().catch(() => {}); if (active) chooseProfile(pendingProfile.id,pendingProfile.unlock); });
     return () => { active = false; };
   }, [pendingProfile, route.page, playback, api]);
-  const identityFailed = useRef(false);
-  identityFailed.current = !!info.error;
+  const currentPortal = useRef(info.value?.portal);
+  currentPortal.current = info.value?.portal;
+  const [checkingPortal, setCheckingPortal] = useState(false);
   useEffect(() => { void api.syncCatalog().catch(() => {}); }, [api]);
   useEffect(() => {
     let timer: number | undefined;
     let disconnected = false;
     let connectedOnce = false;
+    let checking: AbortController | undefined;
+    const resetPortal = () => {
+      checking?.abort();
+      setCheckingPortal(false);
+      api.clearAdultSession();
+      lastLiveChannels.clear();
+      parentalChanged(false);
+      setIdentityRevision(value => value + 1);
+    };
+    const revalidate = async () => {
+      checking?.abort();
+      const controller = new AbortController();
+      checking = controller;
+      setCheckingPortal(true);
+      try {
+        const portals = await api.portals(controller.signal);
+        if (controller.signal.aborted) return;
+        const active = portals.find(p => p.active) ?? portals[0];
+        const previous = currentPortal.current;
+        if (!active || !previous || active.id !== previous.id || active.url !== previous.url ||
+            active.catalog_generation !== previous.catalog_generation) {
+          resetPortal();
+          return;
+        }
+        setCheckingPortal(false);
+        retry();
+      } catch {
+        if (!controller.signal.aborted) resetPortal();
+      }
+    };
     const pendingTopics = new Set<string>();
     const flushTopics = () => {
       timer = undefined;
@@ -494,18 +525,19 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       }
       if (event.topic === 'resync') {
         setOnline(true);
-        if (identityFailed.current) setIdentityRevision(value => value + 1);
-        if (!connectedOnce && !disconnected) {
+        if (!connectedOnce && !disconnected && !currentPortal.current) {
+          setIdentityRevision(value => value + 1);
           connectedOnce = true;
           return;
         }
         connectedOnce = true;
         if (disconnected) void api.syncCatalog().catch(() => {});
         disconnected = false;
-        api.invalidate('resync');
-        pendingTopics.add('resync');
+        // A reconnect or dropped event may have skipped a provider replacement.
         if (timer !== undefined) window.clearTimeout(timer);
-        timer = window.setTimeout(flushTopics, 250);
+        timer = undefined;
+        pendingTopics.clear();
+        void revalidate();
         return;
       }
       connectedOnce = true;
@@ -514,10 +546,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
         if (api.isAdultUnlocked()) { api.clearAdultSession(); parentalChanged(false); return; }
       }
       if (event.topic === 'portals') {
-        api.clearAdultSession();
-        lastLiveChannels.clear();
-        parentalChanged(false);
-        setIdentityRevision(value => value + 1);
+        resetPortal();
         return;
       }
       if (event.topic === 'profiles') { setIdentityRevision(value => value + 1); return; }
@@ -529,6 +558,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     const unsubscribe = bridge.subscribe(listener);
     void bridge.connectEvents(grant.id, profileId).catch(() => setOnline(false));
     return () => {
+      checking?.abort();
       unsubscribe();
       if (timer !== undefined) window.clearTimeout(timer);
       void bridge.disconnectEvents().catch(() => {});
@@ -793,7 +823,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
   const feature = routeFeature(route);
-  if (route.page === 'Player' && info.value) return <ArtworkLoader.Provider value={loadArtwork}><div data-feature={feature}><ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider></div></ArtworkLoader.Provider>;
+  if (route.page === 'Player' && info.value) return <ArtworkLoader.Provider value={loadArtwork}><div data-feature={feature} inert={checkingPortal}><ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider></div></ArtworkLoader.Provider>;
   return <ArtworkLoader.Provider value={loadArtwork}><div data-feature={feature} className={'shell server-shell page-' + route.page.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}>
     <aside data-feature="home" className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><SidebarBrand>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
@@ -830,7 +860,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       }}>{linkFeature === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{page}</span></a>)}</nav>
       <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
     </aside>
-    <main id="content"><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}<ViewEntry.Provider value={entry}><FavoriteState.Provider value={pendingFavorites}><div key={entry}>{traceUi ? <Profiler id="screen" onRender={(_, phase, duration) => console.debug('media-hub render ms', phase, duration)}>{content}</Profiler> : content}</div></FavoriteState.Provider></ViewEntry.Provider></div></main>
+    <main id="content" inert={checkingPortal}><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}<ViewEntry.Provider value={entry}><FavoriteState.Provider value={pendingFavorites}><div key={entry}>{traceUi ? <Profiler id="screen" onRender={(_, phase, duration) => console.debug('media-hub render ms', phase, duration)}>{content}</Profiler> : content}</div></FavoriteState.Provider></ViewEntry.Provider></div></main>
   </div></ArtworkLoader.Provider>;
 }
 

@@ -628,7 +628,7 @@ mod migration_tests {
         db.execute("INSERT INTO watch VALUES(1,'movie','1',120,600,0,1)",[]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None };
+        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
         assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),27);
     }
@@ -663,7 +663,7 @@ mod migration_tests {
         db.execute("INSERT INTO collection_items VALUES(1,'episode',?1)",[&id]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None };
+        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None };
         assert_eq!(lib.watch_state(1,"episode",&id).unwrap(),Some((50,false)));
         assert_eq!(lib.series_status(1,"s").unwrap().episodes[0].episode.watch_id,id);
         assert!(lib.collection_member(1,1,"episode",&id).unwrap());
@@ -699,7 +699,7 @@ impl Library {
         let phrase=format!("\"{}\"",term.replace('"',"\"\""));
         let (prefix,source,matching)=if indexed {
             ("WITH candidates AS MATERIALIZED (
-                SELECT m.rowid FROM remote_title_index JOIN media m ON m.rowid=remote_title_index.rowid
+                SELECT m.rowid FROM remote_title_index CROSS JOIN media m ON m.rowid=remote_title_index.rowid
                     JOIN profiles p ON p.id=?1 AND p.account=m.account
                     WHERE remote_title_index MATCH ?5 AND instr(lower(m.title),lower(?2))>0
                 UNION SELECT m.rowid FROM profiles p JOIN media m ON m.account=p.account
