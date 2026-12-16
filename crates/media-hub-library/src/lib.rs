@@ -777,6 +777,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn large_catalog_index_and_literal_search_respect_scope() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("portal","Default").unwrap();
+        let other=db.profile("other","Default").unwrap();
+        db.category("portal","movie","a","Movies").unwrap();
+        db.category("portal","movie","b","Hidden").unwrap();
+        let item=|id:String,title:String|Item{id,kind:"movie".into(),parent:None,title,raw:"{}".into(),added:None};
+        let items=(0..6000).map(|i|item(format!("{i:05}"),format!("Movie {i:05}"))).collect::<Vec<_>>();
+        db.merge_category("portal","movie","a",&items,true).unwrap();
+        db.merge_category("portal","movie","b",&[item("hidden".into(),"Movie 05999 hidden".into())],true).unwrap();
+        db.exclude(p,"movie","b",true).unwrap();
+        let order=BrowseSort::Name.into();
+        let index=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert!(index.bounded && index.complete);
+        assert_eq!(index.titles.len(),6000);
+        assert_eq!(index.titles.last().unwrap().id,"05999");
+        let ids=vec!["05999".into(),"00000".into()];
+        let batch=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,Some(&ids)).unwrap().unwrap();
+        assert_eq!(batch.rows.iter().map(|r|r.item.id.as_str()).collect::<Vec<_>>(),["05999","00000"]);
+        assert!(db.server_catalog_snapshot(p,"movie",None,order,false,Some(&["hidden".into()])).unwrap().is_none());
+        assert!(db.server_catalog_snapshot(other,"movie",None,order,false,Some(&ids)).unwrap().is_none());
+        assert!(db.server_catalog_snapshot(p,"movie",None,order,false,Some(&["00000".into(),"00000".into()])).unwrap().is_none());
+        let found=db.search(p,"05999",20,0).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0].item.id,"05999");
+        db.cache_metadata("portal","movie","00000",r#"{"description":"unique metadata"}"#).unwrap();
+        assert_eq!(db.search(p,"unique metadata",20,0).unwrap()[0].item.id,"00000");
+        assert!(db.search(other,"Movie",20,0).unwrap().is_empty());
+        assert!(db.search(p,"xyz \"OR\"",20,0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cold_catalog_pages_publish_and_warm_pages_stage_until_finish() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("portal","Default").unwrap();
+        db.category("portal","movie","a","Movies").unwrap();
+        let item=|id:&str|Item{id:id.into(),kind:"movie".into(),parent:None,title:id.into(),raw:format!(r#"{{"id":"{id}"}}"#),added:None};
+        assert!(db.save_catalog_scan_page("portal","scope","movie","a","checkpoint",&[item("first")]).unwrap());
+        assert!(!db.category_synced("portal","movie","a").unwrap());
+        assert_eq!(db.load_catalog_scan("portal","scope","movie","a").unwrap().unwrap().0,"checkpoint");
+        let order=BrowseSort::Name.into();
+        let cold=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert_eq!(cold.titles.len(),1);
+        assert!(!cold.complete);
+        db.finish_catalog_scan("portal","scope","movie","a",&[item("first"),item("second")]).unwrap();
+        assert!(db.category_synced("portal","movie","a").unwrap());
+        assert!(db.load_catalog_scan("portal","scope","movie","a").unwrap().is_none());
+        assert!(!db.save_catalog_scan_page("portal","scope","movie","a","next",&[item("third")]).unwrap());
+        let warm=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert!(warm.complete);
+        assert_eq!(warm.titles.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["first","second"]);
+        db.finish_catalog_scan("portal","scope","movie","a",&[item("third")]).unwrap();
+        let done=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert_eq!(done.titles.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["third"]);
+    }
+
+    #[test]
     fn catalog_counts_deduplicate_memberships_and_respect_the_selected_profile() {
         let mut db = Library::memory().unwrap();
         let default = db.profile("portal", "Default").unwrap();

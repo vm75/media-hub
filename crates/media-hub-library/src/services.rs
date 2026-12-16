@@ -676,17 +676,41 @@ impl Library {
         let portal_favorite = portal_favorite_sql();
         let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let adult=self.adult_item_visible_sql();
-        let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),{portal_favorite}
-            FROM profiles p JOIN media m ON m.account=p.account
+        // Quoted trigram phrases are literal, never user-supplied FTS syntax.
+        // Keep the legacy substring semantics for short/non-ASCII terms and metadata.
+        let indexed=term.len()>=3 && term.is_ascii() && !term.bytes().any(|c|c.is_ascii_control());
+        let phrase=format!("\"{}\"",term.replace('"',"\"\""));
+        let (prefix,source,matching)=if indexed {
+            ("WITH candidates AS MATERIALIZED (
+                SELECT m.rowid FROM remote_title_index JOIN media m ON m.rowid=remote_title_index.rowid
+                    JOIN profiles p ON p.id=?1 AND p.account=m.account
+                    WHERE remote_title_index MATCH ?5 AND instr(lower(m.title),lower(?2))>0
+                UNION SELECT m.rowid FROM profiles p JOIN media m ON m.account=p.account
+                    WHERE p.id=?1 AND m.kind NOT IN ('movie','series') AND instr(lower(m.title),lower(?2))>0
+                UNION SELECT m.rowid FROM profiles p JOIN metadata d ON d.account=p.account
+                    JOIN media m ON m.account=d.account AND m.kind=d.kind AND m.id=d.id
+                    WHERE p.id=?1 AND instr(lower(d.payload),lower(?2))>0
+            )",
+            "candidates CROSS JOIN media m ON m.rowid=candidates.rowid JOIN profiles p ON p.id=?1 AND p.account=m.account",
+            "1")
+        }else{
+            ("","profiles p JOIN media m ON m.account=p.account LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id",
+             "(instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)")
+        };
+        let sql=format!("{prefix} SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,COALESCE(w.watched,0),COALESCE(w.position,0),{portal_favorite}
+            FROM {source}
             {favorite_join}
             LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-            LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id
-            WHERE p.id=?1 AND {adult} AND (instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)
+            WHERE p.id=?1 AND {adult} AND {matching}
             AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
             ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4").replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
-        let mut stmt=self.db.prepare(&sql)?;
-        let rows=stmt.query_map(params![profile,term,limit,offset],|r|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?}))?;
-        rows.collect()
+        let mut stmt=self.db.prepare_cached(&sql)?;
+        let parse=|r:&rusqlite::Row<'_>|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?});
+        if indexed {
+            stmt.query_map(params![profile,term,limit,offset,phrase],parse)?.collect()
+        }else{
+            stmt.query_map(params![profile,term,limit,offset],parse)?.collect()
+        }
     }
     pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {
         self.db.execute("INSERT INTO metadata VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",params![account,kind,id,payload])?;
