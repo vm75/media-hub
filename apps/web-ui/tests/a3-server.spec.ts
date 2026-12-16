@@ -1526,10 +1526,10 @@ test('settings tabs transfer focus to the active panel and back', async ({ page 
   await page.getByRole('button', { name: 'Actions for Backup portal', exact: true }).click();
   await page.getByRole('button', { name: 'Connect', exact: true }).click();
   await expect(page.locator('.portal-list .panel.portal').filter({ hasText: 'Backup portal' }).getByText('● Connected')).toBeVisible();
-  await page.locator('.settings-nav').getByRole('button', { name: 'Local Library', exact: true }).click();
-  await expect(page.getByRole('button', { name: '+ Add Folder', exact: true })).toBeDisabled();
-  await expect(page.getByRole('button', { name: 'Scan all', exact: true })).toBeDisabled();
-  await expect(page.getByText('Local Library folder configuration, scanning, and playback are scheduled for A5.8.')).toBeVisible();
+  const library = page.locator('.settings-nav').getByRole('button', { name: 'Local Library', exact: true });
+  await expect(library).toBeDisabled();
+  await expect(page.getByRole('heading', { name: 'Local Library', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '+ Add Folder', exact: true })).toHaveCount(0);
 });
 
 test('profile menu opens on current profile and Down selects the next profile', async ({ page }) => {

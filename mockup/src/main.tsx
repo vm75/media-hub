@@ -181,7 +181,7 @@ function App() {
     return item.kind === 'YouTube' ? state.google : !profile.excluded[item.kind].includes(item.category) && (item.kind !== 'Live TV' || item.category !== 'Adult' || !!profile.adultUnlocked);
   }
   function open(item: Media) {
-    if (item.kind === 'Live TV') {
+    if (item.kind === 'Live TV' && item.category !== 'Adult') {
       updateProfile(current => ({
         ...current,
         recentChannels: [item.id, ...(current.recentChannels ?? (current.name === 'Personal' ? recentChannels : [])).filter(id => id !== item.id)].slice(0, 12),

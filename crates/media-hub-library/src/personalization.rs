@@ -186,8 +186,17 @@ impl Library {
     }
     pub fn begin_session(&self,profile:i64,kind:&str,id:&str,title:&str)->Result<i64>{
         if !matches!(kind,"live"|"movie"|"episode"|"recording"){return Err(rusqlite::Error::InvalidQuery);}
-        self.db.execute("INSERT INTO watch_sessions(profile,kind,media_id,title) VALUES(?1,?2,?3,?4)",params![profile,kind,id,title])?;
-        Ok(self.db.last_insert_rowid())
+        // A lease ID must remain unique even when no history row is created or
+        // an existing row is deleted after a channel is classified as adult.
+        let session:i64=self.db.query_row("UPDATE playback_session_sequence
+            SET last_id=MAX(last_id,(SELECT COALESCE(MAX(id),0) FROM watch_sessions))+1
+            WHERE singleton=1 RETURNING last_id",[],|r|r.get(0))?;
+        if kind=="live" && self.adult_channel(profile,id)? {
+            return Ok(session);
+        }
+        self.db.execute("INSERT INTO watch_sessions(id,profile,kind,media_id,title)
+            VALUES(?1,?2,?3,?4,?5)",params![session,profile,kind,id,title])?;
+        Ok(session)
     }
     pub fn begin_playback(&mut self, profile:i64, kind:&str, id:&str, title:&str, receipt:Option<&str>) -> Result<(i64,i64)> {
         let resume=self.watch_state(profile,kind,id)?.filter(|(_,watched)| !watched).map_or(0,|(p,_)|p);
@@ -259,9 +268,15 @@ impl Library {
         self.write_checkpoint(session,position,duration,played,finished,end,false)
     }
     fn write_checkpoint(&mut self,session:i64,position:i64,duration:i64,played:i64,finished:bool,end:bool,delivery:bool)->Result<()> {
-        let tx=self.db.transaction()?;
+        let tx=self.db.unchecked_transaction()?;
         let row:Option<(i64,String,String)>=tx.query_row("SELECT profile,kind,media_id FROM watch_sessions WHERE id=?1 AND (ended IS NULL OR ?2)",params![session,delivery],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let Some((profile,kind,id))=row else{return Ok(());};
+        // Recheck in the same transaction in case a catalog refresh classified
+        // the channel as protected after playback started.
+        if kind=="live" && self.adult_channel(profile,&id)? {
+            tx.execute("DELETE FROM watch_sessions WHERE id=?1",[session])?;
+            return tx.commit();
+        }
         let (position,duration,played)=(position.max(0),duration.max(0),played.max(0));
         tx.execute("UPDATE watch_sessions SET position=?2,duration=?3,played=MAX(played,?4),finished=MAX(finished,?5),ended=CASE WHEN ?6 THEN unixepoch() ELSE NULL END WHERE id=?1",params![session,position,duration,played,finished,end])?;
         if kind!="live" && (played>0 || finished) {
@@ -586,7 +601,11 @@ impl Library {
             PersonalView::ContinueSeries => format!("AND {SERIES_ROW} AND NOT EXISTS(SELECT 1 FROM profile_preferences x WHERE x.profile=?1 AND x.key=\'watch_next_hidden:\'||{SERIES_ID} AND x.value=\'1\')"),
             _ => String::new(),
         };
-        let adult=self.adult_item_visible_sql();
+        let adult=if matches!(view,PersonalView::LiveHistory) {
+            self.non_adult_item_visible_sql()
+        } else {
+            self.adult_item_visible_sql()
+        };
         let visibility = format!("{adult} AND (EXISTS(
             SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*'
             AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=?1 AND x.kind=c.kind AND x.category=c.category)) {favorite_visibility})");
@@ -835,6 +854,53 @@ mod tests {
         assert!(db.watch_next_episode(a,"s").unwrap().is_none());
         db.save_playback(id,a,None,(100,100,100,true),true).unwrap();
         assert_eq!(db.watch_next_episode(a,"s").unwrap().unwrap().entry.item.id,known[2].watch_id);
+    }
+
+    #[test]
+    fn adult_channels_never_enter_live_history_even_when_unlocked(){
+        let (mut db,a,b)=fixture();
+        let ordinary=item("live","l","Channel");
+        let restricted=item("live","restricted","Restricted");
+        let mut flagged=item("live","flagged","Flagged");
+        flagged.raw=r#"{"censored":1}"#.into();
+        db.merge_category("portal","live","c",&[ordinary.clone(),restricted.clone(),flagged.clone()],true).unwrap();
+        // Existing history from before the channel was classified must be hidden.
+        let old=db.begin_session(a,"live","restricted","Restricted").unwrap();
+        db.checkpoint_session(old,0,0,35,false,true).unwrap();
+        let active=db.begin_session(a,"live","restricted","Restricted").unwrap();
+        db.checkpoint_session(active,0,0,35,false,false).unwrap();
+        db.category("portal","live","adult","18+ Adult").unwrap();
+        db.merge_category("portal","live","adult",&[restricted],true).unwrap();
+        db.checkpoint_session(active,0,0,60,false,true).unwrap();
+        for profile in [a,b] {
+            let (normal,_)=db.begin_playback(profile,"live","l","Channel",None).unwrap();
+            db.checkpoint_session(normal,0,0,35,false,true).unwrap();
+            for id in ["restricted","flagged"] {
+                let (session,_)=db.begin_playback(profile,"live",id,id,None).unwrap();
+                db.checkpoint_session(session,0,0,35,false,false).unwrap();
+                db.checkpoint_session(session,0,0,60,true,true).unwrap();
+                let stored:bool=db.db.query_row("SELECT EXISTS(SELECT 1 FROM watch_sessions WHERE id=?1)",[session],|r|r.get(0)).unwrap();
+                assert!(!stored);
+            }
+            for locked in [true,false] {
+                db.with_parental_lock(locked,|db|->Result<()> {
+                    let rows=db.personal_items(profile,PersonalView::LiveHistory,1)?;
+                    assert_eq!(rows.len(),1);
+                    assert_eq!(rows[0].entry.item.id,"l");
+                    assert_eq!(db.personal_items(profile,PersonalView::LiveHistory,20)?.len(),1);
+                    assert_eq!(db.entry(profile,"live","restricted")?.is_some(),!locked);
+                    Ok(())
+                }).unwrap();
+            }
+        }
+        let count:i64=db.db.query_row("SELECT COUNT(*) FROM watch_sessions WHERE kind='live' AND media_id IN ('restricted','flagged')",[],|r|r.get(0)).unwrap();
+        assert_eq!(count,0);
+        // Deleting history must never let a late checkpoint target a new lease.
+        let next=db.begin_session(a,"live","l","Channel").unwrap();
+        assert!(next>active && next>old);
+        db.checkpoint_session(active,0,0,99,true,true).unwrap();
+        let played:i64=db.db.query_row("SELECT played FROM watch_sessions WHERE id=?1",[next],|r|r.get(0)).unwrap();
+        assert_eq!(played,0);
     }
 
     #[test]

@@ -1,18 +1,23 @@
-FROM node:22-bookworm-slim AS web
+# Local builds retain upstream defaults; CI supplies the GHCR mirrors.
+ARG MEDIA_HUB_NODE_IMAGE=node:22-bookworm-slim
+ARG MEDIA_HUB_RUST_IMAGE=rust:1-bookworm
+ARG MEDIA_HUB_DEBIAN_IMAGE=debian:bookworm-slim
+
+FROM ${MEDIA_HUB_NODE_IMAGE} AS web
 WORKDIR /src/apps/web-ui
 COPY apps/web-ui/package.json apps/web-ui/package-lock.json ./
 RUN npm ci
 COPY apps/web-ui/ ./
 RUN npm run build:browser
 
-FROM rust:1-bookworm AS rust-build
+FROM ${MEDIA_HUB_RUST_IMAGE} AS rust-build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 COPY apps/desktop/ apps/desktop/
 RUN cargo build --locked --release -p media-hub-server
 
-FROM debian:bookworm-slim
+FROM ${MEDIA_HUB_DEBIAN_IMAGE}
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 mediahub && useradd -r -u 10001 -g 10001 -d /var/lib/media-hub mediahub \

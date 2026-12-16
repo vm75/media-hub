@@ -1,50 +1,199 @@
 # Architecture
-The Rust workspace contains provider adapters, application services, SQLite storage, and a GTK/GStreamer desktop reference. GTK uses the shared Rust services in a single process through typed commands and events. The Python terminal reference has its own Stalker transport.
 
-The [implementation plan](ANDROID-TV-FIRST-IMPLEMENTATION.md) defines the server and client sequence. Android TV and browsers use the same React UI through typed platform and playback adapters. The browser is the desktop client; no separate production desktop UI is planned. A wrapper is conditional on unresolved browser playback limitations. See the [A0/A1 record](A0-A1-VERIFICATION.md#implementation) for the WebView, Media3 and data boundaries.
+Media Hub is a deployed Stalker IPTV and YouTube media application. The initial feature implementation is complete; the server and signed Android TV releases are in production use. The project is now maintained through incremental changes. Deployment and publication do not imply every hardware, security or recovery scenario has been qualified; see [known issues](KNOWN-ISSUES.md).
 
-Provider adapters: Stalker generic and STBEmu MAG520 request profiles, eventually Xtream and M3U/XMLTV. Compose device identity and compatibility behavior instead of inheritance. Keep provider IDs scoped by account and kind; episodes may require parent IDs. Resolve playback on demand with required media headers, cookies and lifecycle context; never persist ephemeral URLs as identity.
-Application services: catalog/sync, watch, profiles, collections/favorites, metadata, playback, downloads, subtitles. SQLite is the query source; refresh in bounded cancellable batches, preserve old data during partial failure, publish changes after committed transactions.
-Playback events drive resume and completion, with periodic checkpoints and final flush. The library implements a 10-second checkpoint, 30-second history minimum, and 90% completion. These thresholds are currently fixed. User overrides and new episodes must be handled explicitly.
-Security: store credentials in platform secret storage; redact device IDs, tokens, URLs and capture fixtures; do not execute portal-provided shell commands; enforce origin boundaries for API authentication.
+## System overview
 
-## Shared core and storage
-- `media-hub-core` owns the portal command/event worker, playback selection and URL resolution, and serialized database worker. GTK consumes those same interfaces. The worker currently targets Stalker; provider-neutral adapters are incremental future work.
-- `media-hub-library` uses transactional SQLite user_version migrations (legacy unversioned schema to v1). Existing profile and watch rows remain intact.
-- GTK/GStreamer renders video in the desktop prototype.
+One Rust server owns persistent data, portal sessions, authorization and background work. Android TV and browsers share a React/TypeScript interface and typed API; device-specific adapters handle input, credentials and playback. The browser is the desktop client.
+
+```mermaid
+flowchart TD
+    TV["Android TV: React / Kotlin / Media3"]
+    WEB["Browser: React / HTML video"]
+    AGENT["Local assistant"]
+    API["Rust: Axum / Tokio / REST v1 / WebSocket"]
+    CORE["Application services"]
+    DB["SQLite / WAL / artwork cache"]
+    ST["Stalker provider worker"]
+    MEDIA["Downloads and recordings / FFmpeg"]
+    YT["Google YouTube metadata"]
+    TV <-->|"Authenticated API and events"| API
+    WEB <-->|"Authenticated API and events"| API
+    AGENT -->|"Authenticated MCP"| API
+    API -->|"Approved remote command"| TV
+    API --> CORE
+    CORE --> DB
+    CORE --> ST
+    CORE --> MEDIA
+    CORE --> YT
+    ST --> PORTAL["Authorized IPTV portal"]
+    TV -.->|"External playback"| YTPLAYER["SmartTube or YouTube"]
+    WEB -.->|"External playback"| YTPLAYER
+```
+
+## Repository and responsibilities
+
+| Path | Responsibility |
+| --- | --- |
+| `crates/media-hub-providers` | Stalker request profiles and portal protocol. |
+| `crates/media-hub-library` | SQLite migrations, queries, metadata, watch and transfer state. |
+| `crates/media-hub-core` | Shared application services, typed commands/events, playback and worker orchestration. |
+| `crates/media-hub-server` | API, auth, portal sessions, jobs, browser hosting, media relay and remote control. |
+| `apps/web-ui` | Shared production UI, adapters, fixtures and regression tests. |
+| `apps/android-tv` | Kotlin host, WebView, Media3/libVLC, secure credentials and remote service. |
+| `mockup` | Visual and workflow baseline. |
+| `apps/desktop`, `src/media_hub_tui` | GTK/GStreamer and Python/Textual reference clients, not production clients. |
+
+Preserve shared backend and protocol behavior; avoid a second production UI. Keep the reference clients isolated from the production database. See the protocol and storage sections below and the [engineering guide](../AGENTS.md).
+
+## Server, identity and storage
+
+- The Axum server exposes versioned REST under `/api/v1` and authenticated WebSocket events. Each configured portal/account has a worker; requests, provider identities, caches and playback leases are scoped to their account and authorized profile. Provider IDs are not globally unique.
+- Provisioned grants and password-authenticated revocable sessions authorize requests. An explicit profile selection is checked against grant membership. Portal and Google credentials stay server-side; Android credentials are encrypted through Keystore. Browser uses same-origin requests; the native bridge restricts origin and navigation. HTTPS and explicit cleartext-provider policy protect remote use.
+- SQLite is the durable query source; transactional migrations preserve profile and watch rows. Independent WAL readers serve cached data while a writer commits changes. Events are published after commits with topic, profile and title/category scope. Reconnect triggers resynchronization, not a global reload on every progress event.
+- A global parental PIN controls adult live-channel visibility and playback through session-scoped, profile-scoped unlocks. Password and PIN reset require provisioned-token authorization. Profile exclusions filter views without deleting cached content.
+- Redact secrets and media URLs; validate provider redirects, origins and media access. Use validated FFmpeg arguments, not shell commands. Do not expose arbitrary filesystem paths or execute provider-supplied commands.
+
+## Catalog, search and refresh
+
+The server uses independent WAL readers for browsing, history and counts. Compact authorized catalog indexes carry a snapshot revision; visible cards are fetched in bounded ID batches. The shared UI keeps memory-scoped indexes and virtualizes rich rows. Cold scans publish verified pages; warm scans stage and reconcile atomically. Provider namespaces and activation generations isolate catalog IDs from different portal identities while logical profile/login IDs stay stable.
+
+On capable servers, `GET /api/v1/catalog?window=true`, `search?window=true`, `favorites?window=true` and `catchup/channels?window=true` expose revision-checked random-access windows. FTS search uses authorized row projections; catch-up derives its public revision from eligible channels. Only requested windows are hydrated. Coverage and refresh state are separate; older clients retain compatible response formats. Compact indexes are capped at 10,000 titles and 2 MiB; hydration accepts up to 200 IDs. The viewport retains at most 120 mounted cards/rows.
+
+Series browsing reads cached seasons and episodes immediately, then uses scoped, deduplicated refresh jobs. Episode fetch priority follows the selected order and current profile's Watch Next needs. Newest seasons and episodes are the default. Partial coverage is explicit; cached episodes remain usable during refresh. See [episode refresh recovery](USER_GUIDE.md#episode-refresh-recovery).
+
+The portal worker admits bounded queued requests, prioritizes playback and foreground work, and yields between pages for background refresh. Cache-first metadata and guides avoid unnecessary portal calls. Catch-up refreshes the selected channel/date, not every channel. Stale cache survives failure; local reads and mutations remain available during upstream stalls. Per-portal stream limits are configurable. Do not enable parallel provider requests or native portal search without provider-specific evidence and explicit approval.
+
+
+### Scoped episode refresh and ordering
+
+- Selected-season refresh uses a one-hour freshness TTL; explicit refresh bypasses it. Persist accepted pages progressively; failed pages retain previously known episodes. Only fully validated scopes advance full freshness. Keep old omissions until complete hierarchy reconciliation. Cache-only browse responses do not wait for the portal.
+- Newest-first is the default for seasons and episodes; preserve explicit oldest-first preferences and the selected season. Discover page bounds from page 1, then traverse tail-to-head for newest-first and forward for oldest-first. Commit canonical order independent of fetch order. Never invent provider sort parameters; qualify actual provider ordering.
+- Refresh jobs deduplicate by provider and scope, survive HTTP admission, and allow browsing handles to be withdrawn. Already-running commands finish before releasing the provider guard. Playback outranks interactive series/details work, then active-profile Watch Next, then catalog scans and maintenance.
+- Active-profile Watch Next refresh runs on startup, profile change, foreground return and every 30 minutes while visible (a target, not guarantee). Include tracked caught-up shows, exclude unauthorized or hidden shows, refresh the season directory and newest season, and coalesce notifications. A tail probe uses a stable first-page anchor and matches cached identities, titles, numbers and ranks; it merges observations without certifying full coverage or deleting history. Reconcile fully every 24 hours; older seasons refresh when opened or explicitly requested. Schema 28 stores completed scope timestamps; schema 29 adds separate probe timestamps.
+- Catalog freshness for movie/series category discovery is distinct from scoped episode freshness; do not shorten the seven-day category TTL or enable parallel provider requests without measured benefit. Catch-up guide freshness is five minutes for today/yesterday, 24 hours for older guides; prune after 30 days. Background archive availability scans are opt-in and limited to channels in a real category visible to at least one profile.
 
 ## Personalization and watch state
-- SQLite schema v3 adds watch sessions, profile preferences, ordered collections and account-scoped portal favorites. Watch state is retained from legacy databases; earlier episode caches are backfilled into the hierarchy.
-- Playback records actual playing intervals; checkpoints and final flushes serialize through the database worker. Short sessions can retain resume progress without appearing in Recent. Live sessions are separate from VOD history.
-- Personalized queries and series completion are shared library services. Profile category exclusions are applied without deleting underlying state. A complete nonempty series is caught up only when all known episodes are watched. Full refresh invalidates coverage until traversal succeeds.
-- The temporary GTK panels exercise these APIs; the shared provider worker handles portal favorites and series discovery. Profile switching reuses the portal account and catalog.
 
-## Shared playback services and GTK reference
+- Profiles own history, resume, exclusions, preferences, watched status, favorites and Watch Next. The portal favorite set is reconciled from the authorized profile union with retries; local changes do not wait for upstream reconciliation.
+- Progress is recorded from actual playback with checkpoints and final flushes, not buffering. Live tuning history is separate; removing a channel from recent history does not permanently exclude it.
+- Watch Next can be explicitly removed/restored; marking an episode or latest episode watched is a separate operation. Known unwatched episodes remain eligible even if the full hierarchy is not cached. Refresh discovers new episodes.
+- YouTube authorization, encrypted subscription feed caches and watched/favorite state are profile-specific. External player handoff is used on both clients; SmartTube or the official app on TV and a browser tab on web. External players own playback, ads, and SponsorBlock if supported; no embedded YouTube media extraction or unsupported progress inference.
 
-- `media-hub-core` defines playback controls, track selection, status and failures independently of GTK and GStreamer. The desktop implements the interface with GStreamer `playbin` and `gtk4paintablesink`.
-- The portal worker resolves stream links and releases links dropped before the desktop accepts them. The player checkpoints progress on teardown and requests a fresh link once after a recoverable stream failure. Window close gives queued portal cleanup up to five seconds to finish.
-- The shared library owns adjacent channel and episode lookup, profile playback preferences and the account-scoped short EPG cache.
 
-## A2 server foundation
+### Product behavior and watch semantics
 
-The `media-hub-server` crate composes the existing serialized Store and an independent portal worker for each configured account. An administrator provisions a client token bound to one account/profile; no globally selected portal or profile is shared between clients. REST handlers expose sanitized cached data and commit-scoped WebSocket invalidations. Profile events for movie and series mutations can include an optional `item` with `kind` and `id`. Clients fall back to topic-wide invalidation for older events and live channels, whose IDs may be hidden by parental controls. Playback is resolved by the originating provider worker; client-owned leases hold the original provider session, checkpoint the existing library watch state, and release on stop, idle timeout or graceful shutdown. See [A2 verification](A2-VERIFICATION.md) for the configuration, implemented routes and accepted configuration and recorded exceptions. The reference clients are unchanged.
+- Everything is a query over included category membership; deduplicate titles and preserve an item if any of its categories remains visible. Exclusions filter browsing, counts, search, favorites, history and derived views but never erase data. Separate local quick filter from global search. Preserve coverage indicators, numeric channel numbers, loaded season/episode counts, placeholders, asynchronous artwork caching and unambiguous iptv-org fallback.
+- Live TV, TV Shows and YouTube default to Recently played, with remembered fallback ordering for unplayed items. Movies retain their own order. A–Z/Z–A, provider channel number (Live TV) and last observed update (movies/series) are supported; missing channel numbers sort last. Pin favorites is optional, with stable ID tie-breaks. Last update differs from provider added time and first-seen time; unchanged refreshes do not change it.
+- Favorites are profile-owned; production collections were retired and migrated into favorites. New profiles start empty. Reconcile portal live/VOD favorites to the union of authorized profile favorites; YouTube favorites remain private. Legacy reference clients keep their own state.
+- Record actual playing time, not buffering. Save checkpoints every 10 seconds and at teardown; a 30-second threshold governs recent/Continue Watching, and the library completion threshold is 90%. Dismissing Continue Watching preserves progress/history, and a qualifying replay restores it. A completed title replays from the beginning. Live history clearing closes/reset old session counters so late checkpoints cannot resurrect them; new sessions are unaffected. Adult live channels never store viewing history, even when unlocked. Allocate playback lease IDs from a persistent numeric high-water mark independently of history rows; no channel ID, title, profile or timestamps are written to history for protected live playback. Use conservative classification (flags, category membership, incomplete protected category coverage) at creation and checkpoint. Schema 30 purges positively classified adult live history for all profiles, preserving the high-water mark; live catalog classification updates purge newly identified adult entries. Filter protected items before limiting the Home shelf as defense in depth. Playback and favorites are otherwise unchanged.
+- Explicit Watch Next membership survives completion and new episodes; suppression persists until the show is explicitly restored. Next is the first unwatched episode after the furthest watched episode (or first if none), using known cached episodes without waiting for all seasons. Continue Watching temporarily takes precedence for that series. Mark current or latest known episode watched independently; marking unwatched recalculates the shelf. Bulk season/series toggles and Start watching from here require complete relevant coverage. Starting from here atomically marks earlier episodes watched, later/selected episodes unwatched, clears resume positions and re-enables tracking before playback. Display ordering never changes canonical chronology.
+- Movie actions: Play/Resume, Watched, Download, Favorite. Series Resume prefers last incomplete episode in canonical order, then next unwatched, then first episode when all watched. Series and season bulk downloads require confirmation; episode download is direct. Watch Next toggle, watched and favorite actions retain focus. Home episode information displays available episode number/title, date and synopsis on focus/hover. Live TV has preview/play, record, favorite and catch-up only where supported.
+- Parental classification is automatic for live channels using provider flags and adult category names; no adult VOD classification or manual overrides. Global four-digit PIN, unlock credentials in memory scoped to client/profile, lock on restart/profile switch/logout/reset; no inactivity timeout. Enforce on every data and playback route, including derived counts and archive access. Close revoked playback leases; already-issued direct URLs cannot be independently revoked by the client.
+- Password login is per provisioned client, not profile. PBKDF2-SHA256 (600,000 iterations), salted, bound to provisioned token/account/base profile; store no plaintext. Persistent session digests survive restart; reset revokes that client's sessions. Provisioned token is required for password/PIN reset, not a password-session token; enforce rate limits and cross-client binding. Browser password sessions use HttpOnly cookies; legacy tokens use tab session storage. Android uses Keystore. Password-only sign-in resolves an unambiguous matching configured client; no manual Client ID field.
 
-## A3 Android TV integration
+## Shared UI and playback
 
-The Android host exposes a second origin-scoped message bridge for REST and WebSocket access. Client grants authorize one server account and its configured default profile plus additional profiles created under that connection. Each authenticated request and WebSocket may carry an explicit `X-Profile-ID`; the server checks membership and binds leases to the originating profile. Favorites are portal-account-wide on the server; watch and Home data remain profile-specific. Grants are encrypted at rest using Android Keystore, and never sent to media providers. HTTPS is mandatory for server requests. Media3 accepts server-resolved lease URLs and their user agent, with cleartext media requiring an explicit grant option. React consumes catalog and history snapshots, refreshes on invalidation and resync, and serializes playback lease transitions with periodic checkpoints and best-effort cleanup. The browser fixture entry remains available for regression tests; the production TV entry uses the server bridge. See [A3 verification](A3-VERIFICATION.md) for outstanding validation.
+The shared React components implement Home shelves, Live TV/EPG, catch-up, Movies, TV Shows, search, favorites, history, downloads, YouTube and Settings. Platform-specific functions use typed adapters. Stable focus identities, deterministic directional navigation, virtualized lists, scroll restoration, modal dismissal and browser Back/Forward keep input local. Mutations preserve focus; errors and slow operations keep available content visible. See the navigation rules below.
 
-## A4 browser foundation (accepted)
+Server-resolved playback leases bind the media and provider session to the authorized client/profile. Short-lived descriptors contain only required media access information, not portal credentials. The player checkpoints observed progress, rejects stale generation events and stops/releases on teardown, cancellation, idle timeout or server shutdown. The server can relay authorized media/artwork as needed.
 
-The standalone Rust server can serve the production browser build. Both clients use the shared React screens, typed API and server-owned profile, catalog and lease state. The browser uses same-origin Fetch and an origin-checked WebSocket. Its HTML video adapter uses the same lease checkpoints as Android TV. A [browser worker](A4-VERIFICATION.md#browser-compatibility-fallback) can convert incompatible live HLS segments locally on the same lease after a codec failure. The server can relay configured provider artwork and media to the browser over the application’s HTTPS origin. Android TV uses the native REST/Events bridge and Media3, with a [libVLC fallback for Live TV](ANDROID-TV.md#live-tv-compatibility-playback). Browser credential storage, setup and platform limits are in [A4 verification](A4-VERIFICATION.md).
+Android uses bundled WebView UI, Kotlin HTTPS/WebSocket transport, Media3 native video surfaces and a libVLC Live TV compatibility fallback. Browser uses same-origin Fetch/WebSocket and HTML video/HLS; a browser-local conversion worker can retry incompatible Live TV on the same lease. The server is not a general-purpose transcoder. See the [user guide](USER_GUIDE.md) for client setup.
 
-## A5.1 YouTube external playback (accepted)
+## Downloads and recordings
 
-The server manages Google TV-device authorization, caches YouTube subscription uploads, and stores profile-scoped watched flags and favorites. Both production clients open YouTube playback externally (SmartTube or official YouTube on Android TV, new tab in browsers) rather than embedding a player. See [A5.1 verification](A5.1-VERIFICATION.md).
+Persistent transfer jobs support movie, episode, season, series and catch-up downloads and immediate Live TV recordings. FFmpeg handles acquisition; jobs expose progress, cancellation, retries and recording stop. Completed media is served with scoped tickets and HTTP Range support, with confirmed deletion and persistent mounted storage. Existing saved-media playback requires no external folder indexing.
 
-See [known issues](KNOWN-ISSUES.md) for current gaps. Password login is planned in A5.2; current server authentication still uses provisioned grants. Local Library is the last planned feature.
+## Authenticated remote control
 
-## Catalog performance path
+Local assistants use an authenticated MCP Streamable HTTP endpoint with scoped bearer credentials. The server registers opted-in Android TV devices, resolves cached media titles using exact/fuzzy/phonetic matching, and routes commands through authenticated outbound WebSocket connections to a lightweight Kotlin foreground service. The service uses private IPC to deliver approved commands to the existing player. Stable IDs, expiring commands, acknowledgements/results, deduplication, profile authorization and playback lease enforcement constrain execution. Device status reports actual playback progression rather than treating an ACK as successful playback. Remote control is not a browser feature. See [remote control setup](USER_GUIDE.md#authenticated-mcp).
 
-The server uses independent WAL readers for browsing, history and counts. Compact authorized catalog indexes carry a snapshot revision; visible cards are fetched in bounded ID batches. The shared UI keeps memory-scoped indexes and virtualizes rich rows. The server publishes kind/category-scoped events after durable commits. Cold scans publish verified pages; warm scans stage and reconcile atomically. Provider namespaces and activation generations isolate catalog IDs from different portal identities while logical profile/login IDs stay stable. See the [performance plan](PERFORMANCE-IMPROVEMENT-PLAN.md) and [verification status](PERFORMANCE-VERIFICATION.md); optional parallel/native-search paths remain gated.
 
-On capable servers, `GET /api/v1/catalog?window=true`, `search?window=true`, `favorites?window=true`, and `catchup/channels?window=true` expose revision-checked result windows. Clients request logical offsets directly and never have to replay previous pages. Search uses the FTS index before joining media and caches ordered authorized rowids and their digest within a reader data version (four projections, at most 250,000 rowids each). Catch-up caches a compact profile-authorized channel projection against SQLite's reader data version, but derives its public revision from the ordered eligible channels instead of unrelated database writes. Both paths hydrate only the requested window. `GET /api/v1/catalog/status` separates durable coverage from refresh state; completed job counts are replaced with the requesting profile's visible catalog count; shared provider checkpoint counts are not exposed. Older clients retain existing response formats. The compact index is capped at 10,000 titles and 2 MiB; hydration accepts up to 200 distinct IDs. The virtual viewport retains at most 120 mounted cards/rows, with an overscan and focused item retained within that cap. Server and client memory caches are bounded; the observed physical-device memory budget remains unqualified.
+### Remote control security and lifecycle
+
+- Distinct credential audiences: TV normal grant enrolls/starts playback; device credential authenticates its own WSS; agent bearer authorizes only permitted device/profile/tools. Secrets are generated randomly (256 bits), delivered once, stored as server digests and protected in Android Keystore. New devices grant no agent access. Provisioned grant/password session binding and revocation generations survive restart.
+- Registration issues an opaque scope tied to active device, owner, profile and provider; reconnect or any scope change invalidates old selections, commands and state. Never fall back to a different saved connection or default profile. Remote search and playback always use locked parental visibility, even if local TV is unlocked. Recheck authorization and scope at admission, dispatch, execution and status lookup.
+- WSS `/api/v1/remote/ws`, independently versioned JSON transport, validates message sizes, IDs and types. Registration, command, ACK, execute approval, playback state and result are separate. ACK cannot launch a player; require explicit execution approval before deadline. Duplicate requests/approvals are deduplicated; idempotent retry returns original selection, conflicting arguments fail. One current socket per device; ignore stale socket events. Bounded in-memory queues and command ledger do not survive restart; never replay pending work after reconnect. An uncertain execution result is unknown, not a proven failure; verify fresh state before further mutations.
+- Native `:remote` process contains secure settings/socket/reconnect/private IPC only, not player/WebView. Main process validates exact request and scope through same-UID non-exported IPC and waits for authenticated UI readiness; no arbitrary Intent, URL, shell or JavaScript commands. Reuse local playback lease/checkpoint path. Success requires observed actual playing progression/state, not buffering or Activity start. Control is on Media Hub player, never external playback or system volume. Stop releases lease; resume does not start background audio. 
+- Foreground service is opt-in with notification, optional background launch permission and optional boot restore. OS restrictions/force-stop may prevent launch; notification may open app but cannot replay expired work. Reconnect only while enabled. Logout, disable, revocation and scope changes clear or invalidate pending work; disconnected disable may require server-side revocation. Keep idle PSS target under 50 MiB.
+- MCP is narrow stateless Streamable HTTP revision 2025-11-25, bearer authentication, JSON responses, no OAuth or SDK dependency in server. Reject browser-originated calls. Search is cache-only, bounded title candidate FTS/trigram ranking with exact/fuzzy/phonetic matching, scope and visibility before ranking, ambiguity handling, no raw provider URLs. No extra library/player or generic mutation API.
+
+## Deployment and verification
+
+The production server builds natively with Cargo or runs in one Docker/Podman Compose deployment using persistent data and media volumes and shared environment configuration. GitHub CI validates relevant PR changes; version increases on main trigger tagging and publication to Docker Hub/GHCR and signed Android APK releases. See [user guide](USER_GUIDE.md) and [development reference](DEVELOPMENT.md).
+
+The initial architecture and feature implementation are owner-accepted as complete. Published releases and deployed clients establish delivery; ongoing qualification covers real authorized media, device lifecycle, long-running memory/latency, recovery, security, migration, backups and provider concurrency. See [known issues](KNOWN-ISSUES.md). Historical design and test evidence is available at the [pre-consolidation revision](https://github.com/vm75/media-hub/tree/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs); do not mark untested scenarios as passed.
+
+## Stalker protocol and compatibility
+
+The Python clients in `src/media_hub_tui/lib/stalker.py` and `stbemu.py` are the reference for Generic MAG250 and STBEmu MAG520 behavior. The Rust implementation lives in `crates/media-hub-providers/src/stalker.rs` and exposes portal operations independently of GTK.
+
+- Generic authentication supports the legacy HTTP 404 handshake fallback and derives default serial and device IDs from the configured MAC. MAG520 discovers the same-origin shell and JavaScript assets, then authenticates with provisioned identifiers. A replacement profile token applies to subsequent requests. The provider retries transient reads and refreshes rejected authentication within a bounded request sequence.
+- MAG520 loads the live channel snapshot during initialization and polls the watchdog while connected. A forced catalog refresh fetches a fresh snapshot. When the snapshot is unavailable, the provider uses the ordered-list endpoint.
+- Catalog categories follow the Python naming rules. Ordered-list rows determine whether a title is a movie or a series. The provider checks advertised page coverage before publishing catalog, season, episode, or file results. It preserves provider order and deduplicates identifiers at the relevant scope.
+- Live portal favorites send the complete updated channel ID list. Movie and series portal favorites send a per-title mutation. Both paths verify the resulting list before replacing the local portal favorites snapshot. A refresh fetches live favorite channel rows by ID and validates the filtered VOD list before caching favorite titles.
+- Playback resolves file and episode IDs at play or capture time. The media client receives the signed URL and content user agent. API authorization headers and cookies stay with the portal. Cleanup uses the session that issued the playback link and preserves encoded query parameters in release requests.
+- Metadata and short EPG use dedicated endpoints, with cached data available when a refresh fails. Short EPG responses can contain malformed slots. Keep usable programmes, reject a nonempty schedule with no valid entries and accept an explicitly empty schedule. Catalog metadata supplies title information on portals that decline the dedicated movie details endpoint. Account information is available to the shared provider.
+
+[Run the protocol regression checks](DEVELOPMENT.md#regression-and-testing) for synthetic HTTP fixtures and the opt-in authorized portal test. The fixtures use synthetic data modeled on the Python tests and sanitized capture summaries. Keep raw captures and provisioned device data out of the fixtures.
+
+The shared playback worker makes a resolved MAG520 live link available before recording the last channel with the portal.
+
+The [server differential fixture](DEVELOPMENT.md#regression-and-testing) compares actual Python and Rust HTTP traces against the same synthetic portal. It supplements the reference protocol suite, not evidence of complete parity; the fixture checks query-key order and decoded values; exact HTTP byte encoding, remaining optional operations and live validation remain open.
+
+Catalog scans remain serial and yield between pages. VOD/series checkpoints validate the previously accepted page and advertised coverage before resuming; identical overlaps are accepted, conflicting rows or missing reliable totals cannot authorize removal. Rate-limited API responses honor numeric and HTTP-date Retry-After (bounded to 24 hours) without sleeping while holding a provider request slot. Catalog retries and maintenance cool down separately from cached local reads.
+
+No native portal search or parallel metadata mode is enabled. Serial scheduling retains independent cached-read access; a browse request can promote an already waiting catalog page. The local full-scope search and random-access catalog APIs do not issue provider calls.
+
+## Storage invariants and schema
+
+SQLite migrations are additive where possible and transactional. Keep database, configuration, encryption keys and managed media backed up together; never share a live database between server and reference clients. The authoritative schema and migration sequence are in `crates/media-hub-library`; the following records durable behavior rather than an exhaustive duplicate table listing.
+
+| Area | Important tables / invariants |
+| --- | --- |
+| Catalog and hierarchy | `media`, `categories`, `membership`, `sync_state`, `series_nodes`, `series_scopes`, `series_episodes`, `episode_identity`, `series_coverage`, `catalog_order`, `metadata`. Scoped provider IDs and JSON-array episode watch keys; incomplete/failed refresh never authorizes removal. |
+| Profiles | `profiles`, `client_profiles`, `profile_preferences`, `exclusions`, `favorites`, `portal_favorites`, `server_favorites`. Profile IDs survive rename; deletion of inactive profile removes its own personalization only. Legacy collection data retained for migration/reference. |
+| Playback | `watch`, `watch_sessions`, `watch_delivery`. Latest delivery receipt tracks Continue Watching eligibility independently of resume. Closed-lease checkpoint retry requires same client/profile/session/start idempotency key, non-regressing played counters; newer delivery or explicit watch mutation supersedes old receipt. Retry grants no stream access. No signed URLs persisted. |
+| Guides/archive | `epg_programs`, `epg_refresh`, `archive_availability`, `archive_scan`. Per-account/channel snapshot replacement is atomic; failed refresh preserves cached result, including explicit empty snapshot. |
+| Transfers | `transfers` stores relative filename, scoped media identity, status, bytes and errors, not stream URLs/headers. Saved episodes share streamed resume identity; recordings and catch-up use transfer IDs. Reserve filename, publish atomically, reconcile file/DB interruptions; restart interrupted VOD/catch-up, mark interrupted live recordings failed. |
+| Auth | `client_sessions` stores SHA-256 session digests bound to password record. Reset password and delete its sessions atomically. Remote credential/device/agent grant storage holds digests and revocation generations, not plaintext or command payloads; last validated profile is discovery metadata, not access. |
+| YouTube | Profile `youtube_played_at` controls recent order independent of manual watched changes. Encrypted `youtube.feed.v1` snapshot AES-256-GCM binds profile/cache version/refresh-token digest; TTL begins at 15 minutes and increases with subscription count. Clear on disconnect or authorization; mismatches/expiry are misses. |
+| Catalog recovery | `catalog_scan`, `catalog_scan_rows` durable page checkpoints/staging; recheck prior boundary before resume, reconcile warm membership only after verified completion. Cold VOD partial publication permitted; no unsafe partial live publication. Prune staging without removing published snapshot. |
+| Provider namespace | Account key hashes endpoint/MAC; later namespace includes established provider identity and generation. Stable logical login/profile/YouTube IDs map to isolated provider-specific cached state. Ambiguous legacy data retained under old account, never arbitrarily assigned. |
+| Episode refresh | `series_scope_refresh` stores fully validated scope time and separate probe freshness. Missing timestamp is stale/unvalidated, not empty. |
+ 
+Indexes cover title, provider video ID, last observed update, numeric channel number, episode history and bounded trigram remote title candidates. Provider last update uses `COALESCE(updated_at,added,first_seen)`; invalid channel numbers sort last. Stage at most 250,000 observations and 256 MiB per category. Independent reader projections are cached only for the observed SQLite data version (search up to four projections of 250,000 rowids). Keep memory bounded; do not equate a cache hit with fresh provider coverage.
+
+## Navigation contract
+
+The shared React UI separates directional selection from explicit activation. The same rules apply to Android TV remotes and browser arrow keys. Tab, programmatic focus restoration and mouse hover do not activate selectors.
+
+| Screen | Select with directional focus | Explicit activation |
+| --- | --- | --- |
+| Sidebar | Home, Live TV, Catch-up, Movies, TV Shows, YouTube, Search, Favorites, Watch History, Downloads, Settings | Profile menu, profile and connection switching, mobile drawer |
+| Home | None | Media cards, play/resume, context menus, favorites, watched, Watch Next |
+| Live TV | All Channels, favorites and categories; delayed channel preview | Fullscreen, Catch-up shortcut, recording, favorites, parental rules, category editor |
+| Catch-up | Channels and date choices | Previous/next day, watch/download recording, favorites, Go live |
+| Movies/TV Shows | Categories and seasons | Details, episodes, play/resume, synopsis, downloads, favorites, watched, reverse order, Watch Next, [episode long-press actions](USER_GUIDE.md#continue-watching-and-watch-next) |
+| YouTube | All/favorite/individual subscriptions | Open video, external playback, channel menu, account, refresh, watched and queue mutations |
+| Search/Favorites/History | Media type tabs; local text filtering as edited | Media rows, external YouTube search submission, pagination, mutations |
+| Downloads | Status tabs and transfer rows | Down enters the list. Arrows move between enabled actions. See [Downloads navigation](#screen-specific-navigation). |
+| Settings | Section tabs; fixture category-management tabs | Portal/profile changes, credential and PIN reset, parental unlock, category visibility, appearance, Google authorization |
+| Common | Content tabs | Sort, list/grid, pin favorites, refresh, retry, checkbox/switch, dialog actions, submit, Back |
+| Player | None | Play/pause, mute, skips, tracks, speed, fullscreen and settings; focused seek bar adjusts with Left/Right |
+
+Local selectors update synchronously. Matching cached catalog pages display immediately. New catalog, catch-up archive and YouTube feed requests wait 200 ms; stale responses are ignored using the existing load-generation guards. Entering a loading results pane flushes its pending read and restores the intended focus once results exist, unless another key or pointer action cancels that intent. Live channel preview waits 350 ms after directional focus and cancels pending changes on blur. Directional sidebar entry alone does not start playback.
+
+Opt in using `selectOnFocus` on shared Button/Row or `data-navigation="select-on-focus"` on a navigation link. Supply selected state through aria-pressed/aria-current; do not add automatic selection to mutation or playback buttons. The directional engine activates only the explicitly marked target when reached by an arrow key. Ordinary Tab, mouse hover and restoration are not selection events. Existing click/Enter handlers remain the authoritative selection path.
+
+Browser history pushes the first directional sidebar transition and replaces consecutive sibling transitions until focus leaves the sidebar; explicit routes retain history. Catch-up appears as a subordinate Live TV sidebar destination. The existing modal/back and focus restoration mechanisms remain in use.
+
+Selected automatic navigation controls use their existing filled selection state with subtle brightness on focus, without an extra rounded/rectangular focus outline. Live preview rows lose the outline only once selected. Unselected Tab targets, pending previews, explicit actions, and forced-colors accessibility mode keep a visible outline. The standalone mockup mirrors these policies and directional sidebar selection.
+### Screen-specific navigation
+
+- Reverse direction retraces the most recent crossing of regions, restoring originating control and scroll position; moving within a toolbar does not erase its origin. Held Up/Down stops at first/last row, including progressive loads; a released and repeated single tap crosses regions. Stable focus identifiers prevent loss on mutations and virtualization. Disabled controls are skipped.
+- Settings menu Up/Down stay within sections, Left returns to sidebar, Right enters active panel; panel and modals follow visual row order, Left from leftmost panel control returns to the section. Deferred external folder settings cannot be opened, including from stale routes.
+- Movie details initially focus Play/Resume; Up goes to Back, Down restores toolbar; Left returns to sidebar. Series initially focuses selected season; Right enters loaded episodes, Left returns to that season, then sidebar. Up traverses season/episode actions, refresh/show-more and title toolbar to Back; Down retraces. Reordering scrolls to the first displayed row, not the oldest episode.
+- Catch-up opens on the selected channel and today's times. Right from channel list enters loaded time list only; Up from times reaches date controls, Down returns; date Left/Right stays within dates. Left from recordings returns to channel. Repeat scrolling stops at the list boundary; single Up reaches refresh/Back as appropriate. Do not refresh other channels on selection.
+- Downloads: Right from sidebar enters selected status tab; Left/Right within tabs, Down enters transfer actions; Up from first row returns to tab, Down at last stays. Left/Right within actions; Left from first returns to sidebar. Focus falls back to a surviving action or tab after mutation.
+- Live TV/Movies/TV Shows browse header actions (Refresh, view, Sort, Pin favorites) remain grouped immediately left of search on the right; preserve compact and narrow layout. Live preview has sound, and fullscreen channel Up/Down follows current category/Favorites order.

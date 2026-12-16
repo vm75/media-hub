@@ -3038,18 +3038,16 @@ function ServerSettings({ api, bridge, grant, profile, profiles, switchProfile, 
   parentalChanged: (unlocked: boolean) => void; revisions: Revisions; retry: () => void;
   homeColor: string; onChangeHomeColor: (color: string) => void;
 }) {
-  const [tab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
-  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{(bridge.remote ? [...settingsTabs, 'Remote control'] : settingsTabs).map(name => <Button selectOnFocus key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab) setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
+  const [savedTab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
+  const availableTabs: readonly string[] = bridge.remote ? [...settingsTabs, 'Remote control'] : settingsTabs;
+  const tab = savedTab !== 'Local Library' && availableTabs.includes(savedTab) ? savedTab : 'Portal Management';
+  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{availableTabs.map(name => <Button selectOnFocus={name !== 'Local Library'} disabled={name === 'Local Library'} key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab && name !== 'Local Library') setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
     <section className="panel settings-main">
       {tab === 'Profile Management' ? (
         <ProfileManagement api={api} bridge={bridge} grant={grant} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} revision={revisions.parental} parentalChanged={parentalChanged} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} />
       ) : tab === 'Portal Management' ? (
         <PortalManagement api={api} parentalChanged={parentalChanged} revision={revisions.portals} parentalRevision={revisions.parental} retry={retry} refreshPortals={refreshProfiles} />
-      ) : tab === 'Remote control' && bridge.remote ? <RemoteSettings api={api} remote={bridge.remote} grant={grant.id} profile={profile.id} /> : tab === 'YouTube' ? <><h2>YouTube</h2><YouTubeSettings api={api} bridge={bridge} grant={grant} revision={revisions.youtube} /></> : tab === 'Local Library' ? <div className="list-page local-library">
-        <header className="management-heading"><div><h2>Local Library</h2><p className="muted">Manage media folders on the server.</p></div>
-          <div className="tools"><Button primary disabled>+ Add Folder</Button><Button disabled><RefreshCw size={16} /> Scan all</Button></div></header>
-        <Empty>Local Library folder configuration, scanning, and playback are scheduled for A5.8.</Empty>
-      </div> : <div className="list-page">
+      ) : tab === 'Remote control' && bridge.remote ? <RemoteSettings api={api} remote={bridge.remote} grant={grant.id} profile={profile.id} /> : tab === 'YouTube' ? <><h2>YouTube</h2><YouTubeSettings api={api} bridge={bridge} grant={grant} revision={revisions.youtube} /></> : <div className="list-page">
         <header className="management-heading"><div><h2>Appearance</h2><p className="muted">Customize the Home and brand accent color in this client.</p></div>
           <div className="tools"><Button onClick={() => onChangeHomeColor(defaultHomeColor)}>Reset</Button></div></header>
         <div className="panel portal appearance-box">

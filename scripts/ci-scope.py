@@ -12,6 +12,7 @@ WORKFLOWS = {
     "android-tv.yml": {"android"},
     "browser.yml": {"browser"},
     "container.yml": {"container"},
+    "mirror-base-images.yml": {"container"},
     "version.yml": {"version"},
     "publish-image.yml": {"server", "android", "container", "version"},
     "auto-release.yml": {"version"},
@@ -33,9 +34,9 @@ def select(paths):
             continue
         matched = set()
         if path.startswith(("crates/", "Cargo.")):
-            matched |= {"server", "browser", "container"}
+            matched |= {"server", "browser"}
         if path.startswith("apps/web-ui/"):
-            matched |= {"android", "browser", "container"}
+            matched |= {"android", "browser"}
         if path.startswith(("apps/android-tv/", "mockup/")):
             matched.add("android")
         if path.startswith(("tests/", "src/media_hub_tui/")) or path in {
@@ -47,17 +48,20 @@ def select(paths):
             matched.add("browser")
         if path in {"Containerfile", "compose.yaml", ".dockerignore",
                     ".containerignore", ".env.example", "scripts/container-smoke.sh",
-                    "apps/desktop/Cargo.toml"}:
+                    "scripts/container-ci-images.env", "scripts/mirror-base-images.sh"}:
             matched.add("container")
+        if path == "apps/desktop/Cargo.toml":
+            matched.add("server")
         if path in {"scripts/sign-release-apk.sh", "scripts/gradle-ci.sh"}:
             matched.add("android")
         if path == "scripts/auto-release.sh":
             selected |= {"lint", "version"}
             continue
         if path in {"VERSION", "scripts/version.py"}:
-            matched |= {"version", "android", "container"}
-        # Unknown non-documentation changes are conservative, never silently ignored.
-        selected |= (matched or SUITES) | {"version"}
+            matched |= {"version", "android"}
+        # Unknown source changes still get product coverage. Container checks
+        # are reserved for deployment inputs (or shared CI routing changes).
+        selected |= (matched or (SUITES - {"container"})) | {"version"}
     return selected
 
 
@@ -71,17 +75,26 @@ class ScopeTests(unittest.TestCase):
 
     def test_source_and_mixed_changes(self):
         self.assertEqual(select(["apps/web-ui/src/app.tsx", "docs/CI.md"]),
-                         {"android", "browser", "container", "version"})
+                         {"android", "browser", "version"})
         self.assertEqual(select(["crates/server/src/lib.rs"]),
-                         {"server", "browser", "container", "version"})
+                         {"server", "browser", "version"})
         self.assertEqual(select([".github/workflows/browser.yml",
                                  ".github/workflows/android-tv.yml"]),
                          {"browser", "android", "lint"})
         self.assertEqual(select(["tests/a4_browser_fixture.py"]),
                          {"server", "browser", "version"})
 
+    def test_container_scope(self):
+        for path in ["Containerfile", "compose.yaml", ".dockerignore", ".containerignore",
+                     ".env.example", "scripts/container-smoke.sh",
+                     "scripts/container-ci-images.env", "scripts/mirror-base-images.sh"]:
+            self.assertEqual(select([path]), {"container", "version"})
+        self.assertEqual(select(["VERSION", "Cargo.lock", "apps/web-ui/package-lock.json",
+                                 "apps/android-tv/app/build.gradle", "apps/desktop/Cargo.toml"]),
+                         {"server", "android", "browser", "version"})
+
     def test_conservative_fallback(self):
-        self.assertEqual(select(["unrecognized.txt"]), SUITES)
+        self.assertEqual(select(["unrecognized.txt"]), SUITES - {"container"})
         self.assertEqual(select(["scripts/ci-scope.py"]), ALL)
         self.assertEqual(select([".github/workflows/new.yml"]), ALL)
         self.assertEqual(select(["scripts/auto-release.sh"]), {"lint", "version"})

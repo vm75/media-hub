@@ -48,6 +48,9 @@ jobs:
   container:
     needs: scope
     if: needs.scope.outputs.container == 'true'
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/container.yml
   version:
     needs: scope
