@@ -470,10 +470,13 @@ test('series navigation includes the season toolbar in both directions', async (
     await expect(seasonMenu.nth(1)).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(seasonMenu.nth(2)).toBeFocused();
-    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
-    await page.keyboard.press('Enter');
     await expect(seasonMenu.nth(2)).toHaveText('Oldest first');
-    await expect(episodes.first()).toContainText('4.');
+    await expect(page.locator('.season-list > button').first()).toContainText('Season 4');
+    await expect(episodes.first()).toContainText('9.');
+    await page.keyboard.press('Enter');
+    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
+    await expect(page.locator('.season-list > button').first()).toContainText('Season 1');
+    await expect(episodes.first()).toContainText('1.');
     const moreInfo = page.locator('.detail-hero .synopsis-toggle');
     await page.keyboard.press('ArrowUp');
     await expect(moreInfo).toBeFocused();
@@ -540,7 +543,7 @@ test('reverse navigation follows the most recent season or episode branch', asyn
     const show = page.locator('.detail-hero .actions button:enabled');
     const back = page.locator('.heading.with-back .icon-button');
     const episode = page.locator('.episode-list .episode > button:first-child').first();
-    const sort = page.getByRole('button', { name: 'Newest first', exact: true });
+    const sort = page.getByRole('button', { name: 'Oldest first', exact: true });
     await season.click();
     await season.focus();
     await page.keyboard.press('ArrowUp');
@@ -746,7 +749,8 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(breakingCard).toHaveCount(0);
 
   await page.goto('/#series/stranger');
-  const ep3 = page.locator('.episode-list .episode').nth(2).locator('button').first();
+  await page.getByRole('button', {name: /^Season 3 /}).click();
+  const ep3 = page.getByRole('button', {name: /The Case of the Missing Lifeguard/}).first();
   await ep3.click({ button: 'right' });
   const epDialog = page.getByRole('dialog', { name: 'The Case of the Missing Lifeguard' });
   await epDialog.getByRole('button', { name: 'Start watching from here' }).click();
@@ -756,11 +760,12 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(page).toHaveURL(/#video\/stranger\//);
 
   await page.goto('/#series/stranger');
+  await page.getByRole('button', {name: /^Season 3 /}).click();
   const episodes = page.locator('.episode-list .episode');
-  await expect(episodes.nth(0).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
-  await expect(episodes.nth(1).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
-  await expect(episodes.nth(2).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
-  await expect(episodes.nth(3).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(0).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(1).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(2).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(episodes.nth(3).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/#home');
   await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'Stranger Things' })).toBeVisible();
 });

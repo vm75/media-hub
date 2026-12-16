@@ -78,3 +78,17 @@ than clearing tables.
   episodes while a background category page is stalled; check cache-first
   time, first new episode, total provider calls, refresh completion, playback
   priority, navigation cancellation and watch history preservation.
+
+## Display order and portal traversal
+
+New installations default to newest-first seasons and episodes. The shared
+order toggle changes both lists; an explicit saved oldest-first preference
+is respected. The selected season remains selected when changing direction.
+The refresh request carries that preference. With newest-first, page 1 is
+used to discover the bounds, then pages are requested from the tail back to
+page 2. Oldest-first walks pages 1, 2, 3, and so on. This relies on the same
+provider-order convention already used for chronological playback; actual
+provider ordering must be checked in live qualification. The complete list
+is committed in canonical order irrespective of fetch order. No unverified
+provider sort parameter is sent. Full-refresh season traversal also follows
+the preference. Legacy playback and bulk API callers retain canonical order.

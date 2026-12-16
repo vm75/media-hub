@@ -248,23 +248,93 @@ impl CatalogPages {
 #[derive(Default)]
 pub struct SeriesPages {
     pages: OrderedPages,
-    entries: Vec<SeriesEntry>,
-    seen: HashSet<String>,
+    newest_first: bool,
+    page_size: usize,
+    batches: std::collections::BTreeMap<usize, Vec<SeriesEntry>>,
+    observed_page: Option<usize>,
 }
 
 impl SeriesPages {
-    /// Observations accepted by OrderedPages, before the terminal list is taken.
-    pub fn observed_entries(&self) -> &[SeriesEntry] { &self.entries }
-    pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
-        if season == Some("") { return Err(Error::Configuration); }
-        let data = portal.series_page(movie, season, self.pages.next()).await?;
+    pub fn with_order(newest_first: bool) -> Self {
+        Self { newest_first, ..Self::default() }
+    }
+
+    // Probe page one for bounds. For the reverse walk, visit the tail
+    // immediately, then each preceding page exactly once.
+    fn next(&self) -> usize {
+        if self.pages.page == 0 || !self.newest_first { self.pages.next() }
+        else { self.pages.pages - self.pages.page + 1 }
+    }
+
+    /// Canonical provider rank of the latest validated batch, independent of
+    /// traversal order. Do not publish the oldest probe before the newest page.
+    pub fn observed_page(&self) -> Option<(usize, &[SeriesEntry])> {
+        let page = self.observed_page?;
+        Some(((page - 1) * self.page_size, self.batches.get(&page)?.as_slice()))
+    }
+
+    fn accept_page(&mut self, data: Page, episode: bool) -> Result<Option<Vec<SeriesEntry>>> {
+        let page = self.next();
+        if self.pages.page == 0 { self.page_size = data.page_size; }
+        else if data.page_size != self.page_size && !(page == self.pages.pages && data.rows.len() == data.page_size && data.page_size < self.page_size) {
+            return Err(Error::Response("series page size changed"));
+        }
+        let mut batch = Vec::new();
         let complete = self.pages.accept(data, |rows| {
-            for entry in rows.iter().filter_map(|row| series_entry(row, season.is_some())) {
-                if self.seen.insert(entry.id.clone()) { self.entries.push(entry); }
-            }
+            batch.extend(rows.iter().filter_map(|row| series_entry(row, episode)));
             Ok(())
         })?;
-        Ok(complete.then(|| std::mem::take(self).entries))
+        self.batches.insert(page, batch);
+        self.observed_page = (!(self.newest_first && page == 1 && !complete)).then_some(page);
+        if !complete { return Ok(None); }
+        let mut seen = HashSet::new();
+        // Commit in canonical provider order, never in network fetch order.
+        let batches = std::mem::take(&mut self.batches);
+        let entries = batches.into_values().flatten().filter(|entry| seen.insert(entry.id.clone())).collect();
+        let newest_first = self.newest_first;
+        *self = Self::with_order(newest_first);
+        Ok(Some(entries))
+    }
+
+    pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
+        if season == Some("") { return Err(Error::Configuration); }
+        let data = portal.series_page(movie, season, self.next()).await?;
+        self.accept_page(data, season.is_some())
+    }
+}
+
+#[cfg(test)]
+mod series_order_tests {
+    use super::*;
+
+    fn fixture_page(p: usize) -> Page {
+        Page {
+            rows: (0..2).map(|i| {
+                let id = (p - 1) * 2 + i + 1;
+                serde_json::json!({"id":id,"episode_id":id,"name":format!("Episode {id}"),"is_episode":true})
+            }).collect(),
+            total_items: 8, page_size: 2, reported_total: Some(8),
+        }
+    }
+
+    #[test]
+    fn newest_first_fetches_tail_and_preserves_canonical_order() {
+        for (newest, expected) in [(true, vec![1,4,3,2]), (false, vec![1,2,3,4])] {
+            let mut pages = SeriesPages::with_order(newest);
+            for (i, page) in expected.into_iter().enumerate() {
+                assert_eq!(pages.next(), page);
+                let result = pages.accept_page(fixture_page(page), true).unwrap();
+                if i == 3 {
+                    let entries = result.unwrap();
+                    assert_eq!(entries.into_iter().map(|e|e.id).collect::<Vec<_>>(), (1..=8).map(|i|i.to_string()).collect::<Vec<_>>());
+                    assert_eq!(pages.next(), 1);
+                } else {
+                    assert!(result.is_none());
+                    if newest && i == 0 { assert!(pages.observed_page().is_none()); }
+                    else { assert_eq!(pages.observed_page().unwrap().0, (page-1)*2); }
+                }
+            }
+        }
     }
 }
 

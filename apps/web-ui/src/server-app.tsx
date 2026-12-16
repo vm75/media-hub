@@ -2142,9 +2142,9 @@ function groupSeriesSeasons(episodes: Series['episodes']) {
   return seasons;
 }
 
-function formatEpisodeLabel(seasons: Map<string, Series['episodes']>, episode: { season: string; id: string; title: string }) {
-  const seasonIndex = [...seasons.keys()].indexOf(episode.season) + 1;
-  const episodeIndex = (seasons.get(episode.season) ?? []).findIndex(entry => entry.id === episode.id) + 1;
+function formatEpisodeLabel(seasons: Map<string, Series['episodes']>, episode: { season: string; id: string; title: string; season_order?: number; episode_order?: number }) {
+  const seasonIndex = (episode.season_order ?? [...seasons.keys()].indexOf(episode.season)) + 1;
+  const episodeIndex = (episode.episode_order ?? (seasons.get(episode.season) ?? []).findIndex(entry => entry.id === episode.id)) + 1;
   return `S${seasonIndex} E${episodeIndex} · ${episode.title}`;
 }
 
@@ -2165,9 +2165,9 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
   const details = useLoad('details-' + item.id, revisions.catalog, signal => api.details(kind, item.id, signal));
   const watch = useLoad('watch-' + item.id, revisions.series, () => api.watch(kind, item.id));
   const [seriesPoll, setSeriesPoll] = useState(0);
-  const series = useLoad('series-' + item.id, revisions.series + seriesPoll, signal => api.browseSeries(item.id, signal), kind === 'series');
   const [season, setSeason] = useViewState('server-season', '');
-  const [reverseEpisodes, setReverseEpisodes] = useState(() => localStorage.getItem(episodeOrderKey) === 'newest');
+  const [reverseEpisodes, setReverseEpisodes] = useState(() => localStorage.getItem(episodeOrderKey) !== 'oldest');
+  const series = useLoad('series-' + item.id, revisions.series + seriesPoll, signal => api.browseSeries(item.id, reverseEpisodes, signal), kind === 'series');
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
   const episodeRows = useRef<HTMLDivElement>(null);
@@ -2194,7 +2194,13 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     for (const [id, rows] of grouped) if (!ordered.has(id)) ordered.set(id, rows);
     return ordered;
   }, [displayedEpisodes, series.value?.browse, series.value?.seasons]);
-  const currentSeason = seasons.has(season) ? season : seasons.keys().next().value;
+  const seasonOrder = useMemo(() => {
+    const entries = [...seasons.entries()];
+    return reverseEpisodes ? entries.reverse() : entries;
+  }, [seasons, reverseEpisodes]);
+  const currentSeason = seasons.has(season) ? season : seasonOrder[0]?.[0];
+  const seasonRank = (id: string) => (series.value?.seasons?.find(entry => entry.id === id)?.rank
+    ?? seasons.get(id)?.[0]?.season_order ?? [...seasons.keys()].indexOf(id)) + 1;
   const scopeMode = series.value?.browse === true;
   const scopeStatus = series.value?.seasons?.find(entry => entry.id === currentSeason)?.refresh;
   const pending = (state?: string) => state === 'queued' || state === 'running';
@@ -2206,25 +2212,25 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     if (!scopeMode) return;
     let stopped = false;
     let handle: string | undefined;
-    void api.refreshSeriesScope(item.id).then(result => {
+    void api.refreshSeriesScope(item.id, undefined, false, false, reverseEpisodes).then(result => {
       handle = result.id;
       if (stopped) { if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); return; }
       setSeriesPoll(n => n + 1);
     }, error => { if (!stopped) setScopeError(errorText(error)); });
     return () => { stopped = true; if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); };
-  }, [api, item.id, scopeMode]);
+  }, [api, item.id, scopeMode, reverseEpisodes]);
   useEffect(() => {
     if (!scopeMode || !currentSeason) return;
     let stopped = false;
     let handle: string | undefined;
     setScopeError('');
-    void api.refreshSeriesScope(item.id, currentSeason).then(result => {
+    void api.refreshSeriesScope(item.id, currentSeason, false, false, reverseEpisodes).then(result => {
       handle = result.id;
       if (stopped) { if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); return; }
       setSeriesPoll(n => n + 1);
     }, error => { if (!stopped) setScopeError(errorText(error)); });
     return () => { stopped = true; if (handle) void api.cancelSeriesRefresh(handle).catch(() => {}); };
-  }, [api, item.id, scopeMode, currentSeason]);
+  }, [api, item.id, scopeMode, currentSeason, reverseEpisodes]);
   useEffect(() => {
     if (!scopeMode || !anyRefresh || series.loading) return;
     const timer = window.setTimeout(() => setSeriesPoll(n => n + 1), 1500);
@@ -2263,13 +2269,15 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     pendingRowFocus.current = {index: 0, column: 0};
     episodeRows.current?.scrollTo({top: 0, behavior: 'instant'});
     setWindowStart(0);
+    if (currentSeason) setSeason(currentSeason);
     setReverseEpisodes(next);
+    setSeriesPoll(n => n + 1);
   };
-  const seasonNumber = [...seasons.keys()].findIndex(id => id === currentSeason) + 1;
+  const seasonNumber = currentSeason ? seasonRank(currentSeason) : 0;
   const totals = series.value && `${seasons.size} ${seasons.size === 1 ? 'season' : 'seasons'} · ${series.value.episodes.length} ${series.value.episodes.length === 1 ? 'episode' : 'episodes'}`;
   const incomplete = series.value?.episodes.filter(episode => !episode.watched && episode.position > 0) ?? [];
   const resumeEpisode = incomplete[incomplete.length - 1] ?? series.value?.episodes.find(episode => !episode.watched) ?? series.value?.episodes[0];
-  const playerEpisodeLabel = (episode: { season: string; id: string; title: string }) => formatEpisodeLabel(seasons, episode);
+  const playerEpisodeLabel = (episode: Episode) => formatEpisodeLabel(seasons, episode);
   const [target, setTarget] = useState<Episode>();
   const [confirmStart, setConfirmStart] = useState(false);
   const [episodeError, setEpisodeError] = useState('');
@@ -2307,11 +2315,11 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     try {
       if (scopeMode) {
         setScopeError('');
-        if (full) await api.refreshSeriesScope(item.id, undefined, true, true);
+        if (full) await api.refreshSeriesScope(item.id, undefined, true, true, reverseEpisodes);
         else {
           // Manual refresh prioritizes the displayed season, then discovers new seasons.
-          if (currentSeason) await api.refreshSeriesScope(item.id, currentSeason, true);
-          await api.refreshSeriesScope(item.id, undefined, true);
+          if (currentSeason) await api.refreshSeriesScope(item.id, currentSeason, true, false, reverseEpisodes);
+          await api.refreshSeriesScope(item.id, undefined, true, false, reverseEpisodes);
         }
         setSeriesPoll(n => n + 1);
       } else { await api.refreshSeries(item.id); refreshTopic('series', item); }
@@ -2364,8 +2372,8 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     {scopeMode && !series.value?.complete && !fullPending && <Button onClick={() => void refresh(true)} aria-disabled={busy}>Refresh all seasons</Button>}
     <div className="episode-layout"><div className="panel season-list"><header><h4>Seasons{series.value && ` (${seasons.size})`}</h4>
       <IconButton data-focus-id="refresh-episodes" className="detail-icon-action" label={busy || series.loading || scopePending ? 'Refreshing episodes…' : 'Refresh episodes'} aria-disabled={busy || (!scopeMode && series.loading)} aria-busy={busy || series.loading || scopePending} onClick={() => void refresh()}><RefreshCw /></IconButton></header>
-      {[...seasons].map(([id, seasonEpisodes], index) => <Button selectOnFocus key={id} data-focus-id={'season:' + id} primary={id === currentSeason} aria-pressed={id === currentSeason} autoFocus={id === currentSeason}
-        onClick={() => setSeason(id)}>Season {index + 1}<span>{seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episode' : 'episodes'}</span></Button>)}</div>
+      {seasonOrder.map(([id, seasonEpisodes]) => <Button selectOnFocus key={id} data-focus-id={'season:' + id} primary={id === currentSeason} aria-pressed={id === currentSeason} autoFocus={id === currentSeason}
+        onClick={() => setSeason(id)}>Season {seasonRank(id)}<span>{seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episode' : 'episodes'}</span></Button>)}</div>
       <div className="panel episode-list"><header><h4>{seasonNumber ? `Season ${seasonNumber} · Episodes (${episodes.length})` : 'Episodes'}</h4>
         <div className="season-actions">
           {currentSeason && <IconButton data-focus-id="season-watched" className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched}

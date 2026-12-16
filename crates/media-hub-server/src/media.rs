@@ -268,15 +268,16 @@ pub struct SeriesQuery {
     season: Option<String>,
     #[serde(default)] force: bool,
     #[serde(default)] full: bool,
+    newest_first: Option<bool>,
 }
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) enum SeriesRead {
-    Hierarchy,
+    Hierarchy(bool),
     Seasons,
     Episodes(String),
-    RefreshSeasons,
-    RefreshEpisodes(String),
+    RefreshSeasons(bool),
+    RefreshEpisodes(String,bool),
 }
 
 async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Option<&str>) -> Result<Option<Vec<media_hub_library::SeriesNode>>> {
@@ -286,10 +287,10 @@ async fn cached_series_list(app: &Shared, account: &str, movie: &str, season: Op
 }
 
 async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>) -> Result<Vec<media_hub_library::SeriesNode>> {
-    fetch_series_list(app, grant, movie, season, None).await
+    fetch_series_list(app, grant, movie, season, None, false).await
 }
 
-async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>, job: Option<&crate::catalog_jobs::Key>) -> Result<Vec<media_hub_library::SeriesNode>> {
+async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>, job: Option<&crate::catalog_jobs::Key>, newest_first: bool) -> Result<Vec<media_hub_library::SeriesNode>> {
     let force=job.is_some();
     let portal = app.portal(grant);
     let scope = grant.catalog_scope().0.clone();
@@ -298,10 +299,10 @@ async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Opt
             return Ok(list);
         }
     }
-    let read = if force { season.map_or(SeriesRead::RefreshSeasons, |id| SeriesRead::RefreshEpisodes(id.to_owned())) }
+    let read = if force { season.map_or(SeriesRead::RefreshSeasons(newest_first), |id| SeriesRead::RefreshEpisodes(id.to_owned(),newest_first)) }
         else { season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned())) };
     portal.series.run((grant.catalog_scope().clone(), movie.to_owned(), read), async {
-        let mut pages = Box::default();
+        let mut pages = Box::new(media_hub_providers::stalker::SeriesPages::with_order(newest_first));
         loop {
             if !app.catalog_current(grant) { return Err(Error::missing()); }
             let mut attempts=0;
@@ -373,7 +374,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     let row = visible(&app, &grant, "series", &q.id).await?;
     let id = series_id(&row);
     if q.browse {
-        return browse_series(&app,&grant,&id).await;
+        return browse_series(&app,&grant,&id,q.newest_first.unwrap_or(true)).await;
     }
     let mut status = series_status(&app, grant.catalog_profile(), &id).await?;
     let mut refresh_failed = false;
@@ -389,21 +390,25 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
     if !app.catalog_current(&grant){return Err(Error::missing());}
     Ok(Json(json!({"complete":status.complete, "caught_up":status.caught_up(), "refresh_failed":refresh_failed,
         "episodes":status.episodes.into_iter().map(|e| json!({"season":e.episode.season,"id":e.episode.id,
-        "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
+        "watch_id":e.episode.watch_id,"title":e.episode.title,"season_order":e.episode.season_order,"episode_order":e.episode.episode_order,"watched":e.watched,"position":e.position,
         "favorite":e.favorite})).collect::<Vec<_>>() })))
 }
 
 pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_incomplete: bool) -> Result<usize> {
+    refresh_series_ordered(app,grant,id,only_if_incomplete,false).await
+}
+
+async fn refresh_series_ordered(app: Shared, grant: Grant, id: String, only_if_incomplete: bool, newest_first: bool) -> Result<usize> {
     let portal = app.portal(&grant);
     let scope = grant.catalog_scope().0.clone();
-    portal.series.run((grant.catalog_scope().clone(), id.clone(), SeriesRead::Hierarchy), async {
+    portal.series.run((grant.catalog_scope().clone(), id.clone(), SeriesRead::Hierarchy(newest_first)), async {
         let connection = portal.lock().await?;
         if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
-        sync_hierarchy(app, grant, id, only_if_incomplete, connection).await
+        sync_hierarchy(app, grant, id, only_if_incomplete, newest_first, connection).await
     }).await
 }
 
-async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplete: bool,
+async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplete: bool, newest_first: bool,
     mut connection: crate::scheduler::Guard<crate::portals::Connection>) -> Result<usize> {
     let portal = app.portal(&grant);
     if only_if_incomplete {
@@ -413,7 +418,7 @@ async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplet
     }
     let scope = grant.catalog_scope().0.clone();
     let profile = grant.catalog_profile();
-    let mut sync = Box::default();
+    let mut sync = Box::new(media_hub_core::SeriesSync::with_order(newest_first));
     loop {
         if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
         let worker = portal.clone();
@@ -439,31 +444,32 @@ async fn sync_hierarchy(app: Shared, grant: Grant, id: String, only_if_incomplet
     }
 }
 
-fn series_job_key(grant:&Grant,id:&str,season:Option<&str>,full:bool)->crate::catalog_jobs::Key {
+fn series_job_key(grant:&Grant,id:&str,season:Option<&str>,full:bool,newest_first:bool)->crate::catalog_jobs::Key {
     let (scope,generation)=grant.catalog_scope().clone();
-    (scope,generation,"series",Some(json!([id,season,full]).to_string()))
+    (scope,generation,"series",Some(json!([id,season,full,newest_first]).to_string()))
 }
 
-async fn browse_series(app:&Shared,grant:&Grant,id:&str)->Result<Json<Value>>{
+async fn browse_series(app:&Shared,grant:&Grant,id:&str,newest_first:bool)->Result<Json<Value>>{
     let (account,movie,profile)=(grant.catalog_account().to_owned(),id.to_owned(),grant.catalog_profile());
     let (status,mut seasons)=app.reads.run(move|db|{
         let status=db.series_status(profile,&movie)?;
-        let seasons=db.browse_series_seasons(&account,&movie)?;
+        let seasons=db.browse_series_season_ranks(&account,&movie)?;
         Ok::<_,rusqlite::Error>((status,seasons))
     }).await.map_err(|_|Error::internal())?;
     for episode in &status.episodes {
-        if !seasons.contains(&episode.episode.season){seasons.push(episode.episode.season.clone());}
+        if !seasons.iter().any(|(id,_)|id==&episode.episode.season){seasons.push((episode.episode.season.clone(),episode.episode.season_order));}
     }
     if !app.catalog_current(grant){return Err(Error::missing());}
     let portal=app.portal(grant);
-    let refreshes:Vec<_>=seasons.iter().map(|season|json!({"id":season,
-        "refresh":portal.series_jobs.status(&series_job_key(grant,id,Some(season),false))})).collect();
+    seasons.sort_by(|a,b|a.1.cmp(&b.1).then_with(||a.0.cmp(&b.0)));
+    let refreshes:Vec<_>=seasons.iter().map(|(season,rank)|json!({"id":season,"rank":rank,
+        "refresh":portal.series_jobs.status(&series_job_key(grant,id,Some(season),false,newest_first))})).collect();
     Ok(Json(json!({"browse":true,"complete":status.complete,"caught_up":status.caught_up(),
         "seasons":refreshes,
-        "seasons_refresh":portal.series_jobs.status(&series_job_key(grant,id,None,false)),
-        "full_refresh":portal.series_jobs.status(&series_job_key(grant,id,None,true)),
+        "seasons_refresh":portal.series_jobs.status(&series_job_key(grant,id,None,false,newest_first)),
+        "full_refresh":portal.series_jobs.status(&series_job_key(grant,id,None,true,newest_first)),
         "episodes":status.episodes.into_iter().map(|e|json!({"season":e.episode.season,"id":e.episode.id,
-        "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
+        "watch_id":e.episode.watch_id,"title":e.episode.title,"season_order":e.episode.season_order,"episode_order":e.episode.episode_order,"watched":e.watched,"position":e.position,
         "favorite":e.favorite})).collect::<Vec<_>>() })))
 }
 
@@ -488,7 +494,8 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
     }).await.map_err(|_|Error::internal())?;
     if !known || !app.catalog_current(&grant){return Err(Error::missing());}
     let portal=app.portal(&grant);
-    let key=series_job_key(&grant,&id,q.season.as_deref(),q.full);
+    let newest_first=q.newest_first.unwrap_or(true);
+    let key=series_job_key(&grant,&id,q.season.as_deref(),q.full,newest_first);
     if !q.force && !q.full && fresh {
         return Ok((StatusCode::OK,Json(json!({"scheduled":false,"status":{"state":"completed"}}))));
     }
@@ -502,8 +509,8 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
         tokio::spawn(async move{
             if !job.start(){return;}
             let result=if !app.catalog_current(&grant){Err(Error::missing())}
-            else if q.full {refresh_series(app.clone(),grant.clone(),id,false).await}
-            else {fetch_series_list(&app,&grant,&id,q.season.as_deref(),Some(&key)).await.map(|rows|rows.len())};
+            else if q.full {refresh_series_ordered(app.clone(),grant.clone(),id,false,newest_first).await}
+            else {fetch_series_list(&app,&grant,&id,q.season.as_deref(),Some(&key),newest_first).await.map(|rows|rows.len())};
             portal.series_jobs.record(&key,&result);
             job.finish(result);
             app.events.publish(grant.account.clone(),None,"series");

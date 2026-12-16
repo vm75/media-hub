@@ -978,11 +978,11 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   const episode = page.getByRole('button', { name: 'Real episode', exact: true });
   await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
   await expect(seriesWatched).toBeEnabled();
-  const order = page.getByRole('button', { name: 'Newest first', exact: true });
+  const order = page.getByRole('button', { name: 'Oldest first', exact: true });
   await order.click();
   await expect(episode).toBeFocused();
-  await expect(page.getByRole('button', { name: 'Oldest first', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Oldest first', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Newest first', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Newest first', exact: true }).click();
   await play.focus();
   for (const name of ['Add Authorized test series to favorites', 'Download series', 'Mark series watched']) {
     await page.keyboard.press('ArrowRight');
@@ -2170,20 +2170,20 @@ test('episode order persists, resets to the first visible row, and large seasons
   await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
   const rows=page.locator('.episode-list .episode');
   const first=rows.first().locator('button').first();
-  await expect(first).toHaveText('Episode 1');
+  await expect(first).toHaveText('Episode 10000');
   expect(await rows.count()).toBeLessThan(60);
   await expect(page.locator('.detail-hero .artwork-placeholder')).toBeVisible();
   await first.focus();
   for(let i=0;i<65;i++) await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button',{name:'Episode 66',exact:true})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Episode 9935',exact:true})).toBeFocused();
   expect(await rows.count()).toBeLessThan(60);
-  await page.getByRole('button',{name:'Newest first',exact:true}).click();
-  await expect(first).toHaveText('Episode 10000');
+  await page.getByRole('button',{name:'Oldest first',exact:true}).click();
+  await expect(first).toHaveText('Episode 1');
   await expect(first).toBeFocused();
   await page.getByRole('button',{name:'Back',exact:true}).click();
   await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
-  await expect(first).toHaveText('Episode 10000');
-  await expect(page.getByRole('button',{name:'Oldest first',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(first).toHaveText('Episode 1');
+  await expect(page.getByRole('button',{name:'Newest first',exact:true})).toHaveAttribute('aria-pressed','false');
 });
 
 test('Watch Next remains a focused toggle when removed and added', async ({page}) => {

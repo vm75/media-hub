@@ -191,8 +191,8 @@ function EpisodePlay({ index, label, current, progress, saved, open, menu }: {
 export function Details({ item }: { item: Media }) {
   const { go, start, favorite, profile, updateProfile, state, download, setModal } = useSession();
   const isMovie = item.kind === 'Movies';
-  const [season, setSeason] = useState(item.id === 'stranger' ? 3 : 1);
-  const [reverseEpisodes, setReverseEpisodes] = useState(false);
+  const [season, setSeason] = useState(() => Number.parseInt(item.meta) || 1);
+  const [reverseEpisodes, setReverseEpisodes] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [synopsisExpanded, setSynopsisExpanded] = useState(false);
   const [target, setTarget] = useState<{ id: string; season: number; episode: number; label: string }>();
@@ -260,7 +260,7 @@ export function Details({ item }: { item: Media }) {
     </div>
   </section>
   {!isMovie && <div className="episode-layout">
-      <div className="panel season-list"><header><h4>Seasons</h4><IconButton className="detail-icon-action" label={refreshing ? 'Refreshing episodes' : 'Refresh episodes'} disabled={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton></header>{Array.from({ length: count }, (_, index) => <Button selectOnFocus key={index} primary={season === index + 1} aria-pressed={season === index + 1} autoFocus={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>
+      <div className="panel season-list"><header><h4>Seasons</h4><IconButton className="detail-icon-action" label={refreshing ? 'Refreshing episodes' : 'Refresh episodes'} disabled={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton></header>{Array.from({ length: count }, (_, index) => reverseEpisodes ? count - 1 - index : index).map(index => <Button selectOnFocus key={index} primary={season === index + 1} aria-pressed={season === index + 1} autoFocus={season === index + 1} onClick={() => setSeason(index + 1)}>Season {index + 1}<span>{index % 2 ? 9 : 8} Episodes</span></Button>)}</div>
       <div className="panel episode-list"><header><h4>Season {season} · Episodes</h4><div className="season-actions"><IconButton className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched} onClick={() => toggleWatched(seasonIds)}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton><IconButton className="detail-icon-action" label={`Download season ${season}`} onClick={() => setModal({ type: 'download', id: item.id, scope: 'season', season })}><DownloadGlyph /></IconButton><Button aria-pressed={reverseEpisodes} onClick={() => setReverseEpisodes(value => !value)}>{reverseEpisodes ? 'Oldest first' : 'Newest first'}</Button></div></header>
       {(reverseEpisodes ? [...seasonIds].reverse() : seasonIds).map(id => {
         const index = seasonIds.indexOf(id);

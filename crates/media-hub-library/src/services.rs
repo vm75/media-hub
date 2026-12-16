@@ -856,6 +856,12 @@ impl Library {
         Ok(self.db.query_row("SELECT fetched>=unixepoch()-3600 AND fetched<=unixepoch() FROM series_scope_refresh WHERE account=?1 AND series=?2 AND season=?3",params![account,series,season.unwrap_or("")],|r|r.get(0)).optional()?.unwrap_or(false))
     }
 
+    pub fn browse_series_season_ranks(&self,account:&str,series:&str)->Result<Vec<(String,i64)>> {
+        let mut stmt=self.db.prepare("SELECT id,rank FROM series_nodes WHERE account=?1 AND series=?2 AND season='' ORDER BY rank,id")?;
+        let rows=stmt.query_map(params![account,series],|r|Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn browse_series_seasons(&self,account:&str,series:&str)->Result<Vec<String>> {
         let mut stmt=self.db.prepare("SELECT id FROM series_nodes WHERE account=?1 AND series=?2 AND season='' ORDER BY rank,id")?;
         let rows=stmt.query_map(params![account,series],|r|r.get(0))?.collect::<Result<Vec<String>>>()?;
