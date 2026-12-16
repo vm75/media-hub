@@ -140,11 +140,12 @@ type Revisions = {
   transfers: number;
   parental: number;
   portals: number;
+  catalogScopes: Record<string, number>;
 };
 
 const initialRevisions: Revisions = {
   catalog: 0, counts: 0, liveCatalog: 0, movieCatalog: 0, seriesCatalog: 0,
-  series: 0, epg: 0, archive: 0, favorites: 0, history: 0, youtube: 0, transfers: 0, parental: 0, portals: 0,
+  series: 0, epg: 0, archive: 0, favorites: 0, history: 0, youtube: 0, transfers: 0, parental: 0, portals: 0, catalogScopes: {},
 };
 
 function bumpAllRevisions(current: Revisions): Revisions {
@@ -163,31 +164,43 @@ function bumpAllRevisions(current: Revisions): Revisions {
     transfers: current.transfers + 1,
     parental: current.parental + 1,
     portals: current.portals + 1,
+    catalogScopes: current.catalogScopes,
   };
 }
 
 function applyEventTopics(current: Revisions, topics: Set<string>): Revisions {
   if (topics.has('resync') || topics.has('portals')) return bumpAllRevisions(current);
   const bumpCatalog = topics.has('catalog') || topics.has('parental');
+  const catalogScopes = {...current.catalogScopes};
+  const scoped = [...topics].filter(t=>t.startsWith('catalog:'));
+  for(const t of scoped) {
+    const key=t.slice(8);
+    const kind=key.split(':')[0];
+    catalogScopes[key]=(catalogScopes[key]??0)+1;
+    if(key.includes(':')) {
+      catalogScopes[kind+':all']=(catalogScopes[kind+':all']??0)+1;
+    }
+  }
   const bumpFavorites = topics.has('favorites');
   const bumpCatchup = topics.has('catchup');
   const bumpWatch = topics.has('watch');
   const bumpSeries = topics.has('series');
   return {
-    catalog: current.catalog + (bumpCatalog ? 1 : 0),
-    counts: current.counts + (bumpCatalog || bumpFavorites ? 1 : 0),
+    catalog: current.catalog + (bumpCatalog || scoped.some(t=>t.split(':').length===2) ? 1 : 0),
+    counts: current.counts + (bumpCatalog || bumpFavorites || scoped.length ? 1 : 0),
     liveCatalog: current.liveCatalog + (bumpCatalog || bumpFavorites || bumpCatchup ? 1 : 0),
     movieCatalog: current.movieCatalog + (bumpCatalog || bumpFavorites || bumpWatch ? 1 : 0),
     seriesCatalog: current.seriesCatalog + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries ? 1 : 0),
     series: current.series + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries ? 1 : 0),
     epg: current.epg,
     archive: current.archive + (topics.has('archive-guide') ? 1 : 0),
-    favorites: current.favorites + (bumpCatalog || bumpFavorites || bumpWatch || bumpCatchup ? 1 : 0),
-    history: current.history + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries || bumpCatchup ? 1 : 0),
+    favorites: current.favorites + (bumpCatalog || bumpFavorites || bumpWatch || bumpCatchup || scoped.length ? 1 : 0),
+    history: current.history + (bumpCatalog || bumpFavorites || bumpWatch || bumpSeries || bumpCatchup || scoped.length ? 1 : 0),
     youtube: current.youtube + (topics.has('youtube') ? 1 : 0),
     transfers: current.transfers + (topics.has('transfers') ? 1 : 0),
     parental: current.parental + (topics.has('parental') ? 1 : 0),
     portals: current.portals,
+    catalogScopes,
   };
 }
 
@@ -498,10 +511,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       }
       if (event.topic === 'portals') { setIdentityRevision(value => value + 1); }
       if (event.topic === 'profiles') { setIdentityRevision(value => value + 1); return; }
-      api.invalidate(event.topic, event.item);
-      pendingTopics.add(event.topic);
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(flushTopics, 250);
+      api.invalidate(event.topic, event.item, event.catalog_scope);
+      const scope=event.catalog_scope;
+      pendingTopics.add(event.topic==='catalog' && scope ? 'catalog:'+scope.kind+(scope.category?':'+encodeURIComponent(scope.category):'') : event.topic);
+      if (timer === undefined) timer = window.setTimeout(flushTopics, 250);
     };
     const unsubscribe = bridge.subscribe(listener);
     void bridge.connectEvents(grant.id, profileId).catch(() => setOnline(false));
@@ -755,7 +768,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   else switch (route.page) {
     case 'Home': content = <ServerHome {...action} bridge={bridge} grant={grant} />; break;
     case 'YouTube': content = <ServerYouTube key={entry} initialChannel={route.youtubeChannel} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
-    case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory}
+    case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={route.page} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory} deferPreview={directionalRoute.current}
       returnFromFullscreen={route.returnFromLive ? back : undefined} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
     case 'Catch-up': content = <ServerCatchup {...action} initialChannel={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={itemKey(route.item.kind, route.item.id)} {...action} item={route.item} episodeOrderKey={`media-hub-episode-order:${prefScope}`} />; break;
@@ -799,7 +812,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
         </dialog>}
       </div><nav aria-label="Main navigation">{links.map(([page, Icon, linkFeature]) => <a key={page} data-navigation="select-on-focus" data-nav-child={page === 'Catch-up' ? 'live' : undefined} data-focus-id={'nav:' + page} data-feature={linkFeature} href={browserPlayback ? routeHash({ page }) : '#' + page} aria-current={activeNav === page ? 'page' : undefined} onClick={event => {
         event.preventDefault(); setProfileOpen(false); setMobileOpen(false);
-        if (route.page === page && !route.item && !route.youtubeChannel && !route.settingsTab) return;
+        if (route.page === page && !route.item && !route.youtubeChannel && !route.settingsTab) {
+          if (page === "Live TV" && !isDirectionalSelection()) focusSection();
+          return;
+        }
         go({ page }, true, isDirectionalSelection());
       }}>{linkFeature === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{page}</span></a>)}</nav>
       <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
@@ -1220,7 +1236,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
           {list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
             leading={<RowArtwork src={artwork(grantId,item)} kind={kind}/>} open={()=>open(item)}
             trailing={hydrated && <Favorite title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>}/>
-          : <ItemCard item={item} grantId={grantId} caption={kind==='series' ? (item.seasons ? item.seasons+' '+(item.seasons===1?'Season':'Seasons') : '') : undefined}
+          : <ItemCard item={item} grantId={grantId} caption={kind==='series' ? (item.seasons ? item.seasons+' '+(item.seasons===1?'Season':'Seasons') : '') : null}
               progress={kind==='movie'&&!item.watched ? item.progress ?? undefined : undefined} watched={kind==='series'&&item.watched}
               open={()=>open(item)} favorite={hydrated ? ()=>favorite(item) : undefined}/>}
         </div>;
@@ -1232,8 +1248,8 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
 
 // Keep category navigation history scoped to the server/profile browse preference key.
 const lastLiveChannels = new Map<string, { id: string; limit: number }>();
-function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialCategory = '', returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
-  kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
+function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialCategory = '', deferPreview = false, returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
+  kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; deferPreview?: boolean; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
 }) {
   const isFavorite = useFavoriteState();
   const [category, setCategory] = useViewState('server-category', initialCategory);
@@ -1246,6 +1262,13 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const sort: BrowseOrder = selectedSort === 'recent' ? `recent_${fallback}` : selectedSort;
   const [focused, setFocused] = useState<ServerItem>();
   const [preview, setPreview] = useState(selected);
+  const [previewEnabled,setPreviewEnabled]=useState(!deferPreview || !!selected);
+  useEffect(()=>{
+    if(previewEnabled)return;
+    const enter=(event:Event)=>{if(event.target instanceof HTMLElement && event.target.closest('main [data-browse-pane], main [data-browse-toolbar]'))setPreviewEnabled(true);};
+    document.addEventListener('focusin',enter);document.addEventListener('pointerdown',enter);
+    return()=>{document.removeEventListener('focusin',enter);document.removeEventListener('pointerdown',enter);};
+  },[previewEnabled]);
   const [heldItem, setHeldItem] = useState<ServerItem>();
   const [full, setFull] = useState(!!selected);
   const opener = useRef<HTMLElement | null>(null);
@@ -1284,7 +1307,9 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
       document.querySelector<HTMLElement>('.live-title [aria-label="Play channel"]')?.focus({ preventScroll: true });
     else restoreFocus();
   }, [full]);
-  const catalogRevision = kind === 'live' ? revisions.liveCatalog : kind === 'movie' ? revisions.movieCatalog : revisions.seriesCatalog;
+  const catalogRevision = (kind === 'live' ? revisions.liveCatalog : kind === 'movie' ? revisions.movieCatalog : revisions.seriesCatalog)
+    + (revisions.catalogScopes[kind]??0)
+    + (revisions.catalogScopes[kind+':'+(category && category!=='favorites'?encodeURIComponent(category):'all')]??0);
   const capabilities = useLoad('browse-capabilities', 0, () => api.capabilities());
   const indexKey=JSON.stringify([prefKey,kind,category,sort,pinFavorites,revisions.parental,revisions.portals]);
   const index = useLoad(indexKey,catalogRevision,signal=>api.catalogIndex(kind,category,sort,pinFavorites,signal),
@@ -1509,7 +1534,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
         {!compact && result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
       </section>
-      {live && <section className="live-preview" data-browse-pane="preview">{channel ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
+      {live && <section className="live-preview" data-browse-pane="preview">{channel && previewEnabled ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{!previewEnabled ? 'Select a channel to preview.' : result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{heldItem && <ActionDialog title={heldItem.title} subtitle={heldItem.kind === 'live' ? 'Live TV' : heldItem.kind === 'movie' ? 'Movie' : 'TV show'} close={() => setHeldItem(undefined)} actions={[
       { label: heldItem.favorite ? 'Remove from favorites' : 'Add to favorites', primary: true, run: () => { const item = heldItem; setHeldItem(undefined); favorite(item); } },
     ]} />}{editing && <CategoryEditor api={api} kind={kind} categories={categories} close={() => setEditing(false)} retry={retry}
@@ -1583,7 +1608,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const channelList = useRef<HTMLElement>(null);
   const focusedOnOpen = useRef(false);
   const capabilities = useLoad('catchup-capabilities', revisions.portals, () => api.capabilities());
-  const channelsResult = useLoad('catchup-channels', revisions.liveCatalog, async () => (await api.catchupChannels()).items);
+  const channelsResult = useLoad('catchup-channels', revisions.liveCatalog+(revisions.catalogScopes.live??0), async () => (await api.catchupChannels()).items);
   const available = channelsResult.value ?? (initialChannel?.catchup ? [initialChannel] : []);
   const channel = available.find(item => item.id === selectedId) ?? available[0];
   const changedChannel = dayChannel !== (channel?.id ?? '');
@@ -2096,7 +2121,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   const status=useLoad('list-youtube-status',revisions.youtube,()=>api.youtubeStatus());
   const connected=status.value?.connected===true;
   const showYouTube=type==='All'||type==='YouTube';
-  const listRevision = page === 'Favorites' ? revisions.favorites : page === 'Watch History' ? revisions.history : revisions.movieCatalog + revisions.liveCatalog;
+  const listRevision = page === 'Favorites' ? revisions.favorites : page === 'Watch History' ? revisions.history : revisions.movieCatalog + revisions.liveCatalog + revisions.seriesCatalog + Object.values(revisions.catalogScopes).reduce((a,b)=>a+b,0);
   const result = useLoad(page + ':' + query, listRevision, async (): Promise<HistoryRow[]> => {
     if (page === 'Watch History') return api.history();
     const rows = page === 'Favorites' ? await api.favorites() : query ? (await api.search(query)).items : [];

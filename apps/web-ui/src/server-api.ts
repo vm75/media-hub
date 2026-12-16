@@ -90,7 +90,8 @@ export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'ep
 export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string } | Extract<Selection, { kind: 'catchup' }>;
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean; allow_http_media?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
-export type ServerEvent = { topic: string; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
+export type CatalogScope = { kind: ServerKind; category?: string | null };
+export type ServerEvent = { topic: string; catalog_scope?: CatalogScope; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
 export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_tracked?: boolean; video_count?: number | null };
@@ -150,7 +151,7 @@ export class ServerApi {
   // In-memory, bounded and scoped to this authenticated grant. Never cache leases.
   private readonly reads = new Map<string, CachedRead>();
 
-  invalidate(topic = 'resync', item?: ServerEvent['item']) {
+  invalidate(topic = 'resync', item?: ServerEvent['item'], scope?: CatalogScope) {
     if (topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
     const affected = topic === 'youtube' ? ['youtube/queue']
       : topic === 'archive-guide' ? ['catchup']
@@ -164,6 +165,15 @@ export class ServerApi {
     for (const path of [...this.reads.keys()]) {
       const name = endpointName(path);
       if (!affected.includes(name)) continue;
+      if (topic === 'catalog' && scope) {
+        const q = new URLSearchParams(path.split('?')[1]);
+        if (q.has('kind') && q.get('kind') !== scope.kind) continue;
+        if ((name === 'catalog' || name === 'catalog/index') && scope.category && q.has('category') && q.get('category') !== scope.category) continue;
+        if (scope.category && name === 'categories') continue;
+        if (name === 'catchup/channels' && scope.kind !== 'live') continue;
+      }
+      if (name === 'catalog/index' && topic === 'watch' && !path.includes('sort=recent_')) continue;
+      if (name === 'catalog/index' && topic === 'favorites' && path.includes('pin_favorites=false')) continue;
       if (item && (topic === 'watch' || topic === 'favorites' || topic === 'series')) {
         const query = new URLSearchParams(path.split('?')[1]);
         const kind = name === 'series' ? 'series' : query.get('kind');
@@ -174,6 +184,7 @@ export class ServerApi {
       if ((topic === 'series' || (topic === 'watch' && !path.includes('sort=recent_'))) && name === 'catalog' && path.includes('kind=live')) continue;
       if (topic === 'series' && name === 'catalog' && path.includes('kind=movie')) continue;
       if (topic === 'catchup' && name === 'catalog' && !path.includes('kind=live')) continue;
+      this.reads.get(path)?.controller?.abort();
       this.reads.delete(path);
     }
   }

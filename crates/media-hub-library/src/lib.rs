@@ -387,6 +387,12 @@ impl Library {
         tx.commit()?;
         Ok(!warm && kind!="live" && !items.is_empty())
     }
+    pub fn catalog_has_overlaps(&self,account:&str,kind:&str,category:&str,items:&[Item])->Result<bool> {
+        let ids=serde_json::to_string(&items.iter().map(|i|&i.id).collect::<Vec<_>>()).map_err(|_|rusqlite::Error::InvalidQuery)?;
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM json_each(?4) j JOIN membership m
+            ON m.account=?1 AND m.kind=?2 AND m.id=j.value WHERE m.category<>?3)",
+            params![account,kind,category,ids],|r|r.get(0))
+    }
     pub fn finish_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str,items:&[Item])->Result<()> {
         let tx=self.db.transaction()?;
         Self::merge_category_tx(&tx,account,kind,category,items,true)?;

@@ -209,7 +209,7 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
 }) {
   const handlers = useHoldAction(open, onHold);
   return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
-    <button className="card-link" data-focus-id={item.id} {...handlers}>
+    <button className="card-link" aria-label={item.title} data-focus-id={item.id} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}

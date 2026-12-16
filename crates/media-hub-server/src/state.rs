@@ -27,6 +27,8 @@ pub struct Event {
     pub topic: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     item: Option<EventItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_scope: Option<CatalogScope>,
 }
 
 #[derive(Clone, Serialize)]
@@ -34,6 +36,9 @@ struct EventItem {
     kind: &'static str,
     id: String,
 }
+
+#[derive(Clone, Serialize)]
+struct CatalogScope { kind: &'static str, category: Option<String> }
 
 #[derive(Clone)]
 pub struct Events {
@@ -49,19 +54,25 @@ impl Events {
 
     // Call from the serialized Store job, only after the SQLite write commits.
     pub fn publish(&self, account: String, profile: Option<i64>, topic: &'static str) {
-        self.emit(account, profile, topic, None);
+        self.emit(account, profile, topic, None, None);
     }
 
     pub fn publish_item(&self, account: String, profile: i64, topic: &'static str, kind: &'static str, id: String) {
         // Live IDs can identify channels hidden by the parental lock on another client.
         let item = matches!(kind, "movie" | "series").then_some(EventItem { kind, id });
-        self.emit(account, Some(profile), topic, item);
+        self.emit(account, Some(profile), topic, item, None);
     }
 
-    fn emit(&self, account: String, profile: Option<i64>, topic: &'static str, item: Option<EventItem>) {
+    pub fn publish_catalog(&self, account:String, kind:&'static str, category:Option<String>) {
+        // Never publish restricted live-category identifiers to other clients.
+        let category=if kind=="live" {None}else{category};
+        self.emit(account,None,"catalog",None,Some(CatalogScope{kind,category}));
+    }
+
+    fn emit(&self, account: String, profile: Option<i64>, topic: &'static str, item: Option<EventItem>, catalog_scope:Option<CatalogScope>) {
         let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         media_hub_core::diagnostics::log(format_args!("event publish topic={topic} revision={revision} scoped={}", profile.is_some()));
-        let _ = self.tx.send(Event { revision, account, profile, topic, item });
+        let _ = self.tx.send(Event { revision, account, profile, topic, item, catalog_scope });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.tx.subscribe() }
@@ -77,6 +88,7 @@ pub struct App {
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
+    pub count_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
     pub channel_logos: crate::channel_logos::ChannelLogos,
@@ -179,17 +191,19 @@ impl App {
             .map_err(|_| "Cannot restore password sessions")?);
         let readers = media_hub_core::diagnostics::Span::new("server.open_readers");
         library.enable_server_wal().map_err(|_| "Cannot enable SQLite WAL")?;
-        let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
-            (None, None)
+        let (reads, history_reads, count_reads) = if config.database.as_os_str() == ":memory:" {
+            (None, None, None)
         } else {
             (Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?, "browse")),
-             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")))
+             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")),
+             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open counts reader")?, "counts")))
         };
         let archive_cache = crate::archive::ArchiveCache::new(library.archive_availability()
             .map_err(|_| "Cannot restore archive availability")?);
         let store = Store::named(library, "writer");
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
+        let count_reads = count_reads.unwrap_or_else(|| store.clone());
         drop(readers);
         let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, settings_path, managed_path, allowed_origins, active_id, entries))|
             (id.clone(), Arc::new(Portal::new(key, id, settings_path, managed_path, allowed_origins, active_id, entries, store.clone())))).collect();
@@ -215,7 +229,7 @@ impl App {
         }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), Default::default())).collect();
-        Ok(Arc::new(Self { youtube, login, remote, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, remote, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, count_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.

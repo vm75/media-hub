@@ -401,7 +401,7 @@ async fn catalog_counts(State(app): State<Shared>, headers: HeaderMap, Query(que
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let locked=grant.adult_session.is_none();
-    let counts = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.profile, kind))).await.map_err(|_| Error::internal())?;
+    let counts = app.count_reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.profile, kind))).await.map_err(|_| Error::internal())?;
     Ok(Json(json!({"all": counts.all, "favorites": counts.favorites, "categories": counts.categories})))
 }
 
@@ -682,7 +682,7 @@ async fn refresh_categories(app: &Shared, portal: &Portal, grant: &Grant, kind: 
     let (key, account, profile, events) = (portal.key.clone(), grant.account.clone(), grant.profile, app.events.clone());
     app.store.run(move |db| {
         let rows = db.register_categories(&key, profile, kind_name(kind), rows)?;
-        events.publish(account, None, "catalog");
+        events.publish_catalog(account,kind_name(kind),None);
         Ok::<_, rusqlite::Error>(rows)
     }).await.map_err(|_| Error::internal())
 }
@@ -747,8 +747,10 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
                 let expected=scope.clone();
                 let owner=app.portal(grant);
                 let committed=app.store.run(move |db|owner.with_catalog_scope(&expected,||{
+                    // Shared media metadata can change in other categories.
+                    let overlap=db.catalog_has_overlaps(&key,kind_text,&category,&rows)?;
                     db.finish_catalog_scan(&key,&expected.0,kind_text,&category,&rows)?;
-                    if notify {events.publish(account,None,"catalog");}
+                    events.publish_catalog(account,kind_text,(!overlap).then_some(category));
                     Ok(())
                 })).await.map_err(|_|Error::internal())?;
                 if committed.is_none(){return Err(Error::missing());}
@@ -763,7 +765,7 @@ async fn refresh_items(app: &Shared, portal: &Portal, grant: &Grant, kind: Kind,
                         let publish=last_event.elapsed().as_secs()>=2;
                         let committed=app.store.run(move |db|owner.with_catalog_scope(&expected,||{
                             let partial=db.save_catalog_scan_page(&key,&expected.0,kind_text,&category,&checkpoint,&rows)?;
-                            if publish && partial {events.publish(account,None,"catalog");}
+                            if publish && partial {events.publish_catalog(account,kind_text,Some(category));}
                             Ok(partial)
                         })).await.map_err(|_|Error::internal())?;
                         if committed.is_none(){return Err(Error::missing());}
@@ -899,11 +901,7 @@ fn start_catalog_sync(app: Shared, grant: Grant) {
                             if last_event.elapsed().as_secs() >= 5 { last_event = std::time::Instant::now(); }
                         }
                     }
-                    let (events, account) = (app.events.clone(), grant.account.clone());
-                    let _ = app.store.run(move |_| {
-                        events.publish(account, None, "catalog");
-                        Ok::<_, std::convert::Infallible>(())
-                    }).await;
+                    // Each successful category commit emits its own event.
                 }
             } => {},
         }
