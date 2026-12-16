@@ -994,7 +994,7 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
 // next page is fetched, and only request offsets not already loaded.
 const catalogPageSize = 100;
 type CatalogPages = { key: string; revision: number; value?: ServerItem[]; offset: number; done: boolean; loading: boolean; error?: string };
-function useCatalogPages(key: string, revision: number, limit: number, cached: (offset: number) => boolean, load: (offset: number) => Promise<ServerItem[]>) {
+function useCatalogPages(key: string, revision: number, limit: number, cached: (offset: number) => boolean, load: (offset: number, signal: AbortSignal) => Promise<ServerItem[]>) {
   const [state, setState] = useState<CatalogPages>({ key, revision, offset: 0, done: false, loading: true });
   const latest = useRef(state);
   const loader = useRef(load);
@@ -1007,6 +1007,7 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
     const append = sameKey && previous.revision === revision;
     if (append && previous.value && (previous.done || previous.offset >= limit)) return;
     const loadPage = loader.current;
+    const controller = new AbortController();
     let offset = append ? previous.offset : 0;
     let items = append ? previous.value ?? [] : [];
     let done = false;
@@ -1014,7 +1015,7 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
     const run = async () => {
       try {
         while (active && offset < limit && !done) {
-          const page = await loadPage(offset);
+          const page = await loadPage(offset, controller.signal);
           if (!active) return;
           const merged = new Map(items.map(item => [itemKey(item.kind, item.id), item]));
           for (const item of page) merged.set(itemKey(item.kind, item.id), item);
@@ -1029,8 +1030,16 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
       }
     };
     const immediate = (append && previous.value) || cached(offset);
-    const cancel = deferBrowseRead(() => void run(), immediate ? 0 : browseSelectionDelay);
-    return () => { active = false; cancel(); };
+    // Cached pages can paint immediately. Coalesce uncached focus changes
+    // within a frame instead of delaying every local SQLite read by 200 ms.
+    let frame: number | undefined;
+    if (immediate) void run();
+    else frame = window.requestAnimationFrame(() => void run());
+    return () => {
+      active = false;
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      controller.abort();
+    };
   }, [key, revision, limit]);
   return state.key === key ? state : { key, revision, offset: 0, done: false, loading: true } as CatalogPages;
 }
@@ -1094,8 +1103,8 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
   const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites]), catalogRevision, limit,
     offset => api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
-    async offset => category === 'favorites' ? api.favorites(kind, offset, false, sort)
-      : (await api.catalog(kind, offset, category || undefined, '', catalogPageSize, sort, pinFavorites)).items);
+    async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
+      : (await api.catalog(kind, offset, category || undefined, '', catalogPageSize, sort, pinFavorites, signal)).items);
   const title = names[kind];
   const items = useMemo(() => {
     const needle = text.trim().toLowerCase();
