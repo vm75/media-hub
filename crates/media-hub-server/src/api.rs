@@ -406,8 +406,10 @@ async fn categories(State(app): State<Shared>, headers: HeaderMap, Query(query):
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let locked=grant.adult_session.is_none();
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.cached_categories(grant.catalog_profile(), kind)))
+    let profile=grant.catalog_profile();
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db| db.cached_categories(profile, kind)))
         .await.map_err(|_| Error::internal())?;
+    if !app.catalog_current(&grant){return Err(stale_catalog());}
     Ok(Json(json!(rows.into_iter().map(|r| json!({"id": r.id, "name": r.name,
         "hidden": r.hidden})).collect::<Vec<_>>())))
 }
@@ -416,7 +418,9 @@ async fn catalog_counts(State(app): State<Shared>, headers: HeaderMap, Query(que
     let grant = auth(&app, &headers).await?;
     let kind = kind_name(kind(&query.kind)?);
     let locked=grant.adult_session.is_none();
-    let counts = app.count_reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(grant.catalog_profile(), kind))).await.map_err(|_| Error::internal())?;
+    let profile=grant.catalog_profile();
+    let counts = app.count_reads.run(move |db| db.with_parental_lock(locked,|db| db.catalog_counts(profile, kind))).await.map_err(|_| Error::internal())?;
+    if !app.catalog_current(&grant){return Err(stale_catalog());}
     Ok(Json(json!({"all": counts.all, "favorites": counts.favorites, "categories": counts.categories})))
 }
 
@@ -572,9 +576,13 @@ async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query
     let offset=q.offset.unwrap_or(0);
     let limit=q.limit.unwrap_or(media_hub_library::CATALOG_INDEX_LIMIT as usize);
     let next_offset=(offset.saturating_add(limit)<available).then_some(offset+limit);
+    let items=snapshot.titles.into_iter().skip(offset).take(limit).map(|t|
+        json!({"id":t.id,"title":t.title,"channel_number":t.channel_number})).collect::<Vec<_>>();
+    if serde_json::to_vec(&items).map_err(|_|Error::internal())?.len()>2*1024*1024{
+        return Ok(Json(json!({"bounded":false,"complete":snapshot.complete,"available":available,"items":[]})));
+    }
     Ok(Json(json!({"bounded":true,"complete":snapshot.complete,"revision":revision,
-        "available":available,"offset":offset,"next_offset":next_offset,"items":snapshot.titles.into_iter().skip(offset).take(limit).map(|t|
-            json!({"id":t.id,"title":t.title,"channel_number":t.channel_number})).collect::<Vec<_>>()})))
+        "available":available,"offset":offset,"next_offset":next_offset,"items":items})))
 }
 async fn catalog_items(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<CatalogItems>)->Result<Json<Value>> {
     let grant=auth(&app,&headers).await?;

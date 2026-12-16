@@ -204,6 +204,7 @@ export class ServerApi {
     const existing = this.reads.get(path);
     if (existing && !existing.controller?.signal.aborted && existing.expires > Date.now() && (!refreshPath || existing.forced)) {
       if (traceUi) console.debug('media-hub cache hit', name, ++this.hits, this.misses);
+      this.reads.delete(path);this.reads.set(path,existing);
       return this.observe<T>(path, existing, signal);
     }
     if (traceUi) console.debug('media-hub cache miss', name, this.hits, ++this.misses);
@@ -212,7 +213,7 @@ export class ServerApi {
       entry.forced = false;
       entry.controller = undefined;
       const failedGuide = name === 'epg' && (value as Guide).refresh_failed;
-      entry.expires = Date.now() + (failedGuide ? 5_000 : name === 'details' ? 300_000 : 60_000);
+      entry.expires = Date.now() + (failedGuide ? 5_000 : name === 'details' || name === 'catalog/index' ? 300_000 : 60_000);
       return value;
     }, error => {
       if (this.reads.get(path) === entry) {

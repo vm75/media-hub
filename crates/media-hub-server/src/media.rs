@@ -12,8 +12,10 @@ pub async fn visible(app: &Shared, grant: &Grant, kind: &str, id: &str) -> Resul
     if !app.catalog_current(grant){return Err(Error::missing());}
     let locked=grant.adult_session.is_none();
     let (profile, kind, id) = (grant.catalog_profile(), kind.to_owned(), id.to_owned());
-    app.reads.run(move |db| db.with_parental_lock(locked,|db|db.entry(profile, &kind, &id)))
-        .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)
+    let row=app.reads.run(move |db| db.with_parental_lock(locked,|db|db.entry(profile, &kind, &id)))
+        .await.map_err(|_| Error::internal())?.ok_or_else(Error::missing)?;
+    if !app.catalog_current(grant){return Err(Error::missing());}
+    Ok(row)
 }
 
 pub fn series_id(row: &Entry) -> String {
@@ -30,8 +32,11 @@ pub async fn details(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     let row = visible(&app, &grant, kind_name(api::kind(&q.kind)?), &q.id).await?;
     let portal = app.portal(&grant);
     let scope = grant.catalog_scope().0.clone();
-    let key = (scope.clone(),row.item.kind.clone(),row.item.id.clone());
-    portal.metadata.run(key, load_details(app,grant,row,scope)).await
+    let generation=grant.catalog_scope().clone();
+    let key = (generation.clone(),row.item.kind.clone(),row.item.id.clone());
+    let result=portal.metadata.run(key, load_details(app,grant,row,scope)).await;
+    if portal.remote_scope()!=generation{return Err(Error::missing());}
+    result
 }
 
 async fn load_details(app: Shared, grant: Grant, row: Entry, scope: String) -> Result<Json<Value>> {
@@ -85,12 +90,15 @@ pub async fn epg(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<
     let (account, channel) = (grant.catalog_account().to_owned(), q.id.clone());
     let cached = app.reads.run(move |db| db.guide(&account, &channel))
         .await.map_err(|_| Error::internal())?;
+    if !app.catalog_current(&grant){return Err(Error::missing());}
     if !q.force && cached.as_ref().is_some_and(|g| g.is_fresh(media_hub_core::epg::unix_now())) {
         return Ok(Json(guide_json(cached.expect("fresh guide"))));
     }
     let scope = grant.catalog_scope().0.clone();
-    let result = portal.epg.run((scope.clone(),q.id.clone(),q.force),
+    let generation=grant.catalog_scope().clone();
+    let result = portal.epg.run((generation.clone(),q.id.clone(),q.force),
         refresh_epg(app,grant,q,scope.clone())).await;
+    if portal.remote_scope()!=generation{return Err(Error::missing());}
     match result {
         Err(error) if error.guide_fallback() && scope == portal.archive_scope() => {
             let Some(guide) = cached else { return Err(error); };
@@ -150,8 +158,10 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
     archive_channel(&app, &grant, &q.id).await?;
     let portal = app.portal(&grant);
     let scope = grant.catalog_scope().0.clone();
-    let key = (scope.clone(), q.id.clone(), q.date.clone());
+    let generation=grant.catalog_scope().clone();
+    let key = (generation.clone(), q.id.clone(), q.date.clone());
     let cached=cached_archive(&app,&scope,&q).await?;
+    if !app.catalog_current(&grant){return Err(Error::missing());}
     if !q.force {
         if let Some((mut value,fresh))=cached {
             media_hub_core::diagnostics::log(format_args!("archive cache {}",if fresh {"hit"} else {"stale"}));
@@ -171,10 +181,12 @@ pub async fn archive(State(app): State<Shared>, headers: HeaderMap, Query(q): Qu
         }
     }
     media_hub_core::diagnostics::log(format_args!("archive cache miss or forced refresh"));
-    portal.guides.run(key, async {
+    let result=portal.guides.run(key, async {
         let connection = portal.lock().await?;
         refresh_archive(&app,&grant,&scope,q,false,connection).await
-    }).await.map(Json)
+    }).await;
+    if portal.remote_scope()!=generation{return Err(Error::missing());}
+    result.map(Json)
 }
 
 async fn refresh_archive(app: &Shared, grant: &Grant, scope: &str, q: ArchiveQuery, background: bool,
@@ -231,7 +243,7 @@ pub(crate) async fn archive_program(
     let value = match cached_archive(app, scope, &query).await? {
         Some((value, true)) => value,
         _ => {
-            let key = (scope.to_owned(), query.id.clone(), query.date.clone());
+            let key = (grant.catalog_scope().clone(), query.id.clone(), query.date.clone());
             portal.guides.run(key, async {
                 let connection = portal.lock().await?;
                 refresh_archive(app, grant, scope, query, false, connection).await
@@ -272,7 +284,7 @@ async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Op
         return Ok(list);
     }
     let read = season.map_or(SeriesRead::Seasons, |id| SeriesRead::Episodes(id.to_owned()));
-    portal.series.run((scope.clone(), movie.to_owned(), read), async {
+    portal.series.run((grant.catalog_scope().clone(), movie.to_owned(), read), async {
         let mut pages = Box::default();
         loop {
             let mut connection = portal.lock().await?;
@@ -339,6 +351,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
             Err(_) => refresh_failed = true,
         }
     }
+    if !app.catalog_current(&grant){return Err(Error::missing());}
     Ok(Json(json!({"complete":status.complete, "caught_up":status.caught_up(), "refresh_failed":refresh_failed,
         "episodes":status.episodes.into_iter().map(|e| json!({"season":e.episode.season,"id":e.episode.id,
         "watch_id":e.episode.watch_id,"title":e.episode.title,"watched":e.watched,"position":e.position,
@@ -348,7 +361,7 @@ pub async fn series(State(app): State<Shared>, headers: HeaderMap, Query(q): Que
 pub(crate) async fn refresh_series(app: Shared, grant: Grant, id: String, only_if_incomplete: bool) -> Result<usize> {
     let portal = app.portal(&grant);
     let scope = grant.catalog_scope().0.clone();
-    portal.series.run((scope.clone(), id.clone(), SeriesRead::Hierarchy), async {
+    portal.series.run((grant.catalog_scope().clone(), id.clone(), SeriesRead::Hierarchy), async {
         let connection = portal.lock().await?;
         if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope() != scope { return Err(Error::missing()); }
         sync_hierarchy(app, grant, id, only_if_incomplete, connection).await

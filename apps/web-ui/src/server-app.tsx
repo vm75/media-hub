@@ -1019,16 +1019,20 @@ type CatalogPages = { key: string; revision: number; value?: ServerItem[]; offse
 function useCatalogPages(key: string, revision: number, limit: number, cached: (offset: number) => boolean, load: (offset: number, signal: AbortSignal) => Promise<ServerItem[]>, enabled = true) {
   const [state, setState] = useState<CatalogPages>({ key, revision, offset: 0, done: false, loading: true });
   const latest = useRef(state);
+  const snapshots=useRef(new Map<string,CatalogPages>());
   const loader = useRef(load);
   latest.current = state;
   loader.current = load;
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    const previous = latest.current;
+    const previous = latest.current.key===key ? latest.current : snapshots.current.get(key) ?? latest.current;
     const sameKey = previous.key === key;
     const append = sameKey && previous.revision === revision;
-    if (append && previous.value && (previous.done || previous.offset >= limit)) return;
+    if (append && previous.value && !previous.error && (previous.done || previous.offset >= limit)) {
+      if(latest.current!==previous)setState(previous);
+      return;
+    }
     const loadPage = loader.current;
     const controller = new AbortController();
     let offset = append ? previous.offset : 0;
@@ -1046,7 +1050,14 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
           offset += catalogPageSize;
           done = page.length < catalogPageSize;
         }
-        if (active) setState({ key, revision, value: items, offset, done, loading: false });
+        if (active) {
+          const next={key,revision,value:items,offset,done,loading:false};
+          if(items.length<=500){
+            snapshots.current.delete(key);snapshots.current.set(key,next);
+            while(snapshots.current.size>6)snapshots.current.delete(snapshots.current.keys().next().value!);
+          }
+          setState(next);
+        }
       } catch (error) {
         if (active) setState({ key, revision, value: append ? items : sameKey ? previous.value : undefined,
           offset: append ? offset : 0, done: false, loading: false, error: errorText(error) });
@@ -1064,7 +1075,9 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
       controller.abort();
     };
   }, [key, revision, limit, enabled]);
-  return state.key === key ? state : { key, revision, offset: 0, done: false, loading: true } as CatalogPages;
+  const snapshot=snapshots.current.get(key);
+  return state.key===key ? state : snapshot?.revision===revision ? snapshot
+    : {key,revision,offset:0,done:false,loading:true} as CatalogPages;
 }
 
 // Bound mounted rich rows independently of the number of cached or loaded items.
@@ -1076,11 +1089,14 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
   const [top,setTop]=useState(0);
   const [height,setHeight]=useState(720);
   const pending=useRef<{id:string;control:number}|undefined>(undefined);
-  const lastFocus=useRef<string|undefined>(undefined);
+  const [focusId,setFocusId]=useState<string>();
   const virtual=items.length>120;
   const first=Math.max(0,Math.min(top,Math.max(0,items.length-1))-5);
   const last=Math.min(items.length,first+Math.min(48,Math.ceil(height/pitch)+12));
-  const range=virtual?items.slice(first,last):items;
+  const indices=Array.from({length:last-first},(_,i)=>first+i);
+  const pinned=focusId===undefined?-1:items.findIndex(item=>identify(item)===focusId);
+  if(virtual&&pinned>=0&&(pinned<first||pinned>=last))indices.push(pinned);
+  indices.sort((a,b)=>a-b);
   function parent(){
     let node=host.current?.parentElement;
     while(node) {
@@ -1131,7 +1147,8 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
   });
   if(!virtual)return <>{items.map(render)}</>;
   return <div className="virtual-rich-rows" ref={host} style={{height:items.length*pitch}}
-    onFocusCapture={e=>{lastFocus.current=(e.target as HTMLElement).closest<HTMLElement>('[data-window-id]')?.dataset.windowId;}}
+    onFocusCapture={e=>setFocusId((e.target as HTMLElement).closest<HTMLElement>('[data-window-id]')?.dataset.windowId)}
+    onBlurCapture={e=>{if(!(e.relatedTarget instanceof Node)||!host.current?.contains(e.relatedTarget))setFocusId(undefined);}}
     onKeyDown={e=>{
       if(e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
       const cell=(e.target as HTMLElement).closest<HTMLElement>('[data-window-index]');
@@ -1149,8 +1166,8 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
       if(target){pending.current=undefined;focusForDirection(target);}
       else move(next);
     }}>
-    {range.map((item,i)=><div className="virtual-rich-row" data-window-id={identify(item)} data-window-index={first+i}
-      key={identify(item)} style={{top:(first+i)*pitch,height:pitch}}>{render(item)}</div>)}
+    {indices.map(i=>{const item=items[i];return <div className="virtual-rich-row" data-window-id={identify(item)} data-window-index={i}
+      key={identify(item)} style={{top:i*pitch,height:pitch}}>{render(item)}</div>;})}
   </div>;
 }
 
@@ -1171,15 +1188,20 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const lastStale = useRef<string | undefined>(undefined);
   const pending = useRef<{ id: string; column: number } | undefined>(undefined);
   const focusAnchor = useRef<string | undefined>(undefined);
+  const [retainedFocus,setRetainedFocus]=useState<string>();
   const initial = useRef(true);
   const scope = index.revision!;
   const totalRows = Math.ceil(titles.length / geometry.columns);
   const firstRow = Math.max(0, Math.min(topRow, Math.max(0, totalRows - 1)) - 3);
-  const endRow = Math.min(totalRows, firstRow + Math.max(1, Math.min(20, geometry.visible + 7)));
+  const endRow = Math.min(totalRows, firstRow + Math.max(1, Math.min(Math.floor(119/geometry.columns), geometry.visible + 7)));
   const first = firstRow * geometry.columns;
   const last = Math.min(titles.length, endRow * geometry.columns);
-  const visible = titles.slice(first, last);
-  const ids = JSON.stringify(visible.map(t => t.id));
+  const positions=Array.from({length:last-first},(_,i)=>first+i);
+  const pinned=retainedFocus===undefined?-1:titles.findIndex(t=>t.id===retainedFocus);
+  if(pinned>=0&&(pinned<first||pinned>=last))positions.push(pinned);
+  positions.sort((a,b)=>a-b);
+  const originRow=positions.length?Math.floor(positions[0]/geometry.columns):firstRow;
+  const ids = JSON.stringify(positions.map(i=>titles[i].id));
   const lookup = useRef(cards);
   lookup.current = cards;
   const lastScope = useRef(scope);
@@ -1292,11 +1314,12 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   }, [api, kind, category, sort, pinFavorites, scope, revision, ids]);
   return <div ref={host} className="catalog-virtual" style={{height:totalRows * geometry.pitch}}>
     <div ref={grid} className={list ? 'catalog-virtual-list' : 'poster-grid catalog-virtual-grid'}
-      style={{top:firstRow * geometry.pitch}}
+      style={{top:originRow * geometry.pitch,display:'grid',gridAutoRows:list?72:Math.max(1,geometry.pitch-(parseFloat(grid.current?getComputedStyle(grid.current).rowGap:'29')||0))}}
       onFocusCapture={event => {
         const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
-        if (cell) { focusAnchor.current=cell.dataset.catalogId; setAnchor(Number(cell.dataset.catalogIndex)); }
+        if (cell) { focusAnchor.current=cell.dataset.catalogId; setRetainedFocus(cell.dataset.catalogId); setAnchor(Number(cell.dataset.catalogIndex)); }
       }}
+      onBlurCapture={event=>{if(!(event.relatedTarget instanceof Node)||!grid.current?.contains(event.relatedTarget))setRetainedFocus(undefined);}}
       onKeyDown={event => {
         if (event.altKey || event.ctrlKey || event.metaKey) return;
         const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
@@ -1324,11 +1347,12 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
           if(button){pending.current=undefined;button.focus({preventScroll:true});button.scrollIntoView({block:'nearest',behavior:'instant'});}
         }
       }}>
-      {visible.map((title,i) => {
+      {positions.map(i => {
+        const title=titles[i];
         const hydrated=cards.get(title.id);
         const item:ServerItem=hydrated ? {...hydrated,title:title.title} : {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
-        return <div key={title.id} data-catalog-index={first+i} data-catalog-id={title.id} className="catalog-cell"
-          style={{height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
+        return <div key={title.id} data-catalog-index={i} data-catalog-id={title.id} className="catalog-cell"
+          style={{gridRowStart:Math.floor(i/geometry.columns)-originRow+1,gridColumnStart:i%geometry.columns+1,height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
           {list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
             leading={<RowArtwork src={artwork(grantId,item)} kind={kind}/>} open={()=>open(item)}
             trailing={hydrated && <Favorite title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>}/>
@@ -1591,7 +1615,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
         {compact ? <VirtualCatalog key={indexKey+':'+list} index={index.value!} titles={compactTitles} list={list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
           seed={result.value} open={open} favorite={favorite} retry={retry}/>
-        : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selected?.id} render={item => {
+        : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selectedChannelId ?? remembered?.id ?? selected?.id} render={item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
           const selected = selectedChannelId === item.id;
           const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();

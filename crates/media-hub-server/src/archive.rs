@@ -41,6 +41,7 @@ pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap) -> R
     let rows = app.reads.run(move |db|db.with_parental_lock(locked,|db|
         db.server_catalog(profile,"live",None,"",u32::MAX,0,BrowseSort::ChannelNumber,true)))
         .await.map_err(|_|Error::internal())?;
+    if !app.catalog_current(&grant){return Err(Error::missing());}
     let items: Vec<_> = rows.into_iter().filter(|row| {
         let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
         archive_enabled(&raw) && app.archive_cache.available(&portal.archive_scope(),&row.item.id)
