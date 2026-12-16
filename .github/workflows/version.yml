@@ -1,14 +1,7 @@
 name: Version consistency
 on:
-  pull_request:
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-  push:
-    branches: [main, a5.6]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
+  workflow_call:
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

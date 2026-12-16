@@ -1,0 +1,96 @@
+name: Pull request CI
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  scope:
+    name: Determine changed components
+    runs-on: ubuntu-24.04
+    outputs:
+      server: ${{ steps.scope.outputs.server }}
+      android: ${{ steps.scope.outputs.android }}
+      browser: ${{ steps.scope.outputs.browser }}
+      container: ${{ steps.scope.outputs.container }}
+      version: ${{ steps.scope.outputs.version }}
+      lint: ${{ steps.scope.outputs.lint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          python3 scripts/ci-scope.py --self-test
+          python3 scripts/ci-scope.py >> "$GITHUB_OUTPUT"
+  server:
+    needs: scope
+    if: needs.scope.outputs.server == 'true'
+    uses: ./.github/workflows/a2-server.yml
+  android:
+    needs: scope
+    if: needs.scope.outputs.android == 'true'
+    uses: ./.github/workflows/android-tv.yml
+  browser:
+    needs: scope
+    if: needs.scope.outputs.browser == 'true'
+    uses: ./.github/workflows/browser.yml
+  container:
+    needs: scope
+    if: needs.scope.outputs.container == 'true'
+    uses: ./.github/workflows/container.yml
+  version:
+    needs: scope
+    if: needs.scope.outputs.version == 'true'
+    uses: ./.github/workflows/version.yml
+  lint:
+    name: Validate workflow definitions
+    needs: scope
+    if: needs.scope.outputs.lint == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install pinned actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: Lint GitHub Actions
+        run: |
+          "$(go env GOPATH)/bin/actionlint" -shellcheck= -pyflakes=
+  required:
+    name: PR validation
+    if: always()
+    needs: [scope, server, android, browser, container, version, lint]
+    runs-on: ubuntu-24.04
+    env:
+      NEEDS_JSON: ${{ toJSON(needs) }}
+    steps:
+      - name: Require every selected check to pass
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          scope = needs.pop("scope")
+          if scope["result"] != "success":
+              sys.exit("Change detection failed or was cancelled")
+          for name, job in needs.items():
+              selected = scope["outputs"].get(name)
+              if selected not in ("true", "false"):
+                  sys.exit(f"Missing or invalid selection: {name}")
+              expected = "success" if selected == "true" else "skipped"
+              if job["result"] != expected:
+                  sys.exit(f"{name}: expected {expected}, got {job['result']}")
+              print(f"{name}: {job['result']}")
+          PY

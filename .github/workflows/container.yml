@@ -1,23 +1,6 @@
 name: Container deployment
 on:
-  push:
-    branches: [main, a5.6]
-    paths: &container_paths
-      - 'Containerfile'
-      - 'compose.yaml'
-      - '.dockerignore'
-      - '.containerignore'
-      - '.env.example'
-      - 'crates/**'
-      - 'Cargo.*'
-      - 'apps/web-ui/**'
-      - 'apps/desktop/Cargo.toml'
-      - 'scripts/container-smoke.sh'
-      - '.github/workflows/container.yml'
-      - '.github/workflows/publish-image.yml'
-      - '!**/*.md'
-  pull_request:
-    paths: *container_paths
+  workflow_call:
   workflow_dispatch:
 permissions:
   contents: read

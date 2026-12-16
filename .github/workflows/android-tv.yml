@@ -1,20 +1,9 @@
 name: Android TV
 on:
+  workflow_call:
   workflow_dispatch:
-  push:
-    branches: [main, a3-android-tv-core, a5.6]
-    paths: &tv_paths
-      - 'apps/android-tv/**'
-      - 'apps/web-ui/**'
-      - 'mockup/**'
-      - '.github/workflows/android-tv.yml'
-      - 'scripts/sign-release-apk.sh'
-      - 'scripts/gradle-ci.sh'
-      - '!**/*.md'
-  pull_request:
-    paths: *tv_paths
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: android-tv-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read

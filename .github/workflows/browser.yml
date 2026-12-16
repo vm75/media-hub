@@ -1,21 +1,9 @@
 name: Browser client
 on:
-  push:
-    branches: [main, a4-browser-client-foundation, a5.6]
-    paths: &browser_paths
-      - 'apps/web-ui/**'
-      - 'crates/**'
-      - 'tests/a2_server_integration.py'
-      - 'tests/a4_browser_fixture.py'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.github/workflows/browser.yml'
-      - '!**/*.md'
-  pull_request:
-    paths: *browser_paths
+  workflow_call:
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: browser-${{ github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
