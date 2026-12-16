@@ -104,7 +104,7 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!localStorage.getItem('test-compact-catalog') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -263,6 +263,12 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'catalog/counts') {
         const count = kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
         data = { all: hidden ? 0 : count, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: count } };
+      }
+      else if (path === 'catalog/index' && localStorage.getItem('test-compact-catalog')) {
+        data={bounded:true,complete:true,available:6000,revision:'a'.repeat(64),items:Array.from({length:6000},(_,i)=>({id:'m'+i,title:'Compact movie '+String(i).padStart(4,'0')}))};
+      }
+      else if (path === 'catalog/items' && localStorage.getItem('test-compact-catalog')) {
+        data={items:request.body.ids.map((id:string)=>({...movie(),id,title:'Compact movie '+id.slice(1).padStart(4,'0')}))};
       }
       else if (path === 'catalog') {
         const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
@@ -2496,4 +2502,22 @@ test('remote settings retain D-pad focus through asynchronous operations and loc
   await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
   await activate('remote-toggle');
   await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
+});
+
+test('compact catalog jumps to item 6000 without replaying rich pages', async ({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('test-compact-catalog','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  const grid=page.locator('.catalog-virtual-grid');
+  const first=grid.getByRole('button',{name:'Compact movie 0000',exact:true});
+  const last=grid.getByRole('button',{name:'Compact movie 5999',exact:true});
+  await first.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeFocused();
+  expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
+  const requests=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')));
+  expect(requests.length).toBeLessThanOrEqual(2);
+  await page.getByRole('textbox',{name:'Filter movies...'}).fill('5999');
+  await expect(last).toBeVisible();
+  await expect(grid.locator('.card-link')).toHaveCount(1);
 });

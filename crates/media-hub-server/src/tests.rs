@@ -446,7 +446,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
     assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
     let cold = trace.lock().unwrap().len();
-    let grant = app.authenticate(A).unwrap();
+    let grant = app.bind_catalog(app.authenticate(A).unwrap()).await.unwrap();
     let resolve = || crate::media::playback_episode(&app, &grant, "90".into(), "902".into(), "922".into());
     let (first, second) = tokio::join!(resolve(), resolve());
     for result in [first, second] {
@@ -1220,5 +1220,142 @@ async fn opening_partial_series_completes_hierarchy_before_marking() {
 
     let (_, after) = request(&router, "GET", "/api/v1/history?view=next", Some(A), None).await;
     assert_eq!(after, json!([]));
+    app.stop().await;
+}
+
+
+// Deterministic production API workload: 6,000 movies and 44,000 other titles,
+// with the second upstream page held open. The test never uses a live portal.
+#[tokio::test]
+async fn large_catalog_progressive_sync_and_warm_reads_under_contention() {
+    use axum::{extract::Query, routing::get, Json};
+    use std::{collections::HashMap, sync::{Arc, Mutex}, time::{Duration,Instant}};
+    let pages=Arc::new(Mutex::new(Vec::<usize>::new()));
+    let entered=Arc::new(tokio::sync::Notify::new());
+    let release=Arc::new(tokio::sync::Notify::new());
+    let trace=pages.clone();
+    let gate=(entered.clone(),release.clone());
+    let fixture_router=Router::new().route("/stalker_portal/server/load.php",get(move|Query(q):Query<HashMap<String,String>>|{
+        let trace=trace.clone();let gate=gate.clone();
+        async move{
+            let js=match q["action"].as_str(){
+                "handshake"=>json!({"token":"fixture-token","random":"fixture"}),
+                "get_profile"=>json!({"token":"fixture-profile"}),
+                "get_categories"=>json!([{"id":"4","title":"English Movies"}]),
+                "get_ordered_list"=>{
+                    let page=q["p"].parse::<usize>().unwrap();
+                    trace.lock().unwrap().push(page);
+                    if page==2 {gate.0.notify_one();gate.1.notified().await;}
+                    let data=(0..100).map(|i|{
+                        let n=(page-1)*100+i;
+                        json!({"id":format!("{n:05}"),"name":format!("English movie {n:05}"),"category_id":"4"})
+                    }).collect::<Vec<_>>();
+                    json!({"total_items":6000,"max_page_items":100,"data":data})
+                }
+                _=>panic!("Unexpected fixture operation")
+            };
+            Json(json!({"js":js}))
+        }
+    }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("http://{}",listener.local_addr().unwrap());
+    let worker=tokio::spawn(async move{axum::serve(listener,fixture_router).await.unwrap()});
+    let fixture=Fixture::new();let cfg=fixture.config(&url);
+    let app=App::new_for_test(cfg.clone(),None).unwrap();
+    let router=api::router(app.clone());
+    let account=app.portals["one"].key.clone();
+    app.store.run(move|db|{
+        db.category(&account,"series","other","Other series")?;
+        let rows=(0..44_000).map(|n|Item{id:format!("{n:05}"),kind:"series".into(),title:format!("Other series {n:05}"),parent:None,raw:"{}".into(),added:None}).collect::<Vec<_>>();
+        db.merge_category(&account,"series","other",&rows,true)
+    }).await.unwrap();
+    assert_eq!(request(&router,"POST","/api/v1/catalog/refresh",Some(A),Some(json!({"kind":"movie"}))).await.0,StatusCode::OK);
+    let body=json!({"kind":"movie","category":"4","intent":"browse"});
+    let (status,first)=request(&router,"POST","/api/v1/catalog/sync",Some(A),Some(body.clone())).await;
+    assert_eq!(status,StatusCode::ACCEPTED);
+    tokio::time::timeout(Duration::from_secs(5),entered.notified()).await.unwrap();
+    let (status,second)=request(&router,"POST","/api/v1/catalog/sync",Some(B),Some(body)).await;
+    assert_eq!(status,StatusCode::ACCEPTED);
+    let job=|value:&Value|format!("/api/v1/catalog/sync/{}",value["id"].as_str().unwrap());
+    assert_ne!(job(&first),job(&second));
+    assert_eq!(request(&router,"GET",&job(&first),Some(B),None).await.0,StatusCode::NOT_FOUND);
+    let index="/api/v1/catalog/index?kind=movie&category=4&pin_favorites=false";
+    tokio::time::timeout(Duration::from_secs(3),async{
+        let (status,partial)=request(&router,"GET",index,Some(A),None).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(partial["available"],100);
+        assert_eq!(partial["complete"],false);
+        assert_eq!(request(&router,"GET","/api/v1/search?q=English%20movie%2000099",Some(A),None).await.1["items"][0]["id"],"00099");
+        assert_eq!(request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"kind":"movie","id":"00099","value":true}))).await.0,StatusCode::OK);
+        assert_eq!(request(&router,"DELETE",&job(&first),Some(A),None).await.0,StatusCode::OK);
+    }).await.expect("local reads and job withdrawal must not wait for upstream page");
+    assert_eq!(*pages.lock().unwrap(),vec![1,2]);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(40),async{
+        loop{
+            let (status,value)=request(&router,"GET",&job(&second),Some(B),None).await;
+            assert_eq!(status,StatusCode::OK);
+            if value["state"]=="completed"{assert_eq!(value["count"],6000);break;}
+            assert!(value["state"]=="queued"||value["state"]=="running","{value}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }).await.expect("complete 6,000-title fixture");
+    assert_eq!(*pages.lock().unwrap(),(1..=60).collect::<Vec<_>>());
+    drop(router);app.stop().await;drop(app);worker.abort();
+    let app=App::new_for_test(cfg,None).unwrap();
+    let router=api::router(app.clone());
+    let (status,full)=request(&router,"GET",index,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(full["available"],6000);
+    assert_eq!(full["complete"],true);
+    assert_eq!(full["items"][5999]["id"],"05999");
+    let batch=json!({"kind":"movie","category":"4","pin_favorites":false,"revision":full["revision"],"ids":["05999","00099"]});
+    let (_,cards)=request(&router,"POST","/api/v1/catalog/items",Some(A),Some(batch)).await;
+    assert_eq!(cards["items"][0]["id"],"05999");
+    assert_eq!(cards["items"][1]["favorite"],true);
+    let mut samples=Vec::new();
+    for _ in 0..50 {
+        let start=Instant::now();
+        let (status,value)=request(&router,"GET","/api/v1/search?q=English%20movie%2005999&kind=movie",Some(A),None).await;
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(value["items"][0]["id"],"05999");
+        samples.push(start.elapsed().as_micros());
+    }
+    samples.sort_unstable();
+    println!("fixture warm search n=50 p50={}us p95={}us max={}us compact_bytes={}",samples[24],samples[47],samples[49],full.to_string().len());
+    assert_eq!(pages.lock().unwrap().len(),60,"offline reads must not call portal");
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn switching_provider_keeps_colliding_catalog_ids_and_progress_separate() {
+    let fixture=Fixture::new();
+    let cfg=fixture.config("http://127.0.0.1:9");
+    let app=App::new_for_test(cfg.clone(),None).unwrap();
+    let router=api::router(app.clone());
+    async fn seed(app:&crate::state::Shared,title:&str){
+        let grant=app.bind_catalog(app.authenticate(A).unwrap()).await.unwrap();
+        let account=grant.catalog_account().to_owned();let title=title.to_owned();
+        app.store.run(move|db|{
+            db.category(&account,"movie","4","Movies")?;
+            db.merge_category(&account,"movie","4",&[Item{id:"7".into(),kind:"movie".into(),parent:None,title,raw:"{}".into(),added:None}],true)
+        }).await.unwrap();
+    }
+    seed(&app,"Provider A").await;
+    assert_eq!(request(&router,"PUT","/api/v1/watch",Some(A),Some(json!({"kind":"movie","id":"7","watched":true}))).await.0,StatusCode::OK);
+    let edit=|url:&str|json!({"label":"Fixture","url":url,"mac":"02:00:00:00:00:01","mag520":false});
+    assert_eq!(request(&router,"PUT","/api/v1/portals/one",Some(A),Some(edit("http://127.0.0.1:99"))).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1["items"],json!([]));
+    seed(&app,"Provider B").await;
+    let b=request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1;
+    assert_eq!(b["items"][0]["title"],"Provider B");assert_eq!(b["items"][0]["watched"],false);
+    assert_eq!(request(&router,"PUT","/api/v1/portals/one",Some(A),Some(edit("http://127.0.0.1:9"))).await.0,StatusCode::OK);
+    let a=request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1;
+    assert_eq!(a["items"][0]["title"],"Provider A");assert_eq!(a["items"][0]["watched"],true);
+    drop(router);app.stop().await;drop(app);
+    let app=App::new_for_test(cfg,None).unwrap();
+    let router=api::router(app.clone());
+    let a=request(&router,"GET","/api/v1/catalog?kind=movie",Some(A),None).await.1;
+    assert_eq!(a["items"][0]["title"],"Provider A");assert_eq!(a["items"][0]["watched"],true);
     app.stop().await;
 }

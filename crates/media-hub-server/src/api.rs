@@ -369,8 +369,10 @@ async fn connect(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<S
     // Own the operation independently of the HTTP response; a disconnect
     // cannot leave an unconsumed Connect event for the next request.
     tokio::spawn(async move {
-        portal.connect_entry(&id, grant.profile).await.map_err(map_portal_error)?;
-        events.publish(grant.account, None, "portals");
+        let before=portal.remote_scope();
+        let connected=portal.connect_entry(&id, grant.profile).await;
+        if connected.is_ok() || before!=portal.remote_scope(){events.publish(grant.account, None, "portals");}
+        connected.map_err(map_portal_error)?;
         // Connection and background catalog sync are separate operations.
         // Explicit refresh clients must not race an unsolicited sync.
         Ok(Json(json!({"connected": true})))
@@ -857,7 +859,7 @@ async fn sync_status(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<St
     let mut status=job.status();
     if let Some(category)=job.key.3.clone(){
         let (profile,locked,key)=(grant.catalog_profile(),grant.adult_session.is_none(),grant.catalog_account().to_owned());
-        let (available,complete)=app.reads.run(move |db|db.with_parental_lock(locked,|db|{
+        let (available,complete)=app.count_reads.run(move |db|db.with_parental_lock(locked,|db|{
             let counts=db.catalog_counts(profile,kind_name(kind))?;
             Ok::<_,rusqlite::Error>((counts.categories.get(&category).copied().unwrap_or(0),db.category_synced(&key,kind_name(kind),&category)?))
         })).await.map_err(|_|Error::internal())?;

@@ -1266,17 +1266,20 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   useEffect(() => {
     const controller = new AbortController();
     const changed = lastRevision.current !== revision;
-    lastRevision.current = revision;
+    // Mark the revision only after successful hydration, so an aborted
+    // update cannot leave stale visible badges indefinitely.
     // Never reuse hydrated rows across authorization/revision invalidation.
-    const base = changed ? new Map<string, ServerItem>() : new Map(lookup.current);
-    if (changed) setCards(base);
+    const base = new Map(lookup.current);
     const wanted: string[] = JSON.parse(ids);
-    const missing = wanted.filter(id => !base.has(id));
+    const missing = wanted.filter(id => changed || !base.has(id));
+    // Authorization transitions remount this component via indexKey.
+    // Ordinary watch/catalog updates keep the visible controls mounted.
     if (!missing.length) return;
     let active = true;
     setFailed(false);
     void api.catalogItems(kind,category,sort,pinFavorites,scope,missing,controller.signal).then(result => {
       if (!active) return;
+      lastRevision.current = revision;
       for (const item of result.items) { base.delete(item.id); base.set(item.id,item); }
       while (base.size > 400) base.delete(base.keys().next().value!);
       setCards(base);

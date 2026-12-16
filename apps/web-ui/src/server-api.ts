@@ -202,7 +202,7 @@ export class ServerApi {
   private read<T>(path: string, signal?: AbortSignal, refreshPath?: string): Promise<T> {
     const name = endpointName(path);
     const existing = this.reads.get(path);
-    if (existing && existing.expires > Date.now() && (!refreshPath || existing.forced)) {
+    if (existing && !existing.controller?.signal.aborted && existing.expires > Date.now() && (!refreshPath || existing.forced)) {
       if (traceUi) console.debug('media-hub cache hit', name, ++this.hits, this.misses);
       return this.observe<T>(path, existing, signal);
     }
