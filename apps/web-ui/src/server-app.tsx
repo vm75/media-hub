@@ -3,7 +3,7 @@ import { Profiler, createContext, useContext, useCallback, useEffect, useLayoutE
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type BrowseOrder, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, type CatalogTitle, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
@@ -994,13 +994,14 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
 // next page is fetched, and only request offsets not already loaded.
 const catalogPageSize = 100;
 type CatalogPages = { key: string; revision: number; value?: ServerItem[]; offset: number; done: boolean; loading: boolean; error?: string };
-function useCatalogPages(key: string, revision: number, limit: number, cached: (offset: number) => boolean, load: (offset: number, signal: AbortSignal) => Promise<ServerItem[]>) {
+function useCatalogPages(key: string, revision: number, limit: number, cached: (offset: number) => boolean, load: (offset: number, signal: AbortSignal) => Promise<ServerItem[]>, enabled = true) {
   const [state, setState] = useState<CatalogPages>({ key, revision, offset: 0, done: false, loading: true });
   const latest = useRef(state);
   const loader = useRef(load);
   latest.current = state;
   loader.current = load;
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     const previous = latest.current;
     const sameKey = previous.key === key;
@@ -1040,8 +1041,192 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
       if (frame !== undefined) window.cancelAnimationFrame(frame);
       controller.abort();
     };
-  }, [key, revision, limit]);
+  }, [key, revision, limit, enabled]);
   return state.key === key ? state : { key, revision, offset: 0, done: false, loading: true } as CatalogPages;
+}
+
+// The compact index owns logical order; only viewport cards are hydrated.
+function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed }: {
+  index: CatalogIndex; titles: CatalogTitle[]; list: boolean; kind: ServerKind; api: ServerApi; category: string;
+  sort: BrowseOrder; pinFavorites: boolean; revision: number; grantId: string; open: (item: ServerItem) => void;
+  favorite: (item: ServerItem) => void; retry: () => void; seed?: ServerItem[];
+}) {
+  const isFavorite = useFavoriteState();
+  const host = useRef<HTMLDivElement>(null);
+  const grid = useRef<HTMLDivElement>(null);
+  const [anchor, setAnchor] = useViewState('catalog-anchor:' + JSON.stringify([kind, category, sort, pinFavorites]), 0);
+  const [geometry, setGeometry] = useState({ columns: list ? 1 : 4, pitch: list ? 72 : 260, visible: 4 });
+  const [topRow, setTopRow] = useState(Math.floor(anchor / geometry.columns));
+  const [cards, setCards] = useState(() => new Map((seed ?? []).map(item => [item.id, item])));
+  const [failed, setFailed] = useState(false);
+  const pending = useRef<{ id: string; column: number }>();
+  const focusAnchor = useRef<string>();
+  const initial = useRef(true);
+  const scope = index.revision!;
+  const totalRows = Math.ceil(titles.length / geometry.columns);
+  const firstRow = Math.max(0, Math.min(topRow, Math.max(0, totalRows - 1)) - 3);
+  const endRow = Math.min(totalRows, firstRow + Math.max(1, Math.min(20, geometry.visible + 7)));
+  const first = firstRow * geometry.columns;
+  const last = Math.min(titles.length, endRow * geometry.columns);
+  const visible = titles.slice(first, last);
+  const ids = JSON.stringify(visible.map(t => t.id));
+  const lookup = useRef(cards);
+  lookup.current = cards;
+  const lastScope = useRef(scope);
+  const lastRevision = useRef(revision);
+  function scrollParent() {
+    let node = host.current?.parentElement;
+    while (node) {
+      if (/(auto|scroll)/.test(getComputedStyle(node).overflowY) && node.clientHeight > 0) return node;
+      node = node.parentElement;
+    }
+    return undefined;
+  }
+  function scrollToRow(row: number) {
+    const rect = host.current?.getBoundingClientRect();
+    if (!rect) return;
+    const parent = scrollParent();
+    const delta = rect.top + row * geometry.pitch - (parent?.getBoundingClientRect().top ?? 0);
+    if (parent) parent.scrollBy({ top: delta, behavior: 'instant' });
+    else window.scrollBy({ top: delta, behavior: 'instant' });
+    setTopRow(row);
+  }
+  useLayoutEffect(() => {
+    const element = grid.current;
+    if (!element || !host.current) return;
+    let frame = 0;
+    const measure = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const node = grid.current;
+        const outer = host.current;
+        if (!node || !outer) return;
+        const style = getComputedStyle(node);
+        const columns = list ? 1 : Math.max(1, style.gridTemplateColumns.split(' ').filter(v => v.endsWith('px')).length);
+        const gap = list ? 0 : parseFloat(style.rowGap) || 0;
+        const width = list ? node.clientWidth : (node.clientWidth - (parseFloat(style.paddingRight)||0) -
+          (columns-1)*(parseFloat(style.columnGap)||0))/columns;
+        const pitch = list ? 72 : Math.max(100, width * 260 / 202 + 60 + gap);
+        const parent = scrollParent();
+        const rect = outer.getBoundingClientRect();
+        const height = parent?.clientHeight ?? window.innerHeight;
+        const row = Math.max(0, Math.floor(((parent?.getBoundingClientRect().top ?? 0)-rect.top)/pitch));
+        setGeometry(old => old.columns === columns && Math.abs(old.pitch-pitch)<.5 && old.visible === Math.ceil(height/pitch)
+          ? old : {columns, pitch, visible:Math.ceil(height/pitch)});
+        if (!initial.current) setTopRow(row);
+      });
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    window.addEventListener('scroll', measure, true);
+    window.addEventListener('resize', measure);
+    measure();
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('scroll', measure, true); window.removeEventListener('resize', measure); };
+  }, [list]);
+  useLayoutEffect(() => {
+    if (!initial.current) return;
+    initial.current = false;
+    if (anchor > 0) scrollToRow(Math.floor(Math.min(anchor, Math.max(0,titles.length-1))/geometry.columns));
+  }, [geometry, titles.length]);
+  useLayoutEffect(() => {
+    // Preserve a focused title when membership is reconciled or order changes.
+    if (lastScope.current === scope) return;
+    lastScope.current = scope;
+    const id = focusAnchor.current;
+    if (!id) return;
+    const at = titles.findIndex(t => t.id === id);
+    if (at < 0) return;
+    if (host.current?.contains(document.activeElement) || document.activeElement === document.body) {
+      pending.current = {id, column:0};
+      scrollToRow(Math.floor(at/geometry.columns));
+    }
+  }, [scope, titles, geometry.columns]);
+  useLayoutEffect(() => {
+    if (!pending.current) return;
+    const target = [...(grid.current?.querySelectorAll<HTMLElement>('[data-catalog-id]') ?? [])]
+      .find(cell => cell.dataset.catalogId === pending.current?.id);
+    const buttons = target?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+    const button = buttons?.[Math.min(pending.current.column, buttons.length-1)];
+    if (button) {
+      pending.current = undefined;
+      button.focus({preventScroll:true});
+      button.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant'});
+    }
+  });
+  useEffect(() => {
+    const controller = new AbortController();
+    const changed = lastRevision.current !== revision;
+    lastRevision.current = revision;
+    // Never reuse hydrated rows across authorization/revision invalidation.
+    const base = changed ? new Map<string, ServerItem>() : new Map(lookup.current);
+    if (changed) setCards(base);
+    const wanted: string[] = JSON.parse(ids);
+    const missing = wanted.filter(id => !base.has(id));
+    if (!missing.length) return;
+    let active = true;
+    setFailed(false);
+    void api.catalogItems(kind,category,sort,pinFavorites,scope,missing,controller.signal).then(result => {
+      if (!active) return;
+      for (const item of result.items) { base.delete(item.id); base.set(item.id,item); }
+      while (base.size > 400) base.delete(base.keys().next().value!);
+      setCards(base);
+    }, error => {
+      if (!active) return;
+      setFailed(true);
+      if (error instanceof ServerError && error.status === 409) retry();
+    });
+    return () => { active=false; controller.abort(); };
+  }, [api, kind, category, sort, pinFavorites, scope, revision, ids]);
+  return <div ref={host} className="catalog-virtual" style={{height:totalRows * geometry.pitch}}>
+    <div ref={grid} className={list ? 'catalog-virtual-list' : 'poster-grid catalog-virtual-grid'}
+      style={{top:firstRow * geometry.pitch}}
+      onFocusCapture={event => {
+        const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
+        if (cell) { focusAnchor.current=cell.dataset.catalogId; setAnchor(Number(cell.dataset.catalogIndex)); }
+      }}
+      onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey) return;
+        const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
+        if (!cell) return;
+        const at=Number(cell.dataset.catalogIndex);
+        let next=at;
+        if(event.key==='ArrowUp') next=at-geometry.columns;
+        else if(event.key==='ArrowDown') next=at+geometry.columns;
+        else if(event.key==='Home') next=0;
+        else if(event.key==='End') next=titles.length-1;
+        else if(!list && event.key==='ArrowLeft' && at%geometry.columns>0) next=at-1;
+        else if(!list && event.key==='ArrowRight' && at%geometry.columns<geometry.columns-1) next=at+1;
+        else return;
+        if(next>=titles.length && event.key==='ArrowDown' && Math.floor(at/geometry.columns)<totalRows-1) next=titles.length-1;
+        if(next<0 || next>=titles.length || next===at) return;
+        event.preventDefault();
+        const target=titles[next];
+        const column=Math.max(0,[...cell.querySelectorAll('button:not(:disabled)')].indexOf(event.target as HTMLButtonElement));
+        pending.current={id:target.id,column};
+        if(next<first || next>=last) scrollToRow(Math.floor(next/geometry.columns));
+        else {
+          const node=[...(grid.current?.querySelectorAll<HTMLElement>('[data-catalog-id]')??[])].find(el=>el.dataset.catalogId===target.id);
+          const buttons=node?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
+          const button=buttons?.[Math.min(column,buttons.length-1)];
+          if(button){pending.current=undefined;button.focus({preventScroll:true});button.scrollIntoView({block:'nearest',behavior:'instant'});}
+        }
+      }}>
+      {visible.map((title,i) => {
+        const hydrated=cards.get(title.id);
+        const item:ServerItem=hydrated ?? {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
+        return <div key={title.id} data-catalog-index={first+i} data-catalog-id={title.id} className="catalog-cell"
+          style={{height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
+          {list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
+            leading={<RowArtwork src={artwork(grantId,item)} kind={kind}/>} open={()=>open(item)}
+            trailing={hydrated && <Favorite title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>}/>
+          : <ItemCard item={item} grantId={grantId} caption={kind==='series' ? (item.seasons ? item.seasons+' '+(item.seasons===1?'Season':'Seasons') : '') : undefined}
+              progress={kind==='movie'&&!item.watched ? item.progress ?? undefined : undefined} watched={kind==='series'&&item.watched}
+              open={()=>open(item)} favorite={hydrated ? ()=>favorite(item) : undefined}/>}
+        </div>;
+      })}
+    </div>
+    {failed && <button className="catalog-window-retry" onClick={retry}>Retry card details</button>}
+  </div>;
 }
 
 // Keep category navigation history scoped to the server/profile browse preference key.
@@ -1099,12 +1284,29 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
     else restoreFocus();
   }, [full]);
   const catalogRevision = kind === 'live' ? revisions.liveCatalog : kind === 'movie' ? revisions.movieCatalog : revisions.seriesCatalog;
+  const capabilities = useLoad('browse-capabilities', 0, () => api.capabilities());
+  const indexKey=JSON.stringify([prefKey,kind,category,sort,pinFavorites,revisions.parental,revisions.portals]);
+  const index = useLoad(indexKey,catalogRevision,signal=>api.catalogIndex(kind,category,sort,pinFavorites,signal),
+    capabilities.value?.catalog_index===true && kind!=='live' && category!=='favorites');
+  const compact=kind!=='live' && category!=='favorites' && capabilities.value?.catalog_index===true && index.value?.bounded===true && !!index.value.revision;
+  const compactTitles=useMemo(()=> {
+    const needle=text.trim().toLowerCase();
+    const rows=index.value?.items??[];
+    return needle ? rows.filter(row=>row.title.toLowerCase().includes(needle)):rows;
+  },[index.value,text]);
+  const [fallbackQuery,setFallbackQuery]=useState('');
+  useEffect(()=>{
+    if(compact || category==='favorites') {setFallbackQuery('');return;}
+    const timer=window.setTimeout(()=>setFallbackQuery(text.trim()),250);
+    return ()=>window.clearTimeout(timer);
+  },[text,category,compact]);
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
-  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites]), catalogRevision, limit,
-    offset => api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
+  const query=category==='favorites'?'':fallbackQuery;
+  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query]), catalogRevision, limit,
+    offset => !query && api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
     async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
-      : (await api.catalog(kind, offset, category || undefined, '', catalogPageSize, sort, pinFavorites, signal)).items);
+      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact);
   const title = names[kind];
   const items = useMemo(() => {
     const needle = text.trim().toLowerCase();
@@ -1156,15 +1358,14 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
     finally { setRefreshing(false); }
   }
   const live = kind === 'live';
-  const capabilities = useLoad('browse-capabilities', 0, () => api.capabilities());
   const visibleCategories = useMemo(() => categories.value?.filter(row => !row.hidden), [categories.value]);
   const selectedCategory = visibleCategories?.find(value => value.id === category);
   const allLabel = live ? 'All Channels' : 'All ' + title;
   const categoryLabel = category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? (live ? allLabel : title);
   const count = counts.value && (category === 'favorites' ? counts.value.favorites
     : category ? counts.value.categories[category] ?? 0 : counts.value.all);
-  const more = !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
-  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFocused(undefined); setPreview(undefined); };
+  const more = !compact && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
+  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
     <div className="browse-actions" role="group" aria-label="Browse actions">
@@ -1192,9 +1393,15 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
       </aside>
       <section data-browse-pane={live ? 'channels' : 'results'} className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
         <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
-        <Status result={result} retry={retry} />
-        {!items.length && !result.loading && !result.error && <Empty>{category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
-        {live ? items.map(item => {
+        {!compact && <Status result={result} retry={retry} />}
+        {compact && !index.value?.complete && <p role="status" className="muted">Catalog incomplete · {index.value?.available ?? 0} cached titles</p>}
+        {compact && index.error && <p role="status" className="muted">Showing cached titles. <Button onClick={retry}>Retry</Button></p>}
+        {compact && !compactTitles.length && <Empty>{index.value?.complete ? 'No matching titles' : 'No matching cached titles yet'}</Empty>}
+        {!compact && !items.length && !result.loading && !result.error && <Empty>{text ? 'No matching cached titles' : category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
+        {compact ? <VirtualCatalog key={indexKey+':'+list} index={index.value!} titles={compactTitles} list={list} kind={kind}
+          api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
+          seed={result.value} open={open} favorite={favorite} retry={retry}/>
+        : live ? items.map(item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
           const selected = selectedChannelId === item.id;
           const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
@@ -1238,7 +1445,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               open={() => open(item)} favorite={() => favorite(item)} />;
           })}</div>}
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
-        {result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
+        {!compact && result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
       </section>
       {live && <section className="live-preview" data-browse-pane="preview">{channel ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{heldItem && <ActionDialog title={heldItem.title} subtitle={heldItem.kind === 'live' ? 'Live TV' : heldItem.kind === 'movie' ? 'Movie' : 'TV show'} close={() => setHeldItem(undefined)} actions={[

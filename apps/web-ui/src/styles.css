@@ -1183,3 +1183,11 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
   .remote-settings .remote-name-controls > .button { min-width: 0; min-height: 46px; margin: 0; }
   .remote-settings .remote-setting-row > .button { min-height: 46px; margin: 0; align-self: flex-start; }
 }
+
+/* Compact catalog: preserve full scroll extent while mounting a viewport window. */
+.catalog-virtual { position: relative; overflow-anchor: none; }
+.catalog-virtual > :is(.catalog-virtual-grid,.catalog-virtual-list) { position: absolute; inset-inline: 0; }
+.catalog-cell { min-width: 0; overflow: visible; }
+.catalog-virtual-list .catalog-cell > .row { height: 72px; min-height: 72px; overflow: hidden; }
+.catalog-virtual-grid .card-link small { min-height: 1em; }
+.catalog-window-retry { position: sticky; top: 0; z-index: 2; background: var(--panel); padding: 8px; }

@@ -19,6 +19,8 @@ export type ServerItem = {
   seasons?: number | null;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
+export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
+export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; items: CatalogTitle[] };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
 export type Portal = {
   id: string;
@@ -132,10 +134,10 @@ const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', li
   endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) });
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
 
-const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch', 'catchup', 'catchup/channels', 'youtube/queue']);
+const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'catalog/index', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch', 'catchup', 'catchup/channels', 'youtube/queue']);
 const endpointName = (path: string) => {
   const name = path.split('?')[0];
-  for (const scoped of ['catchup/channels', 'youtube/queue']) if (name.endsWith('/' + scoped)) return scoped;
+  for (const scoped of ['catchup/channels', 'youtube/queue', 'catalog/index']) if (name.endsWith('/' + scoped)) return scoped;
   return name.split('/').pop() ?? '';
 };
 
@@ -151,11 +153,11 @@ export class ServerApi {
     if (topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
     const affected = topic === 'youtube' ? ['youtube/queue']
       : topic === 'archive-guide' ? ['catchup']
-      : topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'search', 'watch', 'history', 'catchup/channels', 'series']
-      : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'search', 'favorites']
+      : topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'catalog/index', 'search', 'watch', 'history', 'catchup/channels', 'series']
+      : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'catalog/index', 'search', 'favorites']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
-      : topic === 'catchup' ? ['catalog', 'search', 'favorites', 'history', 'watch', 'catchup/channels']
-      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'search', 'favorites', 'history', 'watch', 'series', 'catchup/channels']
+      : topic === 'catchup' ? ['catalog', 'catalog/index', 'search', 'favorites', 'history', 'watch', 'catchup/channels']
+      : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'catalog/index', 'search', 'favorites', 'history', 'watch', 'series', 'catchup/channels']
       : topic === 'portals' ? [...cacheable]
       : [...cacheable];
     for (const path of [...this.reads.keys()]) {
@@ -209,6 +211,11 @@ export class ServerApi {
     });
     this.reads.delete(path);
     this.reads.set(path, entry);
+    // A title index is much larger than a card page. Limit it independently.
+    if (name === 'catalog/index') {
+      const indexes = [...this.reads.keys()].filter(key => endpointName(key) === 'catalog/index');
+      while (indexes.length > 6) this.reads.delete(indexes.shift()!);
+    }
     if (this.reads.size > 512) this.reads.delete(this.reads.keys().next().value!);
     return this.observe<T>(path, entry, signal);
   }
@@ -302,6 +309,13 @@ export class ServerApi {
   }
   catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true, signal?: AbortSignal) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', catalogPath(kind, offset, category, q, limit, sort, pinFavorites), undefined, undefined, signal);
+  }
+  catalogIndex(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, signal?: AbortSignal) {
+    return this.call<CatalogIndex>('GET', endpoint('catalog/index', { kind, sort, pin_favorites: pinFavorites, ...(category && {category}) }), undefined, undefined, signal);
+  }
+  catalogItems(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, revision: string, ids: string[], signal?: AbortSignal) {
+    return this.call<{ items: ServerItem[] }>('POST', endpoint('catalog/items'),
+      { kind, sort, pin_favorites: pinFavorites, ...(category && {category}), revision, ids }, undefined, signal);
   }
   search(q: string, offset = 0, limit = 100) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
