@@ -18,7 +18,7 @@ Starting revision: `dd958b88859df80fd1f0e94107b4677648d14aa4` on `a5.6`. The [im
 - Dedicated count reader, scoped catalog events, cached index retention for non-ordering watch changes, bounded rich-row rendering for Live TV/Catch-up/Favorites/Search/History, and paginated search/favorites.
 - Direct bounded random-access windows for oversized catalogs, large live/catch-up lists, favorites and global search; logical Home/End and directional navigation without serial rich-page replay.
 - Server-side projection/digest caches are bounded and valid only for the SQLite reader's observed data version and authorization scope. Viewport caches retain at most six 100-row windows or 400 hydrated compact cards.
-- Catalog status reports durable available/complete/last-success fields, observed/reported rows, and active or last job state. Browse demand promotes already queued pages.
+- Catalog status reports durable available/complete/last-success fields, last-progress time, and active or last job state. Raw observed/reported provider counts are withheld because they are not profile-authorized. Browse demand promotes already queued pages.
 - VOD staged scans retain only deduplication hashes and the current page in the provider worker; terminal reconciliation reads staged rows in order. Per-scan staging is capped at 250,000 rows and 256 MiB.
 - Artwork relay: four concurrent requests, 128 queued requests, 200 entries/32 MiB in-memory cache and 30-second failure backoff; clear/abort on authorization or provider changes. Android direct artwork has a separate 64 MiB HTTP cache and four-request limit.
 - Page-boundary withdrawal, retry cooldowns, separate category discovery freshness and periodic expired staging cleanup (schema v26).
@@ -50,7 +50,7 @@ No live probe, concurrency increase, release or timing acceptance claim has been
 
 ## Additional synthetic coverage
 
-- `make test-performance` runs deterministic server tests for the 6,000-movie / 50,000-title workload, a held provider page, restart-safe checkpoints, failed final-page reconciliation and colliding provider IDs. The large fixture emits 50 warm search timings and compact response bytes with `--nocapture`.
+- `make test-performance` runs deterministic server tests for the 6,000-movie / 50,000-title workload, a held provider page, restart-safe checkpoints, failed final-page reconciliation and colliding provider IDs. The large fixture emits 50 warm narrow and broad search timings, a cold broad projection timing and compact response bytes with `--nocapture`. Warm broad windows enforce the 100 ms p95 goal; the cold fixture has a separate 5-second regression guard, not a qualification target.
 - `make test-performance-browser` builds the server/browser and runs the opt-in production browser fixture on loopback. It exercises End navigation, local filtering and bounded mounted cards while an unrelated provider response is held. It uses the synthetic control endpoints only in the fixture, never in Media Hub.
 - At `2790db35e79784f23788bfd3ad6c6084f3e8f5c3`, [A2 CI](https://github.com/vm75/media-hub/actions/runs/49719563101) passed all 46 server tests, including the 50,000-title workload and provider-switch/restart test; the container workflow also passed. Browser CI still failed last-channel restoration; the warm snapshot retention fix is in a later revision and requires verification. The newly added interrupted-scan and production large-browser tests are not yet verified.
 

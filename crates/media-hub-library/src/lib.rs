@@ -29,7 +29,8 @@ pub struct Library {
     adult_locked: bool,
     window_digests: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,usize,String)>>>,
     compact_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<CompactProjection>)>>>,
-    catchup_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<Vec<CatchupRow>>)>>>,
+    catchup_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<CatchupProjection>)>>>,
+    search_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<SearchProjection>)>>>,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -69,7 +70,16 @@ struct CompactProjection{
     bounded:bool,
 }
 #[derive(Clone)]
-struct CatchupRow { rowid:i64,id:String,favorite:bool,channel_number:Option<i64> }
+struct CatchupRow { rowid:i64,id:String,title:String,favorite:bool,channel_number:Option<i64> }
+struct CatchupProjection { rows:Vec<CatchupRow>,digest:String }
+struct SearchProjection { rowids:Vec<i64>,digest:String }
+
+// Length-prefix fields so arbitrary title/ID contents cannot collide at boundaries.
+fn hash_field(hash:&mut sha2::Sha256, value:&[u8]) {
+    use sha2::Digest;
+    hash.update((value.len() as u64).to_le_bytes());
+    hash.update(value);
+}
 pub struct CatalogSnapshot {
     pub titles:std::sync::Arc<Vec<CatalogTitle>>,
     pub digest:String,
@@ -187,7 +197,7 @@ impl Library {
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")?;
-        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()),compact_projections:Some(Default::default()),catchup_projections:Some(Default::default()) })
+        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()),compact_projections:Some(Default::default()),catchup_projections:Some(Default::default()),search_projections:Some(Default::default()) })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
         self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")
@@ -198,7 +208,7 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None })
+        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None,search_projections:None })
     }
     /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
@@ -832,49 +842,65 @@ impl Library {
         let was_cached=cached.is_some();
         let adult=self.adult_item_visible_sql();
         let membership=visible_membership("p.id");
-        let rows=if let Some(rows)=cached { rows } else {
-        let sql=format!("SELECT m.rowid,m.id,
-            CASE WHEN json_valid(m.raw) THEN (lower(CAST(json_extract(m.raw,'$.archive') AS TEXT)) IN ('1','true') OR
-                lower(CAST(json_extract(m.raw,'$.enable_tv_archive') AS TEXT)) IN ('1','true') OR
-                lower(CAST(json_extract(m.raw,'$.tv_archive') AS TEXT)) IN ('1','true') OR
-                lower(CAST(json_extract(m.raw,'$.has_archive') AS TEXT)) IN ('1','true') OR
-                CAST(json_extract(m.raw,'$.tv_archive_duration') AS INTEGER)>0) ELSE 0 END AS advertised,
-            (f.id IS NOT NULL) AS favorite,{CHANNEL_NUMBER} AS channel_number
-            FROM profiles p JOIN media m ON m.account=p.account AND m.kind='live'
-            LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
-            WHERE p.id=?1 AND {adult} AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
-                AND c.kind=m.kind AND c.id=m.id AND {membership})
-            AND NOT EXISTS(SELECT 1 FROM archive_availability a WHERE a.scope=?2 AND a.channel=m.id AND a.available=0)");
-        let rows={
-            let mut stmt=tx.prepare(&sql)?;
-            let mapped=stmt.query_map(params![profile,scope],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?,r.get::<_,bool>(2)?,r.get::<_,bool>(3)?,r.get::<_,Option<i64>>(4)?)))?;
-            mapped.collect::<Result<Vec<_>>>()?
+        let projection=if let Some(hit)=cached { hit } else {
+            // Match the provider's flag semantics; absent/null flags are false.
+            // Duration is parsed as an unsigned integer rather than SQLite's
+            // permissive CAST (which would accept e.g. "3days").
+            let sql=format!("SELECT m.rowid,m.id,m.title,
+                CASE WHEN json_valid(m.raw) THEN COALESCE(
+                    lower(CAST(json_extract(m.raw,'$.archive') AS TEXT)) IN ('1','true') OR
+                    lower(CAST(json_extract(m.raw,'$.enable_tv_archive') AS TEXT)) IN ('1','true') OR
+                    lower(CAST(json_extract(m.raw,'$.tv_archive') AS TEXT)) IN ('1','true') OR
+                    lower(CAST(json_extract(m.raw,'$.has_archive') AS TEXT)) IN ('1','true'),0) ELSE 0 END,
+                CASE WHEN json_valid(m.raw) THEN
+                    CASE WHEN json_type(m.raw,'$.tv_archive_duration') IN ('integer','text')
+                    THEN CAST(json_extract(m.raw,'$.tv_archive_duration') AS TEXT) END END,
+                (f.id IS NOT NULL),{CHANNEL_NUMBER}
+                FROM profiles p JOIN media m ON m.account=p.account AND m.kind='live'
+                LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+                WHERE p.id=?1 AND {adult} AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
+                    AND c.kind=m.kind AND c.id=m.id AND {membership})
+                AND NOT EXISTS(SELECT 1 FROM archive_availability a WHERE a.scope=?2 AND a.channel=m.id AND a.available=0)
+                ORDER BY (f.id IS NOT NULL) DESC,({CHANNEL_NUMBER}) IS NULL,{CHANNEL_NUMBER},m.id");
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut records=stmt.query(params![profile,scope])?;
+            let mut rows=Vec::new();
+            use sha2::{Digest,Sha256};
+            let mut digest=Sha256::new();
+            hash_field(&mut digest,key.as_bytes());
+            while let Some(r)=records.next()? {
+                let advertised:bool=r.get(3)?;
+                let duration:Option<String>=r.get(4)?;
+                if !advertised && !duration.as_deref().and_then(|v|v.parse::<u64>().ok()).is_some_and(|v|v>0) {continue;}
+                let row=CatchupRow{rowid:r.get(0)?,id:r.get(1)?,title:r.get(2)?,favorite:r.get(5)?,channel_number:r.get(6)?};
+                hash_field(&mut digest,row.id.as_bytes());
+                hash_field(&mut digest,row.title.as_bytes());
+                digest.update([u8::from(row.favorite)]);
+                digest.update(row.channel_number.unwrap_or(0).to_le_bytes());
+                rows.push(row);
+            }
+            std::sync::Arc::new(CatchupProjection{rows,digest:format!("{:x}",digest.finalize())})
         };
-        let mut rows=rows.into_iter().filter(|r|r.2).map(|r|CatchupRow{rowid:r.0,id:r.1,favorite:r.3,channel_number:r.4}).collect::<Vec<_>>();
-        rows.sort_by(|a,b| b.favorite.cmp(&a.favorite).then_with(||a.channel_number.is_none().cmp(&b.channel_number.is_none())).then_with(||a.channel_number.cmp(&b.channel_number)).then_with(||a.id.cmp(&b.id)));
-        let rows=std::sync::Arc::new(rows);
-        rows
-        };
+        let rows=&projection.rows;
         let anchor=anchor.and_then(|id|rows.iter().position(|r|r.id==id));
         let offset=anchor.map_or(offset,|i|i/limit.max(1)*limit.max(1));
         let total=rows.len();
-        let selected=rows.iter().skip(offset).take(limit).cloned().collect::<Vec<_>>();
-        let mut entries=Vec::with_capacity(selected.len());
-        for r in selected {
-            let (parent,title,raw,added):(Option<String>,String,String,Option<i64>)=tx.query_row(
-                "SELECT parent,title,raw,added FROM media WHERE rowid=?1",[r.rowid],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)))?;
-            entries.push(Entry{item:Item{id:r.id,kind:"live".into(),parent,title,raw,added},favorite:r.favorite,watched:false,position:0,portal_favorite:false,channel_number:r.channel_number});
+        let mut entries=Vec::with_capacity(limit.min(total.saturating_sub(offset)));
+        for r in rows.iter().skip(offset).take(limit) {
+            let (parent,raw,added):(Option<String>,String,Option<i64>)=tx.query_row(
+                "SELECT parent,raw,added FROM media WHERE rowid=?1",[r.rowid],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+            entries.push(Entry{item:Item{id:r.id.clone(),kind:"live".into(),parent,title:r.title.clone(),raw,added},favorite:r.favorite,watched:false,position:0,portal_favorite:false,channel_number:r.channel_number});
         }
         tx.commit()?;
         let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
         if before==data_version&&data_version==after&&!was_cached {
             if let Some(cache)=&self.catchup_projections {
                 let mut cache=cache.borrow_mut();
-                cache.push_back((data_version,key,rows.clone()));
+                cache.push_back((data_version,key,projection.clone()));
                 while cache.len()>4 {cache.pop_front();}
             }
         }
-        Ok((entries,total,format!("{}:{}",scope,data_version),offset,anchor))
+        Ok((entries,total,projection.digest.clone(),offset,anchor))
     }
     fn ordered_digest(&self,sql:&str,parameters:impl rusqlite::Params)->Result<(usize,String)>{
         use sha2::{Digest,Sha256};
@@ -1443,11 +1469,23 @@ mod tests {
         db.merge_category("account","live","adult",&[],true).unwrap();
         db.exclude(profile,"live","adult",true).unwrap();
         db.set_archive_availability("scope","3",false).unwrap();
+        let extra=[("4","{}"),("5",r#"{"archive":false}"#),("6",r#"{"tv_archive_duration":"3days"}"#),("7",r#"{"archive":null}"#),("8",r#"{"tv_archive_duration":"2"}"#),("9",r#"{"archive":"TRUE"}"#)];
+        let mut all=rows.clone();
+        all.extend(extra.into_iter().map(|(id,raw)|Item{id:id.into(),kind:"live".into(),parent:None,title:id.into(),raw:raw.into(),added:None}));
+        db.merge_category("account","live","news",&all,true).unwrap();
         let locked=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
-        assert_eq!(locked.1,1);
+        assert_eq!(locked.1,3);
         assert_eq!(locked.0[0].item.id,"1");
         let unlocked=db.with_parental_lock(false,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
-        assert_eq!(unlocked.1,2);
+        assert_eq!(unlocked.1,4);
+        let all=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,10,None)).unwrap();
+        assert_eq!(all.0.iter().map(|r|r.item.id.as_str()).collect::<Vec<_>>(),vec!["1","8","9"]);
+        db.category("account","movie","other","Other").unwrap();
+        let unchanged=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_eq!(locked.2,unchanged.2);
+        db.set_archive_availability("scope","8",false).unwrap();
+        let changed=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_ne!(locked.2,changed.2);
         assert_eq!(unlocked.0.len(),1);
     }
 }

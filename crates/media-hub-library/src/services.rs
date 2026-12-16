@@ -628,7 +628,7 @@ mod migration_tests {
         db.execute("INSERT INTO watch VALUES(1,'movie','1',120,600,0,1)",[]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None };
+        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None,search_projections:None };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
         assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),27);
     }
@@ -663,7 +663,7 @@ mod migration_tests {
         db.execute("INSERT INTO collection_items VALUES(1,'episode',?1)",[&id]).unwrap();
         migrate(&db).unwrap();
         migrate(&db).unwrap();
-        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None };
+        let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None,search_projections:None };
         assert_eq!(lib.watch_state(1,"episode",&id).unwrap(),Some((50,false)));
         assert_eq!(lib.series_status(1,"s").unwrap().episodes[0].episode.watch_id,id);
         assert!(lib.collection_member(1,1,"episode",&id).unwrap());
@@ -714,7 +714,7 @@ impl Library {
             ("","profiles p JOIN media m ON m.account=p.account LEFT JOIN metadata d ON d.account=m.account AND d.kind=m.kind AND d.id=m.id",
              "(instr(lower(m.title),lower(?2))>0 OR instr(lower(COALESCE(d.payload,'')),lower(?2))>0)")
         };
-        let projection=if compact{"m.id,m.kind,m.title".to_owned()}else{
+        let projection=if compact{"m.id,m.kind,m.title,m.rowid".to_owned()}else{
             format!("m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_favorite}",series_watched_sql("p.id"))
         };
         let watch=if compact{""}else{"LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id"};
@@ -732,16 +732,80 @@ impl Library {
     pub fn search_kind(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<Vec<Entry>> {
         let (sql,phrase)=self.search_sql(term,false);
         let mut stmt=self.db.prepare_cached(&sql)?;
-        let parse=|r:&rusqlite::Row<'_>|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?});
+        let parse=Self::search_entry;
         let rows=stmt.query_map(params![profile,term,limit,offset,phrase,kind],parse)?.collect();
         rows
     }
+    fn search_entry(r:&rusqlite::Row<'_>)->Result<Entry>{
+        Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?})
+    }
     pub fn search_window(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<(Vec<Entry>,usize,String)>{
-        let key=serde_json::json!(["search",term,kind]).to_string();
-        self.projected_window(profile,key,||{
+        use sha2::{Digest,Sha256};
+        // The compact ordered rowid projection is reused for subsequent windows.
+        // Cache at most four 250k-row projections (8 MiB of rowids per reader).
+        // Larger results stream the digest and retain just the requested window.
+        const MAX_CACHED_ROWS:usize=250_000;
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([account,profile,self.adult_locked,"search",term,kind]).to_string();
+        let cached=self.search_projections.as_ref().and_then(|cache|{
+            let mut cache=cache.borrow_mut();
+            cache.retain(|(v,_,_)|*v==version);
+            cache.iter().find(|(v,k,_)|*v==before&&k==&key).map(|(_,_,p)|p.clone())
+        });
+        let mut new_projection=None;
+        let (ids,total,digest)=if let Some(hit)=cached {
+            (hit.rowids.iter().skip(offset as usize).take(limit as usize).copied().collect::<Vec<_>>(),hit.rowids.len(),hit.digest.clone())
+        }else{
             let (sql,phrase)=self.search_sql(term,true);
-            self.ordered_digest(&sql,params![profile,term,u32::MAX,0,phrase,kind])
-        },||self.search_kind(profile,term,limit,offset,kind))
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut records=stmt.query(params![profile,term,u32::MAX,0,phrase,kind])?;
+            let mut hash=Sha256::new();
+            hash_field(&mut hash,key.as_bytes());
+            let mut rowids=Vec::new();
+            let mut page=Vec::new();
+            let mut total=0usize;
+            while let Some(r)=records.next()? {
+                for i in 0..3 {
+                    let value:String=r.get(i)?;
+                    hash_field(&mut hash,value.as_bytes());
+                }
+                let rowid:i64=r.get(3)?;
+                if total<MAX_CACHED_ROWS {rowids.push(rowid);}
+                if total>=offset as usize && page.len()<limit as usize {page.push(rowid);}
+                total+=1;
+            }
+            let digest=format!("{:x}",hash.finalize());
+            if total<=MAX_CACHED_ROWS {new_projection=Some(std::sync::Arc::new(SearchProjection{rowids,digest:digest.clone()}));}
+            (page,total,digest)
+        };
+        // Only rowids selected in the authorized snapshot can reach hydration.
+        // Preserve ordered offsets without another FTS scan or sort.
+        let favorite_join=self.favorite_join("p.id","m.account","m.kind","m.id");
+        let watched=series_watched_sql("p.id");
+        let portal_favorite=portal_favorite_sql();
+        let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),{portal_favorite}
+            FROM json_each(?2) page CROSS JOIN media m ON m.rowid=page.value
+            JOIN profiles p ON p.id=?1 AND p.account=m.account
+            {favorite_join} LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
+            ORDER BY CAST(page.key AS INTEGER)");
+        let rows={
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mapped=stmt.query_map(params![profile,serde_json::json!(ids).to_string()],Self::search_entry)?;
+            mapped.collect::<Result<Vec<_>>>()?
+        };
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after {
+            if let (Some(cache),Some(projection))=(&self.search_projections,new_projection){
+                let mut cache=cache.borrow_mut();
+                cache.push_back((version,key,projection));
+                while cache.len()>4 {cache.pop_front();}
+            }
+        }
+        Ok((rows,total,digest))
     }
     pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {
         self.db.execute("INSERT INTO metadata VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",params![account,kind,id,payload])?;

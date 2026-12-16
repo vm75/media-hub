@@ -904,7 +904,9 @@ async fn add_coverage(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>
     if value["state"]=="completed" { value["count"]=json!(coverage.available); }
     value["available"]=json!(coverage.available);value["complete"]=json!(coverage.complete);
     value["last_success"]=json!(coverage.last_success);
-    value["observed_rows"]=json!(coverage.observed_rows);value["reported_rows"]=json!(coverage.reported_rows);
+    // Provider checkpoints are shared across profiles and cannot be safely attributed
+    // to the viewer. Keep the optional fields null; available is the authorized count.
+    value["observed_rows"]=Value::Null;value["reported_rows"]=Value::Null;
     value["last_progress"]=json!(coverage.last_progress);
     Ok(value)
 }

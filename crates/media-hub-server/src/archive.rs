@@ -2,7 +2,6 @@
 use crate::{api::{self, Error, Result}, state::{Grant, Shared}};
 use media_hub_core::Command;
 use media_hub_library::BrowseSort;
-use sha2::{Digest,Sha256};
 use tokio::sync::oneshot;
 use axum::{extract::{State,Query}, http::HeaderMap, Json};
 use media_hub_providers::stalker::archive_enabled;
@@ -70,24 +69,8 @@ pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap, Quer
         let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
         archive_enabled(&raw) && app.archive_cache.available(&scope,&row.item.id)
     }).collect();
-    if !q.window {
-        let items:Vec<_>=eligible.into_iter().map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
-        return Ok(Json(json!({"items":items})));
-    }
-    let limit=q.limit.unwrap_or(100).clamp(1,100);
-    let total=eligible.len();
-    let mut hash=Sha256::new();
-    hash.update(format!("{:?}",grant.catalog_scope()).as_bytes());
-    for row in &eligible {
-        hash.update(serde_json::to_vec(&(&row.item.id,&row.item.title)).map_err(|_|Error::internal())?);
-    }
-    let revision=format!("{:x}",hash.finalize());
-    if q.revision.as_ref().is_some_and(|r|r!=&revision){return Err(api::stale_catalog());}
-    let anchor=q.anchor.as_ref().and_then(|id|eligible.iter().position(|row|&row.item.id==id));
-    let offset=anchor.map(|i|i/limit*limit).unwrap_or(q.offset);
-    let items:Vec<_>=eligible.into_iter().skip(offset).take(limit).map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
-    if !app.catalog_current(&grant){return Err(api::stale_catalog());}
-    Ok(Json(json!({"items":items,"total":total,"revision":revision,"limit":limit,"offset":offset,"anchor":anchor})))
+    let items:Vec<_>=eligible.into_iter().map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
+    Ok(Json(json!({"items":items})))
 }
 pub(crate) async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;

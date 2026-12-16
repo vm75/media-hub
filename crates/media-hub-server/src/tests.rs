@@ -714,19 +714,25 @@ async fn completed_catalog_status_count_uses_the_locked_viewer_snapshot() {
     let portal=&app.portals["one"];
     let account=portal.key.clone();
     let (scope,generation)=portal.remote_scope();
+    let scan_scope=scope.clone();
     app.store.run(move|db|{
         db.category(&account,"live","news","News")?;
         let rows=[
             Item{id:"visible".into(),kind:"live".into(),parent:None,title:"Visible".into(),raw:"{}".into(),added:None},
             Item{id:"restricted".into(),kind:"live".into(),parent:None,title:"Restricted".into(),raw:json!({"censored":true}).to_string(),added:None},
         ];
-        db.merge_category(&account,"live","news",&rows,true)
+        db.merge_category(&account,"live","news",&rows,true)?;
+        db.save_catalog_scan_page(&account,&scan_scope,"live","news",r#"{"count":9,"total":99}"#,&[])?;
+        Ok(())
     }).await.unwrap();
     portal.catalog_jobs.record(&(scope,generation,"live",Some("news".into())),&Ok(999));
     let response=request(&api::router(app.clone()),"GET","/api/v1/catalog/status?kind=live&category=news",Some(A),None).await.1;
     assert_eq!(response["state"],"completed");
     assert_eq!(response["count"],1);
     assert_eq!(response["available"],1);
+    assert!(response["observed_rows"].is_null());
+    assert!(response["reported_rows"].is_null());
+    assert!(response["last_progress"].is_number());
     app.stop().await;
 }
 
@@ -1370,10 +1376,26 @@ async fn large_catalog_progressive_sync_and_warm_reads_under_contention() {
     assert_eq!(request(&router,"GET",&format!("{large}&revision={}","0".repeat(64)),Some(A),None).await.0,StatusCode::CONFLICT);
     let broad_search_started=Instant::now();
     let (status,search)=request(&router,"GET","/api/v1/search?q=Other%20series&kind=series&window=true&offset=43900&limit=100",Some(A),None).await;
-    assert!(broad_search_started.elapsed()<Duration::from_secs(10),"broad FTS search regressed: {:?}",broad_search_started.elapsed());
+    assert!(broad_search_started.elapsed()<Duration::from_secs(5),"cold broad FTS projection regressed: {:?}",broad_search_started.elapsed());
+    println!("fixture cold broad search {:?}",broad_search_started.elapsed());
     assert_eq!(status,StatusCode::OK);
     assert_eq!(search["total"],44000);
     assert_eq!(search["items"][99]["id"],"43999");
+    let revision=search["revision"].as_str().unwrap();
+    let mut broad_samples=Vec::new();
+    for n in 0..50 {
+        let offset=if n%2==0 {0} else {43900};
+        let path=format!("/api/v1/search?q=Other%20series&kind=series&window=true&offset={offset}&limit=100&revision={revision}");
+        let started=Instant::now();
+        let (status,page)=request(&router,"GET",&path,Some(A),None).await;
+        broad_samples.push(started.elapsed());
+        assert_eq!(status,StatusCode::OK);
+        assert_eq!(page["total"],44000);
+        assert_eq!(page["items"][0]["id"],format!("{offset:05}"));
+    }
+    broad_samples.sort_unstable();
+    println!("fixture warm broad search n=50 p50={:?} p95={:?} max={:?}",broad_samples[24],broad_samples[47],broad_samples[49]);
+    assert!(broad_samples[47]<Duration::from_millis(100),"warm broad search p95 regressed: {:?}",broad_samples[47]);
     let (status,favs)=request(&router,"GET","/api/v1/favorites?window=true&offset=0&limit=100&q=00099",Some(A),None).await;
     assert_eq!(status,StatusCode::OK);
     assert_eq!(favs["total"],1);
