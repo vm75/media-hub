@@ -21,7 +21,7 @@ export type ServerItem = {
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; retryable?:boolean};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
-export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; items: CatalogTitle[] };
+export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
 export type Portal = {
   id: string;
@@ -331,8 +331,9 @@ export class ServerApi {
   catalog(kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true, signal?: AbortSignal) {
     return this.call<{ items: ServerItem[]; limit: number }>('GET', catalogPath(kind, offset, category, q, limit, sort, pinFavorites), undefined, undefined, signal);
   }
-  catalogIndex(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, signal?: AbortSignal) {
-    return this.call<CatalogIndex>('GET', endpoint('catalog/index', { kind, sort, pin_favorites: pinFavorites, ...(category && {category}) }), undefined, undefined, signal);
+  catalogIndex(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, signal?: AbortSignal, window?: {offset:number;limit:number;revision?:string}) {
+    return this.call<CatalogIndex>('GET', endpoint('catalog/index', { kind, sort, pin_favorites: pinFavorites, ...(category && {category}),
+      ...(window && {offset:window.offset,limit:window.limit,...(window.revision && {revision:window.revision})}) }), undefined, undefined, signal);
   }
   catalogItems(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, revision: string, ids: string[], signal?: AbortSignal) {
     return this.call<{ items: ServerItem[] }>('POST', endpoint('catalog/items'),

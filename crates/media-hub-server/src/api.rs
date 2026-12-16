@@ -504,6 +504,9 @@ struct IndexQuery {
     category:Option<String>,
     sort:Option<String>,
     pin_favorites:Option<bool>,
+    offset:Option<usize>,
+    limit:Option<usize>,
+    revision:Option<String>,
 }
 #[derive(Deserialize)]
 struct CatalogItems {
@@ -532,7 +535,10 @@ fn stale_catalog()->Error {
 async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query<IndexQuery>)->Result<Json<Value>> {
     let grant=auth(&app,&headers).await?;
     let kind=kind_name(kind(&q.kind)?);
-    if q.category.as_ref().is_some_and(|id|id=="*"||!identifier(id)){return Err(Error::invalid());}
+    if q.category.as_ref().is_some_and(|id|id=="*"||!identifier(id))
+        || q.limit.is_some_and(|n|!(1..=2000).contains(&n))
+        || q.offset.is_some_and(|n|n>media_hub_library::CATALOG_INDEX_LIMIT as usize)
+        || q.revision.as_ref().is_some_and(|r|r.len()!=64){return Err(Error::invalid());}
     let sort=browse_sort(q.sort.as_deref(),Some(kind))?;
     let pin=q.pin_favorites.unwrap_or(true);
     let locked=grant.adult_session.is_none();
@@ -550,8 +556,13 @@ async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query
     if portal.remote_scope()!=scope {return Err(stale_catalog());}
     let (snapshot,revision)=result;
     if !snapshot.bounded {return Ok(Json(json!({"bounded":false,"complete":snapshot.complete,"items":[]})));}
+    if q.revision.as_ref().is_some_and(|expected|expected!=&revision){return Err(stale_catalog());}
+    let available=snapshot.titles.len();
+    let offset=q.offset.unwrap_or(0);
+    let limit=q.limit.unwrap_or(media_hub_library::CATALOG_INDEX_LIMIT as usize);
+    let next_offset=(offset.saturating_add(limit)<available).then_some(offset+limit);
     Ok(Json(json!({"bounded":true,"complete":snapshot.complete,"revision":revision,
-        "available":snapshot.titles.len(),"items":snapshot.titles.into_iter().map(|t|
+        "available":available,"offset":offset,"next_offset":next_offset,"items":snapshot.titles.into_iter().skip(offset).take(limit).map(|t|
             json!({"id":t.id,"title":t.title,"channel_number":t.channel_number})).collect::<Vec<_>>()})))
 }
 async fn catalog_items(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<CatalogItems>)->Result<Json<Value>> {

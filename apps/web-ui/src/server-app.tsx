@@ -1269,7 +1269,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     // Mark the revision only after successful hydration, so an aborted
     // update cannot leave stale visible badges indefinitely.
     // Never reuse hydrated rows across authorization/revision invalidation.
-    const base = new Map(lookup.current);
+    const base = changed ? new Map<string, ServerItem>() : new Map(lookup.current);
     const wanted: string[] = JSON.parse(ids);
     const missing = wanted.filter(id => changed || !base.has(id));
     // Authorization transitions remount this component via indexKey.
@@ -1326,7 +1326,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
       }}>
       {visible.map((title,i) => {
         const hydrated=cards.get(title.id);
-        const item:ServerItem=hydrated ?? {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
+        const item:ServerItem=hydrated ? {...hydrated,title:title.title} : {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
         return <div key={title.id} data-catalog-index={first+i} data-catalog-id={title.id} className="catalog-cell"
           style={{height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
           {list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}

@@ -446,7 +446,7 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
     assert_eq!(request(&router, "POST", "/api/v1/series", Some(A), Some(json!({"id":"9"}))).await.1["count"], 1);
     assert_eq!(trace.lock().unwrap().len(), count + 4, "manual refresh still contacts the provider");
     let cold = trace.lock().unwrap().len();
-    let grant = app.bind_catalog(app.authenticate(A).unwrap()).await.unwrap();
+    let grant = app.bind_catalog(app.authenticate(A).unwrap()).await.ok().expect("bind provider scope");
     let resolve = || crate::media::playback_episode(&app, &grant, "90".into(), "902".into(), "922".into());
     let (first, second) = tokio::join!(resolve(), resolve());
     for result in [first, second] {
@@ -1309,6 +1309,14 @@ async fn large_catalog_progressive_sync_and_warm_reads_under_contention() {
     assert_eq!(full["available"],6000);
     assert_eq!(full["complete"],true);
     assert_eq!(full["items"][5999]["id"],"05999");
+    let slice_path=format!("{index}&offset=5900&limit=100&revision={}",full["revision"].as_str().unwrap());
+    let (status,slice)=request(&router,"GET",&slice_path,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(slice["items"].as_array().unwrap().len(),100);
+    assert_eq!(slice["items"][99]["id"],"05999");
+    assert_eq!(slice["next_offset"],Value::Null);
+    assert_eq!(request(&router,"GET",&format!("{index}&limit=0"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"GET",&format!("{index}&revision={}","0".repeat(64)),Some(A),None).await.0,StatusCode::CONFLICT);
     let batch=json!({"kind":"movie","category":"4","pin_favorites":false,"revision":full["revision"],"ids":["05999","00099"]});
     let (_,cards)=request(&router,"POST","/api/v1/catalog/items",Some(A),Some(batch)).await;
     assert_eq!(cards["items"][0]["id"],"05999");
@@ -1334,7 +1342,7 @@ async fn switching_provider_keeps_colliding_catalog_ids_and_progress_separate() 
     let app=App::new_for_test(cfg.clone(),None).unwrap();
     let router=api::router(app.clone());
     async fn seed(app:&crate::state::Shared,title:&str){
-        let grant=app.bind_catalog(app.authenticate(A).unwrap()).await.unwrap();
+        let grant=app.bind_catalog(app.authenticate(A).unwrap()).await.ok().expect("bind provider scope");
         let account=grant.catalog_account().to_owned();let title=title.to_owned();
         app.store.run(move|db|{
             db.category(&account,"movie","4","Movies")?;
