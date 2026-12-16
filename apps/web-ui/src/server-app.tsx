@@ -10,7 +10,7 @@ import { RemoteSettings } from './remote-settings';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusForDirection, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand } from './ui';
+import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, clearArtworkScope, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand } from './ui';
 import { clock, type Media } from './catalog';
 import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -324,11 +324,7 @@ function ProfileConnection(props: ConnectionProps) {
     setProfileId(id);
   };
   // No route state, cached data or pending UI updates are reused across profiles.
-  const loadArtwork = useMemo(() => props.bridge.transport(props.grant.id, profileId).artwork,
-    [props.bridge, props.grant.id, profileId]);
-  return <ArtworkLoader.Provider value={loadArtwork}>
-    <Connected key={profileId ?? 'default'} {...props} profileId={profileId} chooseProfile={chooseProfile} unlockOnEntry={unlockOnEntry} />
-  </ArtworkLoader.Provider>;
+  return <Connected key={profileId ?? 'default'} {...props} profileId={profileId} chooseProfile={chooseProfile} unlockOnEntry={unlockOnEntry} />;
 }
 
 function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseProfile, unlockOnEntry }: ConnectionProps & {
@@ -342,10 +338,17 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   const consumeUnlock = useCallback(() => setUnlockRequested(false), []);
   const [entry, setEntry] = useState(() => ++nextEntry);
   const [revisions, setRevisions] = useState<Revisions>(initialRevisions);
+  const loadArtwork=useMemo(()=>{
+    const load=bridge.transport(grant.id,profileId).artwork;
+    return load?((path:string,signal:AbortSignal)=>load(path,signal)):undefined;
+  },[bridge,grant.id,profileId,revisions.parental,revisions.portals]);
+  useEffect(()=>()=>clearArtworkScope(loadArtwork),[loadArtwork]);
   const [identityRevision, setIdentityRevision] = useState(0);
   const [online, setOnline] = useState<boolean | null>(null);
   const [notice, setNotice] = useState('');
-  const retry = useCallback(() => { api.invalidate(); setRevisions(bumpAllRevisions); }, [api]);
+  const retry = useCallback(() => {
+    api.invalidate();setRevisions(current=>({...bumpAllRevisions(current),parental:current.parental,portals:current.portals}));
+  }, [api]);
   const refreshTopic = useCallback((topic: string, item?: ServerEvent['item'],scope?:ServerEvent['catalog_scope']) => {
     api.invalidate(topic, item,scope??undefined);
     const key=topic==='catalog'&&scope?'catalog:'+scope.kind+(scope.category?':'+encodeURIComponent(scope.category):''):topic;
@@ -790,8 +793,8 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     default: content = <><Heading title={route.page} /><Empty>Not available in A3.</Empty></>;
   }
   const feature = routeFeature(route);
-  if (route.page === 'Player' && info.value) return <div data-feature={feature}><ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider></div>;
-  return <div data-feature={feature} className={'shell server-shell page-' + route.page.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}>
+  if (route.page === 'Player' && info.value) return <ArtworkLoader.Provider value={loadArtwork}><div data-feature={feature}><ViewEntry.Provider value={entry}>{content}</ViewEntry.Provider></div></ArtworkLoader.Provider>;
+  return <ArtworkLoader.Provider value={loadArtwork}><div data-feature={feature} className={'shell server-shell page-' + route.page.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}>
     <aside data-feature="home" className={`sidebar ${mobileOpen ? 'mobile-open' : ''}`}><SidebarBrand>
       {bridge.platform === 'browser' && <IconButton ref={menuButton} className="mobile-menu" label={mobileOpen ? 'Close navigation' : 'Open navigation'}
         aria-expanded={mobileOpen} onClick={() => setMobileOpen(!mobileOpen)}>{mobileOpen ? <X /> : <Menu />}</IconButton>}
@@ -828,7 +831,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
     </aside>
     <main id="content"><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}<ViewEntry.Provider value={entry}><FavoriteState.Provider value={pendingFavorites}><div key={entry}>{traceUi ? <Profiler id="screen" onRender={(_, phase, duration) => console.debug('media-hub render ms', phase, duration)}>{content}</Profiler> : content}</div></FavoriteState.Provider></ViewEntry.Provider></div></main>
-  </div>;
+  </div></ArtworkLoader.Provider>;
 }
 
 const FavoriteState = createContext(new Map<string, boolean>());
@@ -1213,7 +1216,6 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const pinned=retainedFocus===undefined?-1:findTitle(retainedFocus);
   if(pinned>=0&&(pinned<first||pinned>=last))positions.push(pinned);
   positions.sort((a,b)=>a-b);
-  const originRow=positions.length?Math.floor(positions[0]/geometry.columns):firstRow;
   const ids = JSON.stringify(remote?[]:positions.map(i=>titles[i].id));
   const remotePages=JSON.stringify(remote?[...new Set([...(positions.length?positions:[Math.max(0,anchor)]).map(i=>Math.floor(i/100)*100)])]:[]);
   const windowRef=useRef(windows);windowRef.current=windows;
@@ -1319,10 +1321,16 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     // Preserve a focused title when membership is reconciled or order changes.
     if (lastScope.current === scope) return;
     lastScope.current = scope;
+    if(pending.current)return;
     const id = focusAnchor.current;
     if (!id) return;
     const at = findTitle(id);
-    if (at < 0) return;
+    if (at < 0) {
+      if(remote&&length>0&&host.current?.contains(document.activeElement)){
+        const next=Math.min(anchor,length-1);pending.current={at:next,column:0};scrollToRow(Math.floor(next/geometry.columns));
+      }
+      return;
+    }
     if (host.current?.contains(document.activeElement) || document.activeElement === document.body) {
       pending.current = {id, column:0};
       scrollToRow(Math.floor(at/geometry.columns));
@@ -1374,7 +1382,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     {remote&&windows.total===0&&windowsCurrent&&!failed&&<Empty>No matching cached titles</Empty>}
     <div ref={host} className="catalog-virtual" style={{height:totalRows * geometry.pitch}}>
     <div ref={grid} className={list ? 'catalog-virtual-list' : 'poster-grid catalog-virtual-grid'}
-      style={{top:originRow * geometry.pitch,display:'grid',gridAutoRows:list?72:Math.max(1,geometry.pitch-(parseFloat(grid.current?getComputedStyle(grid.current).rowGap:'29')||0))}}
+      style={{top:0,height:totalRows*geometry.pitch,display:'grid',...(list?{gridTemplateColumns:'minmax(0,1fr)'}:{})}}
       onFocusCapture={event => {
         const cell=(event.target as HTMLElement).closest<HTMLElement>('[data-catalog-index]');
         if (cell) { focusAnchor.current=cell.dataset.catalogId; setRetainedFocus(cell.dataset.catalogId); setAnchor(Number(cell.dataset.catalogIndex)); }
@@ -1410,11 +1418,11 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
       {positions.map(i => {
         const title=atTitle(i);
         if(!title)return <div key={'pending-'+i} aria-hidden="true" className="catalog-cell catalog-placeholder"
-          style={{gridRowStart:Math.floor(i/geometry.columns)-originRow+1,gridColumnStart:i%geometry.columns+1,height:list?72:geometry.pitch}}/>;
+          style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list?72:geometry.pitch}}/>;
         const hydrated=remote?atItem(i):cards.get(title.id);
         const item:ServerItem=hydrated ? {...hydrated,title:title.title} : {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
         return <div key={title.id} data-catalog-index={i} data-catalog-id={title.id} className="catalog-cell"
-          style={{gridRowStart:Math.floor(i/geometry.columns)-originRow+1,gridColumnStart:i%geometry.columns+1,height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
+          style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
           {list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
             leading={<RowArtwork src={artwork(grantId,item)} kind={kind}/>} open={()=>open(item)}
             trailing={hydrated && <Favorite title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>}/>

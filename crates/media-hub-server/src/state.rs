@@ -347,7 +347,7 @@ impl App {
         Ok(grant)
     }
     pub(crate) fn catalog_current(&self,grant:&Grant)->bool{
-        grant.catalog.as_ref().is_some_and(|binding|self.portal(grant).remote_scope()==binding.scope)
+        self.session_current(grant)&&grant.catalog.as_ref().is_some_and(|binding|self.portal(grant).remote_scope()==binding.scope)
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {

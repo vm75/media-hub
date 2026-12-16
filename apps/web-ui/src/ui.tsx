@@ -138,57 +138,111 @@ function observeThumbnail(element: Element, onVisible: () => void) {
 }
 
 type ArtworkLoaderFn = (path: string, signal: AbortSignal) => Promise<Blob>;
-const artworkObjectUrls = new WeakMap<ArtworkLoaderFn, Map<string, string>>();
-function cachedArtworkUrl(load: ArtworkLoaderFn, src: string) {
-  return artworkObjectUrls.get(load)?.get(src);
+type ArtworkRequest={src:string;controller:AbortController;users:number;started:boolean;promise:Promise<string>;resolve:(url:string)=>void;reject:(error:unknown)=>void};
+type ArtworkPool={cache:Map<string,{url:string;bytes:number}>;pending:Map<string,ArtworkRequest>;failed:Map<string,number>;active:number;bytes:number;disposed:boolean};
+const artworkPools=new WeakMap<ArtworkLoaderFn,ArtworkPool>();
+function poolFor(load:ArtworkLoaderFn){
+  let pool=artworkPools.get(load);
+  if(!pool){pool={cache:new Map(),pending:new Map(),failed:new Map(),active:0,bytes:0,disposed:false};artworkPools.set(load,pool);}
+  return pool;
 }
-function storeArtworkUrl(load: ArtworkLoaderFn, src: string, url: string) {
-  let cache = artworkObjectUrls.get(load);
-  if (!cache) {
-    cache = new Map();
-    artworkObjectUrls.set(load, cache);
+export function clearArtworkScope(load?:ArtworkLoaderFn){
+  if(!load)return;
+  const pool=artworkPools.get(load);
+  if(!pool)return;
+  pool.disposed=true;
+  for(const job of pool.pending.values()){job.controller.abort();job.reject(new DOMException('Canceled','AbortError'));}
+  pool.pending.clear();
+  for(const entry of pool.cache.values())URL.revokeObjectURL(entry.url);
+  pool.cache.clear();artworkPools.delete(load);
+}
+function cachedArtworkUrl(load:ArtworkLoaderFn,src:string){
+  const pool=poolFor(load);
+  const cached=pool.cache.get(src);
+  if(cached){pool.cache.delete(src);pool.cache.set(src,cached);}
+  return cached?.url;
+}
+function pumpArtwork(load:ArtworkLoaderFn,pool:ArtworkPool){
+  if(pool.disposed)return;
+  while(pool.active<4){
+    const job=[...pool.pending.values()].find(j=>!j.started&&j.users>0);
+    if(!job)return;
+    job.started=true;pool.active++;
+    void load(job.src,job.controller.signal).then(blob=>{
+      if(pool.disposed||job.controller.signal.aborted)throw new DOMException('Canceled','AbortError');
+      if(blob.size>8*1024*1024)throw Error('Artwork too large');
+      const url=URL.createObjectURL(blob);
+      pool.cache.set(job.src,{url,bytes:blob.size});pool.bytes+=blob.size;
+      while(pool.cache.size>200||pool.bytes>32*1024*1024){
+        const key=pool.cache.keys().next().value as string|undefined;
+        if(key===undefined||key===job.src)break;
+        const entry=pool.cache.get(key)!;pool.cache.delete(key);pool.bytes-=entry.bytes;URL.revokeObjectURL(entry.url);
+      }
+      job.resolve(url);
+    }).catch(error=>{
+      if(!job.controller.signal.aborted){
+        pool.failed.set(job.src,Date.now()+30_000);
+        while(pool.failed.size>200)pool.failed.delete(pool.failed.keys().next().value!);
+      }
+      job.reject(error);
+    }).finally(()=>{
+      if(pool.pending.get(job.src)===job)pool.pending.delete(job.src);
+      pool.active--;pumpArtwork(load,pool);
+    });
   }
-  cache.delete(src);
-  cache.set(src, url);
-  if (cache.size > 200) {
-    const oldest = cache.keys().next().value;
-    if (oldest !== undefined) {
-      const stale = cache.get(oldest);
-      cache.delete(oldest);
-      if (stale) URL.revokeObjectURL(stale);
-    }
+}
+function requestArtwork(load:ArtworkLoaderFn,src:string,signal:AbortSignal):Promise<string>{
+  const pool=poolFor(load);
+  const cached=cachedArtworkUrl(load,src);
+  if(cached)return Promise.resolve(cached);
+  if(signal.aborted)return Promise.reject(new DOMException('Canceled','AbortError'));
+  if((pool.failed.get(src)??0)>Date.now())return Promise.reject(Error('Artwork unavailable'));
+  let job=pool.pending.get(src);
+  if(!job||job.controller.signal.aborted){
+    if(pool.pending.size>=128)return Promise.reject(Error('Artwork queue full'));
+    let resolve!:(url:string)=>void,reject!:(error:unknown)=>void;
+    const promise=new Promise<string>((yes,no)=>{resolve=yes;reject=no;});
+    job={src,controller:new AbortController(),users:0,started:false,promise,resolve,reject};
+    pool.pending.set(src,job);
   }
+  const entry=job;
+  entry.users++;
+  return new Promise<string>((resolve,reject)=>{
+    let released=false;
+    const release=()=>{
+      if(released)return;released=true;signal.removeEventListener('abort',abort);
+      entry.users--;
+      if(entry.users===0&&pool.pending.get(src)===entry){
+        entry.controller.abort();
+        if(!entry.started){pool.pending.delete(src);entry.reject(new DOMException('Canceled','AbortError'));}
+      }
+    };
+    const abort=()=>{release();reject(new DOMException('Canceled','AbortError'));};
+    signal.addEventListener('abort',abort,{once:true});
+    entry.promise.then(url=>{if(!signal.aborted)resolve(url);release();},error=>{reject(error);release();});
+    pumpArtwork(load,pool);
+  });
 }
 
 function ServerThumbnail({ src, load, onError }: {
   src: string; load: ArtworkLoaderFn; onError?: () => void;
 }) {
-  const marker = useRef<HTMLSpanElement>(null);
-  const [url, setUrl] = useState<string | undefined>(() => cachedArtworkUrl(load, src));
-  useEffect(() => {
-    const cached = cachedArtworkUrl(load, src);
-    if (cached) {
-      setUrl(cached);
-      return;
-    }
-    const element = marker.current;
-    if (!element) return;
-    const request = new AbortController();
-    const unobserve = observeThumbnail(element, () => {
-      void load(src, request.signal).then(blob => {
-        if (request.signal.aborted) return;
-        const existing = cachedArtworkUrl(load, src);
-        const objectUrl = existing ?? URL.createObjectURL(blob);
-        if (!existing) storeArtworkUrl(load, src, objectUrl);
-        setUrl(objectUrl);
-      }).catch(() => { if (!request.signal.aborted) onError?.(); });
+  const marker=useRef<HTMLSpanElement>(null);
+  const [image,setImage]=useState<{load:ArtworkLoaderFn;src:string;url:string}|undefined>();
+  const url=image?.load===load&&image.src===src?image.url:undefined;
+  useEffect(()=>{
+    const cached=cachedArtworkUrl(load,src);
+    if(cached){setImage({load,src,url:cached});return;}
+    if(!marker.current)return;
+    const request=new AbortController();
+    const unobserve=observeThumbnail(marker.current,()=>{
+      void requestArtwork(load,src,request.signal).then(url=>{
+        if(!request.signal.aborted)setImage({load,src,url});
+      }).catch(()=>{if(!request.signal.aborted)onError?.();});
     });
-    return () => {
-      unobserve();
-      request.abort();
-    };
-  }, [src, load, onError]);
-  return url ? <ThumbnailImage src={url} onError={onError} /> : <span ref={marker} aria-hidden="true" className="thumbnail-observer" />;
+    return()=>{unobserve();request.abort();};
+  },[src,load,onError]);
+  return url?<ThumbnailImage src={url} onError={onError}/>:<span ref={marker} aria-hidden="true" className="thumbnail-observer"/>;
 }
 
 export function FavoriteIndicator({ active }: { active: boolean }) {

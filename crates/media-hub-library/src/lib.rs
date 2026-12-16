@@ -353,7 +353,7 @@ impl Library {
         // Only expired staging rows are removed, never published snapshots.
         self.db.execute("DELETE FROM catalog_scan WHERE rowid IN(SELECT rowid FROM catalog_scan WHERE updated<unixepoch()-604800 ORDER BY updated LIMIT 64)",[])
     }
-    pub fn catalog_coverage(&self,profile:i64,scope:&str,kind:&str,category:Option<&str>)->Result<CatalogCoverage>{
+    pub fn catalog_scope_coverage(&self,profile:i64,scope:&str,kind:&str,category:Option<&str>)->Result<CatalogCoverage>{
         let tx=self.db.unchecked_transaction()?;
         let account=self.profile_account(profile)?;
         let counts=self.catalog_counts(profile,kind)?;

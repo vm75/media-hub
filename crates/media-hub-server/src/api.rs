@@ -898,7 +898,7 @@ struct CoverageQuery{kind:String,category:Option<String>}
 async fn add_coverage(app:&Shared,grant:&Grant,kind:Kind,category:Option<String>,mut value:Value)->Result<Value>{
     let (profile,locked,scope)=(grant.catalog_profile(),grant.adult_session.is_none(),grant.catalog_scope().0.clone());
     let coverage=app.count_reads.run(move|db|db.with_parental_lock(locked,|db|
-        db.catalog_coverage(profile,&scope,kind_name(kind),category.as_deref()))).await.map_err(|_|Error::internal())?;
+        db.catalog_scope_coverage(profile,&scope,kind_name(kind),category.as_deref()))).await.map_err(|_|Error::internal())?;
     if !app.catalog_current(grant)||!app.session_current(grant){return Err(stale_catalog());}
     value["available"]=json!(coverage.available);value["complete"]=json!(coverage.complete);
     value["last_success"]=json!(coverage.last_success);
