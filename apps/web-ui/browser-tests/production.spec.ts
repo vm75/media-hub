@@ -75,9 +75,21 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.getByRole('button', { name: 'Last update (newest first)' }).click();
   await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
   const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
-  await pin.focus();
+  const search = page.locator('.heading .tools').getByRole('searchbox');
+  const sort = page.getByRole('button', { name: /^Sort:/ });
+  await movie.focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(sort).toBeFocused();
   await page.keyboard.press('ArrowRight');
   await expect(pin).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(search).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
+  await expect(pin).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(movie).toBeFocused();
   await movie.focus();
   await page.keyboard.press('ArrowRight');
   await expect(movie).toBeFocused();
@@ -580,10 +592,14 @@ test('browser player supports Up/Down cycling for live TV and shows without focu
 
   // TV Show: Up from seek / Down from controls (and from video body focus) jumps between episodes.
   await page.route('**/api/v1/series?*', async route => {
+    if (new URL(route.request().url()).searchParams.get('browse') === 'true') {
+      await route.continue();
+      return;
+    }
     const response = await route.fetch();
     const data = await response.json();
     if (Array.isArray(data.episodes) && data.episodes.length === 1) {
-      data.episodes.push({ ...data.episodes[0], id: '202', watch_id: '202', title: 'Episode 8' });
+      data.episodes.push({ ...data.episodes[0], id: '202', watch_id: '202', title: 'Episode 8', episode_order: 1 });
     }
     await route.fulfill({ response, json: data });
   });
@@ -702,7 +718,7 @@ test('series episode, season menu, show menu and Back navigate vertically', asyn
     await page.keyboard.press('ArrowRight');
     await expect(seasonMenu.nth(index)).toBeFocused();
   }
-  await expect(seasonMenu.last()).toHaveText('Newest first');
+  await expect(seasonMenu.last()).toHaveText('Oldest first');
   await page.keyboard.press('ArrowUp');
   const moreInfo = page.locator('.detail-hero .synopsis-toggle');
   if (await moreInfo.count()) {

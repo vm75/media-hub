@@ -6,11 +6,16 @@ use std::collections::VecDeque;
 #[derive(Default)]
 pub struct SeriesSync {
     pages: SeriesPages,
+    newest_first: bool,
     seasons: VecDeque<(usize, String)>,
     records: Vec<EpisodeRecord>,
 }
 
 impl SeriesSync {
+    pub fn with_order(newest_first: bool) -> Self {
+        Self { pages: SeriesPages::with_order(newest_first), newest_first, ..Self::default() }
+    }
+
     /// Return the final count only after committing the entire hierarchy.
     pub(crate) async fn advance(
         &mut self,
@@ -42,6 +47,7 @@ impl SeriesSync {
             }
         } else {
             self.seasons = entries.into_iter().map(|e| e.id).enumerate().collect();
+            if self.newest_first { self.seasons.make_contiguous().reverse(); }
         }
         if !self.seasons.is_empty() {
             return Ok(None);

@@ -96,7 +96,7 @@ export class BrowserServer implements ServerBridge {
       ...session,
       async artwork(path, signal) {
         const response = await fetch(path, { headers: authorizedHeaders(), signal,
-          mode: 'same-origin', credentials, redirect: 'error' });
+          mode: 'same-origin', credentials, redirect: 'error',cache:'no-store' });
         if (!response.ok) throw new Error('Artwork unavailable');
         return response.blob();
       },

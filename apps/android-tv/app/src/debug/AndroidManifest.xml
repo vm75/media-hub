@@ -1,0 +1,17 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- P0 is a disposable, locally operated debug-only fixture, not a release service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <application>
+        <activity android:name=".P0RemoteSetup" android:exported="true"
+            android:label="Media Hub P0 fixture" />
+        <activity android:name=".P0FixturePlayer" android:exported="false"
+            android:launchMode="singleTop" />
+        <service android:name=".P0RemoteService" android:exported="false"
+            android:process=":remote" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled, debug-only authenticated local TV playback command listener; no media resources while idle" />
+        </service>
+    </application>
+</manifest>

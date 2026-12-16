@@ -129,7 +129,7 @@ pub async fn get(
     if !q.logo_only {
         let detail = if q.detail {
             let (account, kind, id) = (
-                portal.key.clone(),
+                grant.catalog_account().to_owned(),
                 row.item.kind.clone(),
                 row.item.id.clone(),
             );
@@ -147,7 +147,7 @@ pub async fn get(
             .or_else(|| api::entry_artwork(&row.item.raw, &artwork_base));
         if let Some(url) = source.and_then(|source| Url::parse(&source).ok()) {
             match app.artwork.load(&url, &origins).await {
-                Ok(response) => return Ok(response),
+                Ok(response) => return if app.catalog_current(&grant){Ok(response)}else{Err(Error::missing())},
                 Err(error) => provider_error = error,
             }
         }
@@ -161,7 +161,8 @@ pub async fn get(
             .and_then(|url| Url::parse(&url).ok())
             .filter(public_artwork_url)
         {
-            return app.artwork.load(&url, &[]).await;
+            let response=app.artwork.load(&url,&[]).await?;
+            return if app.catalog_current(&grant){Ok(response)}else{Err(Error::missing())};
         }
     }
     Err(provider_error)

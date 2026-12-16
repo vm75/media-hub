@@ -74,7 +74,7 @@ function Appearance() {
   </div>;
 }
 
-const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance'] as const;
+const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance', 'Remote control'] as const;
 export function SettingsPage() {
   const { route, go, state, setState, setModal } = useSession();
   const requested = route[0] === 'profiles' ? 'Profile Management' : route[0] === 'portals' ? 'Portal Management' : route[1];
@@ -86,6 +86,7 @@ export function SettingsPage() {
       {tab === 'Profile Management' && <Profiles />}
       {tab === 'Local Library' && <LocalLibrary />}
       {tab === 'Appearance' && <Appearance />}
+      {tab === 'Remote control' && <RemoteControlPreview />}
       {tab === 'YouTube' && <><h2>YouTube</h2><p className="muted">One Google account for YouTube subscriptions on this server.</p><div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong><small>{state.google ? 'viewer@example.com' : 'No account connected'}</small><small className={state.google ? 'good' : 'muted'}><MaterialIcon name="circle" className="status-dot" />{state.google ? 'Connected' : 'Disconnected'}</small></div>
         <Button onClick={() => state.google ? setState(current => ({ ...current, google: false })) : setModal({ type: 'google' })}>{state.google ? 'Disconnect' : 'Connect Google'}</Button></div>
         <Button onClick={() => go('pair')}>Link with TV code</Button>
@@ -437,4 +438,23 @@ export function ModalView({ modal }: { modal: Modal }) {
       <footer><Button onClick={close}>Cancel</Button><Button primary type="submit">Save</Button></footer>
     </form>
   </Dialog>;
+}
+
+function RemoteControlPreview() {
+  const [enabled, setEnabled] = useState(false);
+  const [name, setName] = useState('Living Room');
+  const [boot, setBoot] = useState(false);
+  const [permission, setPermission] = useState(false);
+  return <div className="list-page remote-settings"><ManagementHeading title="Remote control" subtitle="Allow authorized assistants to play media on this TV." />
+    <div className="account-box remote-summary"><div className="remote-summary-copy"><h3>{enabled ? 'Remote control is on' : 'Remote control is off'}</h3><p className={`remote-connection ${enabled ? 'connected' : ''}`} role="status"><span aria-hidden="true" />{enabled ? 'Connected to server' : 'Not connected'}</p><small className="muted">When enabled, Android shows a notification while this TV is available.</small></div>
+      <Button data-focus-id="remote-toggle" primary={!enabled} aria-disabled={!enabled && !name.trim()} onClick={() => setEnabled(!enabled)}>{enabled ? 'Disable' : 'Enable remote control'}</Button></div>
+    <section className="remote-options" aria-label="Remote control settings">
+    <div className="setting-row remote-setting-row remote-name-row"><div className="remote-row-copy"><h3 className="remote-row-title">TV name</h3><p className="remote-row-description">This name helps you choose the right TV.</p></div>
+      <div className="remote-name-controls"><label className="remote-name-field"><span>DISPLAY NAME</span><input className="remote-name-input" aria-label="TV name" value={name} maxLength={128} onChange={e => setName(e.target.value)} /></label><Button data-focus-id="remote-name" aria-disabled={!enabled || !name.trim()}>Save name</Button></div></div>
+    <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Background launch</h3><p className="remote-row-description">{permission ? 'Allowed to open Media Hub for a play request.' : 'Allow this TV to open Media Hub for a play request.'}</p></div><Button data-focus-id="remote-permission" onClick={() => setPermission(!permission)}>Open permission settings</Button></div>
+    <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Start after reboot</h3><p className="remote-row-description">Optional. Availability depends on Android and TV firmware.</p></div><Button data-focus-id="remote-boot" aria-pressed={boot} onClick={() => setBoot(!boot)}>{boot ? 'On' : 'Off'}</Button></div>
+    <div className="setting-row remote-setting-row"><div className="remote-row-copy"><h3 className="remote-row-title">Device security</h3><p className="remote-row-description">Replace this TV’s private access credential.</p></div><Button data-focus-id="remote-rotate" aria-disabled={!enabled}>Rotate credential</Button></div>
+    </section>
+    <p className="footnote remote-notice">An administrator must grant each assistant access to this TV and profile. Parental controls remain locked for remote requests.</p>
+  </div>;
 }

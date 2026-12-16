@@ -90,12 +90,17 @@ export class ServerPlayback {
     return task;
   }
 
-  source(selection: Selection): PlaybackSource {
+  source(selection: Selection, remote?: { id: string; deadline: number }): PlaybackSource {
+    // The remote approval is single-use. Explicit local Retry uses the ordinary lease path.
+    let used = false;
     return {
       open: signal => this.queue(async () => {
         if (signal.aborted) throw new DOMException('Playback cancelled', 'AbortError');
         // Same key permits recovery if the first response was lost.
-        const key = crypto.randomUUID();
+        const approval = !used ? remote : undefined;
+        used = true;
+        if (approval && performance.now() >= approval.deadline) throw new Error('Remote command expired');
+        const key = approval ? 'remote:' + approval.id : crypto.randomUUID();
         let lease: Lease;
         try { lease = await this.api.start(selection, key, this.browser); }
         catch (error) {
@@ -104,7 +109,7 @@ export class ServerPlayback {
           lease = await this.api.start(selection, key, this.browser);
         }
         const id = String(lease.id);
-        if (signal.aborted) {
+        if (signal.aborted || (approval && performance.now() >= approval.deadline)) {
           await this.api.stop(lease.id);
           throw new DOMException('Playback cancelled', 'AbortError');
         }

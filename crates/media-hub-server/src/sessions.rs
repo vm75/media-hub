@@ -58,14 +58,15 @@ impl Relay {
 }
 
 async fn selection_allowed(app:&App,grant:&Grant,selection:&Start)->bool {
-    if !app.session_current(grant) { return false; }
+    // Existing leases survive changes to stream limits and other same-provider settings.
+    if !app.session_current(grant) || app.portal(grant).catalog_namespace()!=grant.catalog_account() { return false; }
     if grant.adult_session.is_some() { return true; }
     if selection.kind == "saved" {
         let Ok(id) = selection.id.parse::<i64>() else { return false; };
-        return crate::transfers::allow_saved(app,grant,id).await.is_ok();
+        return crate::transfers::saved_visible(app,grant,id).await.is_ok();
     }
     if matches!(selection.kind.as_str(),"live"|"catchup") {
-        let (profile,id)=(grant.profile,selection.id.clone());
+        let (profile,id)=(grant.catalog_profile(),selection.id.clone());
         return app.reads.run(move|db|db.adult_channel(profile,&id)).await.is_ok_and(|adult|!adult);
     }
     true
@@ -144,7 +145,7 @@ pub async fn start_browser(State(app): State<Shared>, headers: HeaderMap, Json(q
 }
 
 async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool) -> Result<impl IntoResponse> {
-    let grant = api::auth(&app, &headers).await?;
+    let mut grant = api::auth(&app, &headers).await?;
     if !matches!(q.kind.as_str(),"live"|"movie"|"series"|"catchup"|"saved") ||
         (q.kind=="series") != (q.season.is_some() && q.episode.is_some()) ||
         (q.kind!="series" && (q.season.is_some() || q.episode.is_some())) ||
@@ -153,6 +154,13 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         return Err(Error::invalid());
     }
     let key = headers.get("idempotency-key").map(|v| v.to_str().ok().filter(|v|api::identifier(v) && v.len()<=128).map(str::to_owned).ok_or_else(Error::invalid)).transpose()?;
+    let remote_request=key.as_deref().and_then(|k|k.strip_prefix("remote:")).map(str::to_owned);
+    let remote_beginning=if let Some(request)=remote_request.as_deref(){
+        if browser||!app.remote.settings.enabled||!crate::config::valid_id(request){return Err(Error::forbidden())}
+        grant.adult_session=None;
+        crate::remote::authorization::validate_lease(&app,&grant,request,&q.kind,&q.id,q.season.as_deref(),q.episode.as_deref())
+            .await.map_err(|_|Error::forbidden())?
+    }else{false};
     // Metadata may stop between pages when a client leaves. Once link
     // resolution starts, the task still owns lease creation and cleanup.
     let (caller, mut abandoned) = oneshot::channel::<()>();
@@ -162,10 +170,14 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let sessions = &app.sessions[&grant.client];
         // Keep idempotent starts serialized while existing streams continue to serve media.
         let _start = sessions.start.lock().await;
+        if let Some(request)=remote_request.as_deref(){
+            crate::remote::authorization::validate_lease(&app,&grant,request,&q.kind,&q.id,q.season.as_deref(),q.episode.as_deref())
+                .await.map_err(|_|Error::forbidden())?;
+        }
         let mut slot = sessions.active.lock().await;
         if let Some(active) = slot.values_mut().find(|active| key.is_some() && active.request_key == key
             && active.grant.profile == grant.profile && active.grant.session_key == grant.session_key
-            && active.grant.adult_session == grant.adult_session) {
+            && active.grant.adult_session == grant.adult_session && active.grant.catalog_account()==grant.catalog_account()) {
             if active.selection != q || active.browser != browser { return Err(Error::conflict()); }
             if !selection_allowed(&app,&grant,&q).await { return Err(Error::missing()); }
             active.last=Instant::now();
@@ -175,15 +187,15 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let _trace=media_hub_core::diagnostics::Span::new("playback.start");
         media_hub_core::diagnostics::log(format_args!("playback selection kind={}",q.kind));
         let selection=q.clone();
-        let receipt=key.as_ref().map(|k|format!("{}:{k}",grant.client));
+        let receipt=key.as_ref().map(|k|if grant.catalog_profile()==grant.profile {format!("{}:{k}",grant.client)}else{format!("{}:{}:{k}",grant.client,grant.catalog_profile())});
         let portal = app.portal(&grant);
         if q.kind == "saved" {
             let transfer_id = q.id.parse::<i64>().ok().filter(|id| *id > 0).ok_or_else(Error::invalid)?;
             crate::transfers::allow_saved(&app,&grant,transfer_id).await?;
             let worker = app.transfers.get(&grant.account).ok_or_else(Error::missing)?;
-            let (saved,path) = worker.offline(portal.key.clone(),transfer_id).await.map_err(|_|Error::missing())?;
+            let (saved,path) = worker.offline(grant.catalog_account().to_owned(),transfer_id).await.map_err(|_|Error::missing())?;
             let item = saved.entry.item;
-            let profile = grant.profile;
+            let profile = grant.catalog_profile();
             let (id,resume) = app.store.run(move |db| {
                 db.begin_playback(profile,&item.kind,&item.id,&item.title,receipt.as_deref())
             }).await.map_err(|_|Error::internal())?;
@@ -195,7 +207,7 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
                 request_key:key,selection,descriptor:response.clone(),browser,relay:Some(relay) });
             return Ok(response);
         }
-        let archive_scope = (q.kind == "catchup").then(|| portal.archive_scope());
+        let archive_scope = (q.kind == "catchup").then(|| grant.catalog_scope().0.clone());
         let mut archive = None;
         let row = if let Some(scope) = &archive_scope {
             let mut row = media::archive_channel(&app, &grant, &q.id).await?;
@@ -235,16 +247,28 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         } else { None };
         // Metadata and guide requests can already be running when Play is pressed.
         let mut connection = portal.playback_lock().await?;
-        if archive_scope.is_some_and(|scope| portal.archive_scope() != scope) {
+        if !app.catalog_current(&grant) || archive_scope.is_some_and(|scope| portal.archive_scope() != scope) {
             return Err(Error::missing());
         }
+        if let Some(request)=remote_request.as_deref(){
+            crate::remote::authorization::validate_lease(&app,&grant,request,&selection.kind,&selection.id,selection.season.as_deref(),selection.episode.as_deref())
+                .await.map_err(|_|Error::forbidden())?;
+        }
         let account_slot = portal.stream_limit.try_acquire().ok_or_else(Error::playing)?;
-        portal.connect(&mut connection,grant.profile).await.map_err(Error::provider_failure)?;
+        portal.connect(&mut connection,grant.catalog_profile()).await.map_err(Error::provider_failure)?;
+        if let Some(request)=remote_request.as_deref(){
+            crate::remote::authorization::validate_lease(&app,&grant,request,&selection.kind,&selection.id,selection.season.as_deref(),selection.episode.as_deref())
+                .await.map_err(|_|Error::forbidden())?;
+        }
         let resolving=media_hub_core::diagnostics::Span::new("playback.resolve_link");
         let (reply,done) = oneshot::channel();
-        portal.commands.send(Command::Play(grant.profile,Selection{entry:row,episode},archive,reply)).map_err(|_| Error::portal())?;
+        portal.commands.send(Command::Play(grant.catalog_profile(),Selection{entry:row,episode},archive,reply)).map_err(|_| Error::portal())?;
         let (link,accept) = done.await.map_err(|_|Error::portal())?.map_err(Error::provider_failure)?;
         drop(resolving);
+        if let Some(request)=remote_request.as_deref(){
+            crate::remote::authorization::validate_lease(&app,&grant,request,&selection.kind,&selection.id,selection.season.as_deref(),selection.episode.as_deref())
+                .await.map_err(|_|Error::forbidden())?;
+        }
         drop(connection);
         let source = &link.playback().url;
         let playlist = source.path().to_ascii_lowercase().ends_with(".m3u8");
@@ -252,10 +276,11 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
         let relay = if !browser { None }
             else if crate::browser_media::allowed(source, &origins) || crate::browser_media::public_target(source, source) { Some(Relay::new()?) }
             else { return Err(Error::media_origin()); };
-        let profile = grant.profile;
+        let profile = grant.catalog_profile();
         let (id,resume) = app.store.run(move |db| {
             db.begin_playback(profile,&watch_kind,&watch_id,&title,receipt.as_deref())
         }).await.map_err(|_|Error::internal())?;
+        let resume=if remote_beginning {0}else{resume};
         let url = relay.as_ref().map(|relay| relay.path(&grant.client)).unwrap_or_else(|| source.to_string());
         let response = if browser {
             json!({"id":id,"url":url,"hls":playlist,"resume":resume,"lease_seconds":LEASE.as_secs()})
@@ -263,6 +288,10 @@ async fn start_playback(app: Shared, headers: HeaderMap, q: Start, browser: bool
             json!({"id":id,"url":url,"user_agent":link.playback().media_user_agent,"resume":resume,"lease_seconds":LEASE.as_secs(),"allow_http_media":portal.allow_http_media()})
         };
         if !selection_allowed(&app,&grant,&selection).await { return Err(Error::missing()); }
+        if let Some(request)=remote_request.as_deref(){
+            crate::remote::authorization::validate_lease(&app,&grant,request,&selection.kind,&selection.id,selection.season.as_deref(),selection.episode.as_deref())
+                .await.map_err(|_|Error::forbidden())?;
+        }
         // Accept only after the durable watch session exists. Otherwise core releases the link.
         accept.send(()).map_err(|_|Error::portal())?;
         sessions.active.lock().await.insert(id, Active{id,portal,link:Some(link),saved:None,grant:grant.clone(),last:Instant::now(),progress:Progress { position: resume, ..Progress::default() },last_published:None,_account_slot:Some(account_slot),request_key:key,selection,descriptor:response.clone(),browser,relay});
@@ -301,7 +330,7 @@ async fn persist(app:&App, active:&mut Active, end:bool) -> Result<()> {
         if live {
             db.checkpoint_session(id,p.position,p.duration,p.played,p.finished,end)?;
         } else {
-            db.save_playback(id,grant.profile,None,(p.position,p.duration,p.played,p.finished),end)?;
+            db.save_playback(id,grant.catalog_profile(),None,(p.position,p.duration,p.played,p.finished),end)?;
         }
         if publish {
             events.publish(grant.account,Some(grant.profile),"watch");
@@ -327,10 +356,10 @@ pub async fn checkpoint(State(app):State<Shared>,headers:HeaderMap,Path(id):Path
     if !slot.contains_key(&id) {
         drop(slot);
         let key=headers.get("idempotency-key").and_then(|v|v.to_str().ok()).filter(|k|api::identifier(k) && k.len()<=128).ok_or_else(Error::missing)?;
-        let receipt=format!("{}:{key}",grant.client);
+        let receipt=if grant.catalog_profile()==grant.profile {format!("{}:{key}",grant.client)}else{format!("{}:{}:{key}",grant.client,grant.catalog_profile())};
         let events=app.events.clone();
         let updated=app.store.run(move |db| {
-            let updated=db.save_playback(id,grant.profile,Some(&receipt),(p.position,p.duration,p.played,p.finished),true)?;
+            let updated=db.save_playback(id,grant.catalog_profile(),Some(&receipt),(p.position,p.duration,p.played,p.finished),true)?;
             if updated { events.publish(grant.account,Some(grant.profile),"watch"); }
             Ok::<_,rusqlite::Error>(updated)
         }).await.map_err(|_|Error::internal())?;

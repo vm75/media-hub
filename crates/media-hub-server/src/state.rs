@@ -8,6 +8,14 @@ use subtle::ConstantTimeEq;
 use tokio::sync::{broadcast, watch};
 
 #[derive(Clone)]
+pub(crate) struct CatalogBinding{
+    pub scope:(String,u64),
+    pub account:String,
+    pub profile:i64,
+    pub base_profile:i64,
+}
+
+#[derive(Clone)]
 pub struct Grant {
     pub client: String,
     pub account: String,
@@ -17,6 +25,13 @@ pub struct Grant {
     digest: [u8; 32],
     pub session_key: Option<[u8;32]>,
     pub adult_session: Option<[u8;32]>,
+    pub(crate) catalog:Option<CatalogBinding>,
+}
+impl Grant{
+    pub(crate) fn catalog_profile(&self)->i64{self.catalog.as_ref().expect("catalog-bound grant").profile}
+    pub(crate) fn catalog_base_profile(&self)->i64{self.catalog.as_ref().expect("catalog-bound grant").base_profile}
+    pub(crate) fn catalog_account(&self)->&str{&self.catalog.as_ref().expect("catalog-bound grant").account}
+    pub(crate) fn catalog_scope(&self)->&(String,u64){&self.catalog.as_ref().expect("catalog-bound grant").scope}
 }
 
 #[derive(Clone, Serialize)]
@@ -27,6 +42,8 @@ pub struct Event {
     pub topic: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     item: Option<EventItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_scope: Option<CatalogScope>,
 }
 
 #[derive(Clone, Serialize)]
@@ -34,6 +51,9 @@ struct EventItem {
     kind: &'static str,
     id: String,
 }
+
+#[derive(Clone, Serialize)]
+struct CatalogScope { kind: &'static str, category: Option<String> }
 
 #[derive(Clone)]
 pub struct Events {
@@ -49,19 +69,25 @@ impl Events {
 
     // Call from the serialized Store job, only after the SQLite write commits.
     pub fn publish(&self, account: String, profile: Option<i64>, topic: &'static str) {
-        self.emit(account, profile, topic, None);
+        self.emit(account, profile, topic, None, None);
     }
 
     pub fn publish_item(&self, account: String, profile: i64, topic: &'static str, kind: &'static str, id: String) {
         // Live IDs can identify channels hidden by the parental lock on another client.
         let item = matches!(kind, "movie" | "series").then_some(EventItem { kind, id });
-        self.emit(account, Some(profile), topic, item);
+        self.emit(account, Some(profile), topic, item, None);
     }
 
-    fn emit(&self, account: String, profile: Option<i64>, topic: &'static str, item: Option<EventItem>) {
+    pub fn publish_catalog(&self, account:String, kind:&'static str, category:Option<String>) {
+        // Never publish restricted live-category identifiers to other clients.
+        let category=if kind=="live" {None}else{category};
+        self.emit(account,None,"catalog",None,Some(CatalogScope{kind,category}));
+    }
+
+    fn emit(&self, account: String, profile: Option<i64>, topic: &'static str, item: Option<EventItem>, catalog_scope:Option<CatalogScope>) {
         let revision = self.revision.fetch_add(1, Ordering::Relaxed) + 1;
         media_hub_core::diagnostics::log(format_args!("event publish topic={topic} revision={revision} scoped={}", profile.is_some()));
-        let _ = self.tx.send(Event { revision, account, profile, topic, item });
+        let _ = self.tx.send(Event { revision, account, profile, topic, item, catalog_scope });
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> { self.tx.subscribe() }
@@ -77,12 +103,14 @@ pub struct App {
     pub store: Store,
     pub reads: Store,
     pub history_reads: Store,
+    pub count_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
     grants: Vec<Grant>,
     pub channel_logos: crate::channel_logos::ChannelLogos,
     pub artwork: crate::artwork::ArtworkRelay,
     pub browser_media: Option<crate::browser_media::BrowserMedia>,
     pub sessions: crate::sessions::Sessions,
+    pub(crate) remote: crate::remote::Runtime,
     pub events: Events,
     pub shutdown: watch::Sender<bool>,
 }
@@ -93,18 +121,18 @@ impl App {
     pub fn new(config: Config) -> Result<Shared, String> {
         let youtube = crate::youtube::Youtube::new(&config.database)?;
         let download_dir = std::env::var_os("MEDIA_HUB_DOWNLOAD_DIR").map(std::path::PathBuf::from);
-        Self::new_with_services(config, download_dir, youtube)
+        Self::new_with_services(config, download_dir, youtube, crate::remote::Settings::load()?)
     }
 
     // Fixture configuration is explicit. Never mutate process environment
     // while Rust tests run concurrently or reuse an operator's credentials.
     #[cfg(test)]
     pub(crate) fn new_for_test(config: Config, download_dir: Option<std::path::PathBuf>) -> Result<Shared, String> {
-        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?)
+        Self::new_with_services(config, download_dir, crate::youtube::Youtube::disabled()?, crate::remote::Settings::default())
     }
 
     fn new_with_services(config: Config, download_dir: Option<std::path::PathBuf>,
-        youtube: crate::youtube::Youtube) -> Result<Shared, String> {
+        youtube: crate::youtube::Youtube, remote_settings: crate::remote::Settings) -> Result<Shared, String> {
         if config.accounts.len() > 32 || config.clients.is_empty() || config.clients.len() > 128 {
             return Err("Invalid server configuration or account/client limits".into());
         }
@@ -144,6 +172,16 @@ impl App {
         let mut library = Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
         drop(migration);
         library.enable_server_favorites();
+        let mut legacy_owners=HashMap::new();
+        for (id,(key,_,_,_,_,entries)) in &accounts{
+            let known=(entries.len()==1&&entries[0].identity==*key).then(||entries[0].identity.as_str());
+            let owner=library.establish_catalog_owner(key,known).map_err(|_|"Cannot establish catalog provenance")?;
+            legacy_owners.insert(id.clone(),owner);
+        }
+        if remote_settings.mcp && library.remote_agents().map_err(|_|"Cannot read remote agent credentials")?.is_empty() {
+            return Err("MCP requires at least one provisioned remote agent".into());
+        }
+        let remote = crate::remote::Runtime::new(remote_settings)?;
         let mut grants = Vec::new();
         for client in config.clients {
             let key = &accounts[&client.account].0;
@@ -156,7 +194,7 @@ impl App {
             };
             grants.push(Grant {
                 client: client.id, account: client.account, profile: profile.id, base_profile: profile.id,
-                profile_name: profile.name, digest: token_digest(&client.token), session_key: None, adult_session:None,
+                profile_name: profile.name, digest: token_digest(&client.token), session_key: None, adult_session:None, catalog:None,
             });
         }
         let mut migrated = HashSet::new();
@@ -174,20 +212,24 @@ impl App {
             .map_err(|_| "Cannot restore password sessions")?);
         let readers = media_hub_core::diagnostics::Span::new("server.open_readers");
         library.enable_server_wal().map_err(|_| "Cannot enable SQLite WAL")?;
-        let (reads, history_reads) = if config.database.as_os_str() == ":memory:" {
-            (None, None)
+        let (reads, history_reads, count_reads) = if config.database.as_os_str() == ":memory:" {
+            (None, None, None)
         } else {
             (Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open catalog reader")?, "browse")),
-             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")))
+             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open history reader")?, "history")),
+             Some(Store::named(Library::open_server_reader(&config.database).map_err(|_| "Cannot open counts reader")?, "counts")))
         };
         let archive_cache = crate::archive::ArchiveCache::new(library.archive_availability()
             .map_err(|_| "Cannot restore archive availability")?);
         let store = Store::named(library, "writer");
         let reads = reads.unwrap_or_else(|| store.clone());
         let history_reads = history_reads.unwrap_or_else(|| store.clone());
+        let count_reads = count_reads.unwrap_or_else(|| store.clone());
         drop(readers);
-        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, settings_path, managed_path, allowed_origins, active_id, entries))|
-            (id.clone(), Arc::new(Portal::new(key, id, settings_path, managed_path, allowed_origins, active_id, entries, store.clone())))).collect();
+        let portals: HashMap<_,_> = accounts.into_iter().map(|(id, (key, settings_path, managed_path, allowed_origins, active_id, entries))|{
+            let owner=legacy_owners.remove(&id).flatten();
+            (id.clone(), Arc::new(Portal::new(key,id,settings_path,managed_path,allowed_origins,active_id,entries,owner,store.clone())))
+        }).collect();
         let mut transfers = HashMap::new();
         let mut transfer_root_lock = None;
         if let Some(root) = download_dir {
@@ -203,14 +245,14 @@ impl App {
             lock.try_lock().map_err(|_| "Download directory is already in use")?;
             transfer_root_lock = Some(lock);
             for (id, portal) in &portals {
-                let worker = media_hub_core::transfers::Transfers::open_scoped(root.clone(), store.clone(),
+                let worker = media_hub_core::transfers::Transfers::open_catalog_scoped(root.clone(), store.clone(),
                     portal.commands.clone(),portal.key.clone(),portal.stream_limit.clone())?;
                 transfers.insert(id.clone(),worker);
             }
         }
         let (shutdown, _) = watch::channel(false);
         let sessions = grants.iter().map(|grant| (grant.client.clone(), Default::default())).collect();
-        Ok(Arc::new(Self { youtube, login, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
+        Ok(Arc::new(Self { youtube, login, remote, archive_cache, parental:crate::parental::Parental::new(), transfers, _transfer_root_lock: transfer_root_lock, store, reads, history_reads, count_reads, portals, grants, sessions, browser_media, artwork, channel_logos: Default::default(), events: Events::new(), shutdown }))
     }
 
     /// Deterministic default: the first configured grant on each account.
@@ -269,6 +311,43 @@ impl App {
     pub fn session_current(&self, grant: &Grant) -> bool {
         grant.session_key.as_ref().is_none_or(|key| self.login.valid(key))
             && (grant.adult_session.is_none() || self.parental.current(grant))
+    }
+
+    /// Check only the enrollment owner's credential and login session. This is
+    /// independent of whether a selected playback profile is still available.
+    pub(crate) fn remote_owner_session_current(&self, device: &media_hub_library::RemoteDevice) -> bool {
+        let Some(owner) = self.grants.iter().find(|g| g.client == device.owner_client && g.base_profile == device.base_profile) else {
+            return false;
+        };
+        let Some(binding) = self.password_binding(&owner.client) else { return false };
+        if !bool::from(binding.ct_eq(&device.owner_binding)) { return false; }
+        let mut session = owner.clone();
+        session.session_key = device.owner_session;
+        self.session_current(&session)
+    }
+
+    /// Recover only a current enrolled owner's existing grant, with the
+    /// selected profile verified against that exact connection and locked.
+    pub(crate) async fn remote_owner_grant(&self, device:&media_hub_library::RemoteDevice, profile:i64)->Option<Grant> {
+        let mut grant=self.grants.iter().find(|g|g.client==device.owner_client && g.base_profile==device.base_profile)?.clone();
+        let binding=self.password_binding(&grant.client)?;
+        if !bool::from(binding.ct_eq(&device.owner_binding)) {return None}
+        grant.session_key=device.owner_session;
+        grant.adult_session=None;
+        if !self.session_current(&grant) {return None}
+        let (account,client,base)=(self.portal(&grant).key.clone(),grant.client.clone(),grant.base_profile);
+        let selected=self.reads.run(move |db|db.connection_profiles(&account,&client,base)).await.ok()?
+            .into_iter().find(|p|p.id==profile)?;
+        grant.profile=selected.id;grant.profile_name=selected.name;
+        self.bind_catalog(grant).await.ok()
+    }
+
+    pub(crate) async fn bind_catalog(&self,mut grant:Grant)->crate::api::Result<Grant>{
+        grant.catalog=Some(self.portal(&grant).bind_catalog(grant.profile,grant.base_profile).await.map_err(|_|crate::api::Error::internal())?);
+        Ok(grant)
+    }
+    pub(crate) fn catalog_current(&self,grant:&Grant)->bool{
+        self.session_current(grant)&&grant.catalog.as_ref().is_some_and(|binding|self.portal(grant).remote_scope()==binding.scope)
     }
 
     pub fn portal(&self, grant: &Grant) -> Arc<Portal> {

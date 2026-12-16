@@ -2,7 +2,7 @@ name: Android TV
 on:
   workflow_dispatch:
   push:
-    branches: [main, a3-android-tv-core]
+    branches: [main, a3-android-tv-core, a5.6]
     paths: &tv_paths
       - 'apps/android-tv/**'
       - 'apps/web-ui/**'
@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

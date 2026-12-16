@@ -31,10 +31,14 @@ run "FFmpeg transfer integration" cargo test --locked -p media-hub-core captures
 server_ready=false
 if run "Server debug build" cargo build --locked -p media-hub-server --target-dir target; then
     server_ready=true
-    run "Native dotenv deployment" python3 tests/a5_5_native_env.py
+    run "Native dotenv deployment" uv run --no-project python tests/a5_5_native_env.py
+    run "A5.6 production remote integration" uv run --script tests/a56_remote_integration.py -v
 else
     skip "Native dotenv deployment" "server build failed"
+    skip "A5.6 production remote integration" "server build failed"
 fi
+
+run "A5.6 P0 WSS fixture" uv run --script scripts/test-a56-p0-fixture.py -v
 
 if run "Web UI dependencies" npm --prefix apps/web-ui ci; then
     browser_ready=false

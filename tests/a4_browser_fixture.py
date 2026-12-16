@@ -21,6 +21,55 @@ POSTER = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQ
 
 
 class BrowserPortal(Portal):
+    def performance_request(self):
+        """Opt-in synthetic large portal, never mounted in the application."""
+        query = parse_qs(urlsplit(self.path).query)
+        action = query.get("action", [""])[0]
+        path = urlsplit(self.path).path
+        if path == "/__fixture/state":
+            with self.server.performance_lock:
+                payload = dict(self.server.performance_counts)
+                payload["blocked"] = self.server.performance_blocked.is_set()
+            self.send(200, json.dumps(payload).encode())
+            return True
+        if path == "/__fixture/pause":
+            self.server.performance_release.clear()
+            self.server.performance_blocked.clear()
+            self.server.performance_pause.set()
+            self.send(200, b'{"paused":true}')
+            return True
+        if path == "/__fixture/release":
+            self.server.performance_pause.clear()
+            self.server.performance_release.set()
+            self.send(200, b'{"released":true}')
+            return True
+        if not action:
+            return False
+        with self.server.performance_lock:
+            self.server.performance_counts[action] = self.server.performance_counts.get(action, 0) + 1
+        if self.headers.get("Authorization") != "Bearer fixture-profile":
+            return False
+        if action == "get_categories":
+            js = [{"id":"4","title":"English Movies"},{"id":"5","title":"TV Series"},{"id":"6","title":"Other Movies"}]
+        elif (action == "get_ordered_list" and query.get("category") in (["4"], ["6"])
+              and query.get("fav", ["0"]) == ["0"] and query.get("movie_id", ["0"]) == ["0"]):
+            category = query["category"][0]
+            page = int(query.get("p", ["1"])[0])
+            total = 6000 if category == "4" else 100
+            if category == "6" and self.server.performance_pause.is_set():
+                self.server.performance_blocked.set()
+                self.server.performance_release.wait(timeout=7)
+            start = (page - 1) * 100
+            rows = [{"id": str(10000 + n) if category == "4" else str(20000 + n),
+                     "name": f"English movie {n:04d}" if category == "4" else f"Other movie {n:04d}",
+                     "category_id": category}
+                    for n in range(start, min(total, start + 100))]
+            js = {"data": rows, "total_items": total, "max_page_items": 100}
+        else:
+            return False
+        self.send(200, json.dumps({"js":js}).encode())
+        return True
+
     def send(self, status, body, content_type="application/json"):
         query = parse_qs(urlsplit(self.path).query)
         action = query.get("action", [""])[0]
@@ -38,6 +87,8 @@ class BrowserPortal(Portal):
         return super().send(status, body, content_type)
 
     def do_GET(self):
+        if getattr(self.server, "performance", False) and self.performance_request():
+            return
         if self.path == "/missing-logo.png":
             return self.send(404, b"")
         if self.path == "/poster.png":
@@ -75,7 +126,15 @@ class BrowserPortal(Portal):
 
 
 def main():
-    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), BrowserPortal) as portal:
+    performance = os.environ.get("MEDIA_HUB_PERF_FIXTURE") == "1"
+    portal_port = int(os.environ.get("MEDIA_HUB_PERF_PORT", "4185")) if performance else 0
+    with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", portal_port), BrowserPortal) as portal:
+        portal.performance = performance
+        portal.performance_lock = threading.Lock()
+        portal.performance_counts = {}
+        portal.performance_pause = threading.Event()
+        portal.performance_release = threading.Event()
+        portal.performance_blocked = threading.Event()
         root = Path(directory)
         webm = os.environ.get("MEDIA_HUB_BROWSER_TEST_FORMAT") == "webm"
         video = root / ("video.webm" if webm else "video.mp4")
@@ -136,6 +195,7 @@ def main():
             try:
                 return process.wait()
             finally:
+                portal.performance_release.set()
                 portal.shutdown()
                 thread.join()
 

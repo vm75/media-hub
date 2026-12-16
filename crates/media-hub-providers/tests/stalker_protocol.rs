@@ -427,6 +427,19 @@ async fn ordered_lists_preserve_order_filter_kinds_and_reject_incomplete_hierarc
 }
 
 #[tokio::test]
+async fn conflicting_catalog_identity_does_not_authorize_reconciliation() {
+    let fixture=Fixture::start(vec![
+        handshake("handshake"),profile("profile"),
+        ordered("vod",4,2,json!([{"id":"1","name":"One"},{"id":"2","name":"Two"}])),
+        ordered("vod",4,2,json!([{"id":"2","name":"Changed"},{"id":"3","name":"Three"}])),
+    ]);
+    let mut portal=fixture.portal(Device::Generic);
+    assert!(matches!(portal.catalog_rows(Kind::Movie,"42").await,
+        Err(Error::Response("catalog duplicate identity"))));
+    fixture.finish();
+}
+
+#[tokio::test]
 async fn vod_favorites_verify_mutations_and_refuse_unfiltered_reads() {
     let fixture = Fixture::start(vec![
         handshake("handshake"),

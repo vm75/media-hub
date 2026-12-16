@@ -119,7 +119,7 @@ uv run --no-sync python -m unittest discover -s tests -q
 cargo build --locked -p iptv-providers --example a2_protocol_probe
 uv run --no-sync python tests/protocol_differential.py
 cargo build --locked -p iptv-server
-python3 tests/a2_server_integration.py
+uv run --no-project python tests/a2_server_integration.py
 ```
 
 The server suite covers account/profile isolation, cache restart, raw provider
@@ -142,7 +142,7 @@ In a second terminal, set the six category/title environment variables
 described in [protocol verification](PROTOCOL-VERIFICATION.md#authorized-portal), then run:
 
 ```sh
-python3 tests/a2_server_smoke.py /path/to/server.json tv --media
+uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media
 ```
 
 This calls the real server API, refreshes live/movie/series catalogs, fetches

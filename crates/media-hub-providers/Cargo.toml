@@ -1,6 +1,6 @@
 [package]
 name = "media-hub-providers"
-version = "0.1.6"
+version = "0.2.0"
 edition = "2021"
 
 [dependencies]
@@ -13,6 +13,7 @@ sha1 = "0.10"
 getrandom = "0.4"
 md5 = "0.8"
 regex = "1"
+httpdate = "1"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }

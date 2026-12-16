@@ -33,7 +33,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** Authenticated API transport for the bundled, origin-checked UI only. */
-internal class TvServer(private val context: Context) {
+internal class TvServer(private val context: Context, private val remote: RemoteHost) {
     private val prefs = context.getSharedPreferences("server-grants-v1", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
     // A null value represents a queued read. Removal also cancels a read that
@@ -53,6 +53,7 @@ internal class TvServer(private val context: Context) {
         .connectTimeout(10, TimeUnit.SECONDS).readTimeout(90, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS).build()
     private val artworkDisk = Cache(context.cacheDir.resolve("artwork-http"), 64L * 1024 * 1024)
+    private val artworkPermits = java.util.concurrent.Semaphore(4, true)
     private val artworkHttp = http.newBuilder().followRedirects(true)
         .cache(artworkDisk)
         .addNetworkInterceptor { chain ->
@@ -167,6 +168,10 @@ internal class TvServer(private val context: Context) {
         // provider. Playback and grant changes retain their existing serialized
         // lane so lease creation/cleanup and sign-out cannot overtake each other.
         val type = command.optString("type")
+        if (type.startsWith("remote")) {
+            receiveRemote(type, command, reply)
+            return
+        }
         if (type == "cancelRead") {
             synchronized(reads) { reads.remove(id) }?.cancel()
             return
@@ -176,7 +181,8 @@ internal class TvServer(private val context: Context) {
         val lane = when {
             type == "events" || type == "disconnect" || type == "list" -> eventActions
             type != "request" -> executor
-            method == "GET" && path in cachedPaths -> cachedReads
+            (method == "GET" && (path in cachedPaths || path.startsWith("/api/v1/catalog/sync/"))) || (method == "POST" && path == "/api/v1/catalog/items") -> cachedReads
+            path == "/api/v1/catalog/sync" || path.startsWith("/api/v1/catalog/sync/") -> localActions
             method == "GET" && path == "/api/v1/catchup" -> archiveReads
             method == "GET" && path in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series") -> metadataReads
             path.startsWith("/api/v1/youtube/") -> youtubeRequests
@@ -184,7 +190,8 @@ internal class TvServer(private val context: Context) {
             path in setOf("/api/v1/catalog/refresh", "/api/v1/catalog/sync", "/api/v1/series", "/api/v1/catchup/refresh") -> upstreamWrites
             else -> executor
         }
-        val cancellable = lane === metadataReads || lane === archiveReads
+        val cancellable = lane === metadataReads || lane === archiveReads ||
+            (lane === cachedReads && cancellableRead(path))
         if (cancellable) synchronized(reads) {
             if (reads.size >= 32 || reads.containsKey(id)) {
                 send(reply, JSONObject().put("requestId", id).put("error", "Too many pending reads. Retry shortly."))
@@ -251,6 +258,7 @@ internal class TvServer(private val context: Context) {
                     "remove" -> {
                         val all = grants()
                         val removing = command.getString("grantId")
+                        main.post { remote.removedGrant(removing) }
                         val target = all.optJSONObject(removing)
                         require(target == null || leases.values.none { it.grant.getString("token") == target.getString("token") })
                         if (target != null) {
@@ -270,6 +278,7 @@ internal class TvServer(private val context: Context) {
                         val grantId = command.getString("grantId")
                         val grant = scopedGrant(command)
                         val path = command.getString("path")
+                        require(!path.startsWith("/api/v1/remote/")) // Device secrets never enter the generic UI transport.
                         val builder = request(grant, path)
                         val method = command.getString("method")
                         require(method in setOf("GET", "POST", "PUT", "DELETE"))
@@ -282,7 +291,12 @@ internal class TvServer(private val context: Context) {
                 }
                 val idem = command.optString("idempotencyKey")
                         if (idem.isNotEmpty()) {
-                            require(idem.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
+                            val remoteId = idem.removePrefix("remote:")
+                            if (idem.startsWith("remote:")) {
+                                require(RemoteProtocol.secret.matches(remoteId) &&
+                                    ((method == "POST" && path == "/api/v1/playback" && remote.approved(remoteId)) ||
+                                     (method == "PUT" && path.startsWith("/api/v1/playback/"))))
+                            } else require(idem.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
                             builder.header("Idempotency-Key", idem)
                         }
                         val call = http.newCall(builder.method(method, body).build())
@@ -347,6 +361,66 @@ internal class TvServer(private val context: Context) {
                 send(reply, JSONObject().put("requestId", id).put("error", message))
             } finally {
                 if (cancellable) synchronized(reads) { reads.remove(id) }
+            }
+        }
+    }
+
+    private fun receiveRemote(type: String, command: JSONObject, reply: JavaScriptReplyProxy) {
+        val id = command.getString("requestId")
+        if (type == "remoteReady") {
+            executor.execute {
+                try {
+                    scopedGrant(command)
+                    main.post { if (!closed) remote.ready(command, reply) }
+                } catch (_: Exception) { send(reply, JSONObject().put("requestId", id).put("error", "Invalid remote connection scope")) }
+            }
+            return
+        }
+        if (type != "remoteEnable") {
+            try { remote.receive(command, reply) }
+            catch (_: Exception) { send(reply, JSONObject().put("requestId", id).put("error", "Remote operation failed")) }
+            return
+        }
+        if (!remote.beginEnrollment(command)) {
+            send(reply, JSONObject().put("requestId", id).put("error", "Remote control is already enabled or the connection is not ready"))
+            return
+        }
+        executor.execute {
+            try {
+                val grant = scopedGrant(command)
+                val profile = command.getLong("profileId")
+                val name = command.getString("name").trim()
+                require(profile > 0 && RemoteProtocol.label(name))
+                val identity = context.getSharedPreferences("remote-installation-v1", Context.MODE_PRIVATE)
+                val installation = identity.getString("id", null) ?: java.util.UUID.randomUUID().toString().also {
+                    check(identity.edit().putString("id", it).commit())
+                }
+                val body = JSONObject().put("installation", installation).put("label", name).toString()
+                    .toRequestBody("application/json".toMediaType())
+                val enrollment = http.newCall(request(grant, "/api/v1/remote/devices").post(body).build()).execute().use {
+                    check(it.isSuccessful)
+                    JSONObject(it.body?.string().orEmpty())
+                }
+                require(enrollment.getLong("profile_id") == profile)
+                val config = RemoteConfig.parse(JSONObject().put("origin", grant.getString("url"))
+                    .put("device", enrollment.getString("client_id")).put("token", enrollment.getString("token"))
+                    .put("name", name).put("grantRef", command.getString("grantId")).put("profile", profile)
+                    .put("boot", command.optBoolean("boot")))
+                val revoke = {
+                    // Best-effort cleanup for a server enrollment whose local
+                    // credential could not be installed. New devices have no agent grants.
+                    http.newCall(Request.Builder().url(config.origin + "/api/v1/remote/devices")
+                        .header("Authorization", "Bearer " + config.token).delete().build()).enqueue(object : okhttp3.Callback {
+                        override fun onFailure(call: okhttp3.Call, e: java.io.IOException) {}
+                        override fun onResponse(call: okhttp3.Call, response: Response) { response.close() }
+                    })
+                }
+                main.post {
+                    if (!closed) remote.enable(config, reply, id, revoke)
+                    else revoke()
+                }
+            } catch (_: Exception) {
+                main.post { remote.enrollmentFailed(reply, id, "Remote enrollment failed. Check server settings and trusted HTTPS.") }
             }
         }
     }
@@ -440,7 +514,9 @@ internal class TvServer(private val context: Context) {
             }
             if (url == null || (!url.isHttps && !allowHttp) ||
                 url.username.isNotEmpty() || url.password.isNotEmpty()) null
-            else artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { artworkResponse(it) }
+            else if (!artworkPermits.tryAcquire(2, TimeUnit.SECONDS)) null
+            else try { artworkHttp.newCall(Request.Builder().url(url).build()).execute().use { artworkResponse(it) } }
+            finally { artworkPermits.release() }
         }
     } catch (_: Exception) {
         null
@@ -500,7 +576,14 @@ internal class TvServer(private val context: Context) {
         fun artworkMime(response: Response): String? = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
 
         val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
-            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status",
+            "/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/status", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status",
             "/api/v1/favorites", "/api/v1/catchup/channels", "/api/v1/catchup/refresh", "/api/v1/transfers", "/api/v1/capabilities")
     }
 }
+
+private val cancellablePaths = setOf(
+    "/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/status", "/api/v1/catalog/items",
+    "/api/v1/favorites", "/api/v1/search", "/api/v1/catchup/channels"
+)
+internal fun cancellableRead(path: String) =
+    path in cancellablePaths || path.startsWith("/api/v1/catalog/sync/")

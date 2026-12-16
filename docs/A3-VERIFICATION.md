@@ -230,6 +230,8 @@ Use the release server and latest APK. Record cold versus warm Home and page-loa
 
 ## Live TV compatibility verification
 
+During normal startup, check [playback status](ANDROID-TV.md#live-tv-compatibility-playback) in preview and fullscreen. Hold buffering for four seconds and verify **Buffering…** stays visible. Confirm the status clears on playback and errors still offer retry.
+
 A local Android emulator played a synthetic interlaced H.264 and AC-3 HLS stream through libVLC after a deliberately delayed Media3 request. The local server observed both engines using the same requested URL and User-Agent. The player reported more than one second of progress and an audio track. On the connected Chromecast, the manual option opened channel 198 in libVLC. The first capture stayed black. A subsequent diagnostic build captured visible video on the Chromecast. libVLC counted 762 decoded video frames, 122 displayed pictures, 228 lost pictures and 723 audio buffers in that session. Smooth sustained playback and audible output still require verification.
 
 

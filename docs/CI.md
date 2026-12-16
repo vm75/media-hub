@@ -11,6 +11,8 @@ GitHub requires manually dispatched workflows to exist on the default branch (`m
 
 Baseline run 47271497360 spent 130 seconds compiling/testing and 34 seconds installing system dependencies. A builder container is deferred until measured warm-cache workspace runs show native dependency setup is worth optimizing. No container registry credentials or new package publishing permissions are required for the current approach.
 
+Python reference tests use the project lockfile with uv. Standard-library-only helpers run with `uv run --no-project python`; the standalone A5.6 WSS fixture uses inline dependencies and `make test-p0`. CI installs uv before invoking Python helpers. The fixture tests require OpenSSL and run in the A2 server workflow and local regression suite.
+
 ## Android TV
 
 Gradle checks Google's Maven Central mirror for JUnit, Hamcrest and JSON test dependencies before Maven Central to reduce rate limiting on cold runners.
@@ -27,7 +29,7 @@ The container smoke workflow exercises the same Compose file with Docker and roo
 
 ## Container image publication
 
-Create the Docker Hub repository `vm75/media-hub` and a read/write access token (no delete permission needed). Under GitHub repository Settings → Secrets and variables → Actions add repository variable DOCKERHUB_USERNAME = vm75 and secret DOCKERHUB_TOKEN = the access token. GHCR uses the automatic GITHUB_TOKEN with packages: write permission; link the package to this repository if an existing package blocks the push. Choose package/repository visibility explicitly on each registry. Never add registry credentials to .env or the image. The publishing workflow runs only on pushed version tags matching the committed VERSION file (vMAJOR.MINOR.PATCH), on commits already in main. Branch pushes, PRs and manual dispatch cannot publish. It tests the backend, builds/signs the per-ABI Android release APKs, runs the Docker smoke test, publishes Linux amd64 images to both registries, then attaches the APKs and SHA-256 files to the GitHub Release. See [release procedure](RELEASE.md). Verify both registry tags and download/verify the APK before deployment.
+Create the Docker Hub repository `vm75/media-hub` and a read/write access token (no delete permission needed). Under GitHub repository Settings → Secrets and variables → Actions add repository variable DOCKERHUB_USERNAME = vm75 and secret DOCKERHUB_TOKEN = the access token. GHCR uses the automatic GITHUB_TOKEN with packages: write permission; link the package to this repository if an existing package blocks the push. Choose package/repository visibility explicitly on each registry. Never add registry credentials to .env or the image. The publishing workflow runs on pushed version tags matching the committed VERSION file (vMAJOR.MINOR.PATCH), on commits already in main. Manual dispatch is also supported when an existing version tag is selected (for example, when a tag was created by GitHub Actions and its push event does not start another workflow). Branch pushes, PRs and dispatch on a branch cannot publish. It tests the backend, builds/signs the per-ABI Android release APKs, runs the Docker smoke test, publishes Linux amd64 images to both registries, then attaches the APKs and SHA-256 files to the GitHub Release. See [release procedure](RELEASE.md). Verify both registry tags and download/verify the APK before deployment.
 
 Android verification and tagged release builds use Gradle's Actions cache and retry dependency HTTP 429 failures up to twice with increasing delays. No lint or compilation checks are bypassed.
 

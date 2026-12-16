@@ -62,6 +62,7 @@ test('capture and compare every export', async ({ page }, info) => {
     if (index === 21) await expect(page.getByRole('heading', { name: 'Up next' })).toBeVisible();
     if (modal) {
       if (modal === 'Connect Google') await page.getByRole('button', { name: 'Disconnect', exact: true }).click();
+      if (modal === 'Download season 3') await page.getByRole('button', {name: /^Season 3 /}).click();
       await page.getByRole('button', { name: modal, exact: true }).click();
       await expect(page.getByRole('dialog')).toBeVisible();
       await page.mouse.move(0, 0);

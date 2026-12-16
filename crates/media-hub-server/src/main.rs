@@ -1,4 +1,5 @@
 mod api;
+mod catalog_jobs;
 mod browser;
 mod artwork;
 mod browser_media;
@@ -14,6 +15,7 @@ mod youtube;
 mod login;
 mod parental;
 mod transfers;
+mod remote;
 
 fn main() {
     // Read the project .env before Tokio starts worker threads. Explicit
@@ -47,6 +49,10 @@ async fn run() -> Result<(), String> {
         if password.ends_with('\n') { password.pop(); if password.ends_with('\r') { password.pop(); } }
         println!("{}", login::hash_password(&password)?);
         return Ok(());
+    }
+    if path == "--remote-admin" {
+        let config_path=std::env::args_os().nth(2).ok_or("Usage: media-hub-server --remote-admin CONFIG.json")?;
+        return remote::operator::run(std::path::Path::new(&config_path));
     }
     let config = config::Config::load(std::path::Path::new(&path))?;
     let address = config.listen;

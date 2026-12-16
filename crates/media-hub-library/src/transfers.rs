@@ -227,6 +227,10 @@ impl Library {
         )? != 0)
     }
 
+    pub fn cancel_catalog_recordings(&self,account:&str,prefix:&str)->Result<()>{
+        self.db.execute("UPDATE transfers SET state='canceled' WHERE kind='live' AND state='queued' AND (account=?1 OR substr(account,1,length(?2))=?2)",params![account,prefix])?;
+        Ok(())
+    }
     pub fn cancel_account_recordings(&self, account: &str) -> Result<()> {
         self.db.execute("UPDATE transfers SET state='canceled' WHERE account=?1 AND kind='live' AND state='queued'", [account])?;
         Ok(())

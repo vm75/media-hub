@@ -46,7 +46,7 @@ test('guide retries update the selected entry and discard results after a portal
   expect(await api.archive('one', '2026-12-01')).toBe(current);
 });
 
-test('only matching warm browse pages bypass the selection delay', async () => {
+test('only matching warm browse pages are reusable', async () => {
   const api = new ServerApi({ async request() { return { status: 200, data: { items: [] } }; } });
   const warm = (category: string, offset = 0) => api.hasBrowsePage('movie', category, 'name', true, offset, 100);
   expect(warm('')).toBe(false);
@@ -60,4 +60,51 @@ test('only matching warm browse pages bypass the selection delay', async () => {
   api.invalidate('favorites', { kind: 'movie', id: '7' });
   expect(warm('favorites')).toBe(false);
   expect(warm('')).toBe(false);
+});
+
+
+test('abandoned browse reads cancel transport and can be retried', async () => {
+  let requests = 0;
+  let canceled = 0;
+  const api = new ServerApi({ async request(_method, _path, _body, _key, signal) {
+    if (++requests > 2) return { status: 200, data: { items: [] } };
+    return new Promise((_, reject) => {
+      signal?.addEventListener('abort', () => {
+        canceled++;
+        reject(new DOMException('Read cancelled', 'AbortError'));
+      }, { once: true });
+    });
+  } });
+  for (const read of [
+    (signal: AbortSignal) => api.catalog('movie', 0, '1', '', 100, 'name', true, signal),
+    (signal: AbortSignal) => api.favorites('movie', 0, false, 'name', signal),
+  ]) {
+    const controller = new AbortController();
+    const pending = read(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow('Read cancelled');
+  }
+  expect(canceled).toBe(2);
+  expect(api.hasBrowsePage('movie', '1', 'name', true, 0, 100)).toBe(false);
+  expect(api.hasBrowsePage('movie', 'favorites', 'name', true, 0, 100)).toBe(false);
+  await api.catalog('movie', 0, '1');
+  expect(requests).toBe(3);
+});
+
+
+test('category invalidation retains unrelated warm indexes and pages', async () => {
+  const api = new ServerApi({ async request() { return { status: 200, data: { items: [] } }; } });
+  const a = await api.catalogIndex('movie', 'a', 'name', true);
+  const b = await api.catalogIndex('movie', 'b', 'name', true);
+  const all = await api.catalogIndex('movie', '', 'name', true);
+  const tv = await api.catalogIndex('series', 'a', 'name', true);
+  await api.catalog('movie', 0, 'a');
+  await api.catalog('movie', 0, 'b');
+  api.invalidate('catalog', undefined, { kind: 'movie', category: 'a' });
+  expect(await api.catalogIndex('movie', 'a', 'name', true)).not.toBe(a);
+  expect(await api.catalogIndex('movie', 'b', 'name', true)).toBe(b);
+  expect(await api.catalogIndex('movie', '', 'name', true)).not.toBe(all);
+  expect(await api.catalogIndex('series', 'a', 'name', true)).toBe(tv);
+  expect(api.hasBrowsePage('movie', 'a', 'name', true, 0, 100)).toBe(false);
+  expect(api.hasBrowsePage('movie', 'b', 'name', true, 0, 100)).toBe(true);
 });

@@ -370,7 +370,7 @@ test('settings consolidate management and persist local library folders', async 
   await expect(page.getByRole('button', { name: /Personal/ })).toBeFocused();
   await expect(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('link', { name: 'Portals', exact: true })).toHaveCount(0);
   const settings = page.locator('.settings-nav');
-  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance']);
+  await expect(settings.getByRole('button')).toHaveText(['Portal Management', 'Profile Management', 'Local Library', 'YouTube', 'Appearance', 'Remote control']);
   await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add Portal' })).toBeVisible();
   await settings.getByRole('button', { name: 'Profile Management' }).click();
@@ -470,10 +470,13 @@ test('series navigation includes the season toolbar in both directions', async (
     await expect(seasonMenu.nth(1)).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await expect(seasonMenu.nth(2)).toBeFocused();
-    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
-    await page.keyboard.press('Enter');
     await expect(seasonMenu.nth(2)).toHaveText('Oldest first');
-    await expect(episodes.first()).toContainText('4.');
+    await expect(page.locator('.season-list > button').first()).toContainText('Season 4');
+    await expect(episodes.first()).toContainText('9.');
+    await page.keyboard.press('Enter');
+    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
+    await expect(page.locator('.season-list > button').first()).toContainText('Season 1');
+    await expect(episodes.first()).toContainText('1.');
     const moreInfo = page.locator('.detail-hero .synopsis-toggle');
     await page.keyboard.press('ArrowUp');
     await expect(moreInfo).toBeFocused();
@@ -540,7 +543,7 @@ test('reverse navigation follows the most recent season or episode branch', asyn
     const show = page.locator('.detail-hero .actions button:enabled');
     const back = page.locator('.heading.with-back .icon-button');
     const episode = page.locator('.episode-list .episode > button:first-child').first();
-    const sort = page.getByRole('button', { name: 'Newest first', exact: true });
+    const sort = page.getByRole('button', { name: 'Oldest first', exact: true });
     await season.click();
     await season.focus();
     await page.keyboard.press('ArrowUp');
@@ -590,8 +593,23 @@ test('browse header returns to the original content on every media screen', asyn
       const content = page.locator(route === 'live' ? '.channel-list .channel-row > button:first-child' : '.poster-grid .card-link').first();
       await content.focus();
       await page.keyboard.press('ArrowUp');
-      await expect(page.locator('.heading [data-browse-toolbar] :focus')).toHaveCount(1);
+      const header = page.locator('.heading [data-browse-toolbar]');
+      const sort = header.getByRole('button', { name: /^Sort:/ });
+      const search = header.getByRole('searchbox');
+      await expect(sort).toBeFocused();
+      await expect(search).toBeVisible();
+      await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+      expect(await search.evaluate(el => {
+        const tools = el.closest('.tools')!;
+        const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
+        const rect = el.closest('.filter')!.getBoundingClientRect();
+        const bounds = tools.getBoundingClientRect();
+        return Math.abs(rect.right - bounds.right) <= 2 &&
+          (rect.left >= group.right - 2 || rect.top >= group.bottom - 2);
+      })).toBe(true);
+      await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('ArrowRight');
+      await expect(sort).toBeFocused();
       await page.keyboard.press('ArrowDown');
       await expect(content).toBeFocused();
     }
@@ -731,7 +749,8 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(breakingCard).toHaveCount(0);
 
   await page.goto('/#series/stranger');
-  const ep3 = page.locator('.episode-list .episode').nth(2).locator('button').first();
+  await page.getByRole('button', {name: /^Season 3 /}).click();
+  const ep3 = page.getByRole('button', {name: /The Case of the Missing Lifeguard/}).first();
   await ep3.click({ button: 'right' });
   const epDialog = page.getByRole('dialog', { name: 'The Case of the Missing Lifeguard' });
   await epDialog.getByRole('button', { name: 'Start watching from here' }).click();
@@ -741,11 +760,55 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(page).toHaveURL(/#video\/stranger\//);
 
   await page.goto('/#series/stranger');
+  await page.getByRole('button', {name: /^Season 3 /}).click();
   const episodes = page.locator('.episode-list .episode');
-  await expect(episodes.nth(0).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
-  await expect(episodes.nth(1).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
-  await expect(episodes.nth(2).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
-  await expect(episodes.nth(3).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(0).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(1).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
+  await expect(episodes.nth(2).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(episodes.nth(3).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
   await page.goto('/#home');
   await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'Stranger Things' })).toBeVisible();
+});
+
+
+test('remote settings start disabled and expose opt-in controls', async ({page}) => {
+  await page.goto('/#settings');
+  await page.getByRole('button', {name:'Remote control', exact:true}).click();
+  const panel = page.locator('.remote-settings');
+  for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+    await page.setViewportSize(size);
+    const actions = panel.locator('.remote-setting-row > .button');
+    const positions = await actions.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().right)));
+    expect(new Set(positions).size).toBe(1);
+    const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+    const saveName = panel.getByRole('button', { name: 'Save name' });
+    const [inputBox, saveBox] = await Promise.all([panel.locator('.remote-name-field').boundingBox(), saveName.boundingBox()]);
+    expect(inputBox).not.toBeNull(); expect(saveBox).not.toBeNull();
+    expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
+    expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
+  }
+  await expect(page.getByRole('button',{name:'Enable remote control'})).toBeVisible();
+  await expect(page.getByText('Not connected', {exact:true})).toBeVisible();
+  const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+  const inputBackground = await panel.locator('.remote-name-field').evaluate(node => getComputedStyle(node).backgroundColor);
+  expect(inputBackground).not.toBe('rgb(239, 239, 239)');
+  await nameInput.focus();
+  expect(await panel.locator('.remote-name-field').evaluate(node => getComputedStyle(node).boxShadow)).not.toBe('none');
+  await page.getByRole('button',{name:'Enable remote control'}).click();
+  await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Rotate credential'})).toBeEnabled();
+  const boot = page.getByRole('button',{name:'Off',exact:true});
+  await boot.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button',{name:'On',exact:true})).toBeFocused();
+  const permission = page.getByRole('button',{name:'Open permission settings'});
+  await permission.focus();
+  await page.keyboard.press('Enter');
+  await expect(permission).toBeFocused();
+  await page.getByRole('button',{name:'Disable',exact:true}).click();
+  await expect(page.getByRole('button',{name:'Enable remote control'})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Rotate credential'})).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('button',{name:'Disable',exact:true})).toBeFocused();
 });

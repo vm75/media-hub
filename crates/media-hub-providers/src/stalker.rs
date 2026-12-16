@@ -5,8 +5,8 @@ use reqwest::{header::HeaderValue, Client, Response, StatusCode, Url};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashSet},
-    sync::{Arc, LazyLock},
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,6 +19,7 @@ pub enum Error {
     #[error("portal request timed out")] Timeout,
     #[error("portal authorization failed")] Unauthorized,
     #[error("portal returned HTTP {0}")] Http(StatusCode),
+    #[error("portal rate limited; retry after {0} seconds")] RateLimited(u64),
     #[error("unexpected portal response: {0}")] Response(&'static str),
 }
 type Result<T> = std::result::Result<T, Error>;
@@ -182,26 +183,172 @@ impl OrderedPages {
 pub struct CatalogPages {
     pages: OrderedPages,
     rows: Vec<Value>,
+    validate_boundary: bool,
+    seen: HashMap<String,[u8;32]>,
+    staged:bool,
+    staged_bytes:usize,
+}
+
+// Explicit resource limits for one validated VOD/series scan. Live bulk
+// snapshots use the existing provider response-size and page limits.
+const MAX_STAGED_CATALOG_ROWS:usize=250_000;
+const MAX_STAGED_CATALOG_BYTES:usize=256*1024*1024;
+impl CatalogPages {
+    /// The server persists each validated page; retain only boundary data and
+    /// identity digests, not every raw provider record in the worker.
+    pub fn staged()->Self{Self{staged:true,..Default::default()}}
+    pub fn restore_staged(checkpoint:&str,seen:HashMap<String,[u8;32]>,bytes:usize)->Option<Self>{
+        let v:Value=serde_json::from_str(checkpoint).ok()?;
+        if v["version"].as_u64()!=Some(1){return None;}
+        let page=number(&v["page"])?;
+        let pages=number(&v["pages"])?;
+        let count=number(&v["count"])?;
+        let total=number(&v["total"])?;
+        let previous=v["previous"].as_array()?.clone();
+        if page==0||page>=pages||pages>10_000||previous.is_empty()||count<previous.len()||count>=total||
+            seen.len()>count||total>MAX_STAGED_CATALOG_ROWS||bytes>MAX_STAGED_CATALOG_BYTES||
+            seen.keys().any(|id|id.len()>512){return None;}
+        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows:Vec::new(),
+            validate_boundary:true,seen,staged:true,staged_bytes:bytes})
+    }
+    // Only an accepted, nonterminal page can create a durable checkpoint.
+    pub fn checkpoint(&self) -> Option<String> {
+        let p=&self.pages;
+        if p.page==0 || p.page>=p.pages || p.total.is_none() {return None;}
+        Some(json!({"version":1,"page":p.page,"pages":p.pages,"count":p.count,
+            "total":p.total,"previous":p.previous}).to_string())
+    }
+    pub fn last_catalog_rows(&self,kind:Kind)->Vec<Value> {
+        let mut seen=HashSet::new();
+        self.pages.previous.iter().filter(|row|catalog_kind(row,kind)
+            && field(row,&["name","title"]).is_some()
+            && catalog_id(row,kind).is_some_and(|id|seen.insert(id))).cloned().collect()
+    }
+    pub fn restore(checkpoint:&str,raw_rows:Vec<String>,kind:Kind)->Option<Self> {
+        let v:Value=serde_json::from_str(checkpoint).ok()?;
+        if v["version"].as_u64()!=Some(1){return None;}
+        let page=number(&v["page"])?;
+        let pages=number(&v["pages"])?;
+        let count=number(&v["count"])?;
+        let total=number(&v["total"])?;
+        let previous=v["previous"].as_array()?.clone();
+        if page==0 || page>=pages || pages>10_000 || previous.is_empty() ||
+            count<previous.len() || count>=total || raw_rows.len()>count {return None;}
+        let rows=raw_rows.into_iter().map(|raw|serde_json::from_str(&raw)).collect::<std::result::Result<Vec<Value>,_>>().ok()?;
+        let mut seen=HashMap::new();
+        for row in &rows {
+            if !catalog_kind(row,kind)||field(row,&["name","title"]).is_none(){return None;}
+            let digest:[u8;32]=Sha256::digest(row.to_string().as_bytes()).into();
+            if seen.insert(catalog_id(row,kind)?,digest).is_some(){return None;}
+        }
+        Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true,seen,staged:false,staged_bytes:0})
+    }
 }
 
 #[derive(Default)]
 pub struct SeriesPages {
     pages: OrderedPages,
-    entries: Vec<SeriesEntry>,
-    seen: HashSet<String>,
+    newest_first: bool,
+    page_size: usize,
+    batches: std::collections::BTreeMap<usize, Vec<SeriesEntry>>,
+    observed_page: Option<usize>,
 }
 
 impl SeriesPages {
-    pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
-        if season == Some("") { return Err(Error::Configuration); }
-        let data = portal.series_page(movie, season, self.pages.next()).await?;
+    pub fn with_order(newest_first: bool) -> Self {
+        Self { newest_first, ..Self::default() }
+    }
+
+    // Probe page one for bounds. For the reverse walk, visit the tail
+    // immediately, then each preceding page exactly once.
+    fn next(&self) -> usize {
+        if self.pages.page == 0 || !self.newest_first { self.pages.next() }
+        else { self.pages.pages - self.pages.page + 1 }
+    }
+
+    /// Canonical provider rank of the latest validated batch, independent of
+    /// traversal order. Do not publish the oldest probe before the newest page.
+    /// Only use a full, parseable first page as the immutable head anchor
+    /// for an append-oriented tail check. A partial/ambiguous page forces a scan.
+    pub fn probe_head(&self) -> Option<&[SeriesEntry]> {
+        let head=self.batches.get(&1)?;
+        let page=self.observed_page?;
+        let batch=self.batches.get(&page)?;
+        let total=self.pages.total?;
+        let expected=total.checked_sub((page-1)*self.page_size)?.min(self.page_size);
+        if self.newest_first && page>1 && head.len()==self.page_size
+            && expected>0 && batch.len()==expected {
+            Some(head)
+        }else{None}
+    }
+
+    pub fn observed_page(&self) -> Option<(usize, &[SeriesEntry])> {
+        let page = self.observed_page?;
+        Some(((page - 1) * self.page_size, self.batches.get(&page)?.as_slice()))
+    }
+
+    fn accept_page(&mut self, data: Page, episode: bool) -> Result<Option<Vec<SeriesEntry>>> {
+        let page = self.next();
+        if self.pages.page == 0 { self.page_size = data.page_size; }
+        else if data.page_size != self.page_size && !(page == self.pages.pages && data.rows.len() == data.page_size && data.page_size < self.page_size) {
+            return Err(Error::Response("series page size changed"));
+        }
+        let mut batch = Vec::new();
         let complete = self.pages.accept(data, |rows| {
-            for entry in rows.iter().filter_map(|row| series_entry(row, season.is_some())) {
-                if self.seen.insert(entry.id.clone()) { self.entries.push(entry); }
-            }
+            batch.extend(rows.iter().filter_map(|row| series_entry(row, episode)));
             Ok(())
         })?;
-        Ok(complete.then(|| std::mem::take(self).entries))
+        self.batches.insert(page, batch);
+        self.observed_page = (!(self.newest_first && page == 1 && !complete)).then_some(page);
+        if !complete { return Ok(None); }
+        let mut seen = HashSet::new();
+        // Commit in canonical provider order, never in network fetch order.
+        let batches = std::mem::take(&mut self.batches);
+        let entries = batches.into_values().flatten().filter(|entry| seen.insert(entry.id.clone())).collect();
+        let newest_first = self.newest_first;
+        *self = Self::with_order(newest_first);
+        Ok(Some(entries))
+    }
+
+    pub async fn advance(&mut self, portal: &mut Stalker, movie: &str, season: Option<&str>) -> Result<Option<Vec<SeriesEntry>>> {
+        if season == Some("") { return Err(Error::Configuration); }
+        let data = portal.series_page(movie, season, self.next()).await?;
+        self.accept_page(data, season.is_some())
+    }
+}
+
+#[cfg(test)]
+mod series_order_tests {
+    use super::*;
+
+    fn fixture_page(p: usize) -> Page {
+        Page {
+            rows: (0..2).map(|i| {
+                let id = (p - 1) * 2 + i + 1;
+                serde_json::json!({"id":id,"episode_id":id,"name":format!("Episode {id}"),"is_episode":true})
+            }).collect(),
+            total_items: 8, page_size: 2, reported_total: Some(8),
+        }
+    }
+
+    #[test]
+    fn newest_first_fetches_tail_and_preserves_canonical_order() {
+        for (newest, expected) in [(true, vec![1,4,3,2]), (false, vec![1,2,3,4])] {
+            let mut pages = SeriesPages::with_order(newest);
+            for (i, page) in expected.into_iter().enumerate() {
+                assert_eq!(pages.next(), page);
+                let result = pages.accept_page(fixture_page(page), true).unwrap();
+                if i == 3 {
+                    let entries = result.unwrap();
+                    assert_eq!(entries.into_iter().map(|e|e.id).collect::<Vec<_>>(), (1..=8).map(|i|i.to_string()).collect::<Vec<_>>());
+                    assert_eq!(pages.next(), 1);
+                } else {
+                    assert!(result.is_none());
+                    if newest && i == 0 { assert!(pages.observed_page().is_none()); }
+                    else { assert_eq!(pages.observed_page().unwrap().0, (page-1)*2); }
+                }
+            }
+        }
     }
 }
 
@@ -280,6 +427,7 @@ pub struct Stalker {
     initialized: bool,
     account_loaded: bool,
     channels: Option<Arc<Vec<Value>>>,
+    rate_limit_until: Arc<Mutex<Option<Instant>>>,
 }
 pub fn field(v: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|k| {
@@ -297,6 +445,11 @@ fn favorite_ids(v: Value) -> Result<BTreeSet<String>> {
             .filter(|id| numeric_id(id))
             .ok_or(Error::Response("favorite ID"))
     }).collect()
+}
+fn retry_after_seconds(value:&str)->Option<u64>{
+    let value=value.trim();
+    value.parse::<u64>().ok().or_else(||httpdate::parse_http_date(value).ok().map(|date|
+        date.duration_since(SystemTime::now()).unwrap_or_default().as_secs().saturating_add(1)))
 }
 fn encode(s: &str) -> String { utf8_percent_encode(s, COOKIE_ESCAPE).to_string() }
 fn authorization_failed(text: &str) -> bool {
@@ -458,7 +611,7 @@ impl Stalker {
         }
         config.endpoint = endpoint;
         let client = Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Error::Transport)?;
-        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, account_loaded: false, channels: None })
+        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, account_loaded: false, channels: None, rate_limit_until: Default::default() })
     }
 
     pub fn endpoint(&self) -> &Url {
@@ -480,6 +633,11 @@ impl Stalker {
         result
     }
     async fn call_inner(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
+        if let Some(until)=*self.rate_limit_until.lock().unwrap(){
+            if let Some(remaining)=until.checked_duration_since(Instant::now()){
+                return Err(Error::RateLimited(remaining.as_secs().saturating_add(1)));
+            }
+        }
         // Keep the Python reference's query-key order for API operations.
         let mut query = Vec::new();
         let mag_vod = matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list";
@@ -531,6 +689,12 @@ impl Stalker {
         if auth { r = r.bearer_auth(self.token.as_ref().ok_or(Error::Response("missing token"))?); }
         let response = r.send().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { return Err(Error::Unauthorized); }
+        let retry_after=response.headers().get("Retry-After").and_then(|h|h.to_str().ok()).and_then(retry_after_seconds);
+        if response.status()==StatusCode::TOO_MANY_REQUESTS || (response.status()==StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some()){
+            let seconds=retry_after.unwrap_or(60).clamp(1,86400);
+            *self.rate_limit_until.lock().unwrap()=Some(Instant::now()+Duration::from_secs(seconds));
+            return Err(Error::RateLimited(seconds));
+        }
         if response.status() != StatusCode::OK { return Err(Error::Http(response.status())); }
         let body = read_body(response).await?;
         let text = String::from_utf8_lossy(&body);
@@ -784,6 +948,15 @@ impl Stalker {
         if kind == Kind::Live {
             self.initialize().await?;
         }
+        if progress.validate_boundary {
+            let boundary=self.catalog_page(kind,category,progress.pages.page).await?;
+            if boundary.rows!=progress.pages.previous || boundary.reported_total!=progress.pages.total
+                || boundary.total_pages()!=progress.pages.pages {
+                return Err(Error::Response("catalog checkpoint changed"));
+            }
+            progress.validate_boundary=false;
+            return Ok(None);
+        }
         let cached = self.channels.as_ref().filter(|channels| {
             kind == Kind::Live && (category == "*" || channels.iter().any(|row| field(row, &["tv_genre_id"]).is_some()))
         });
@@ -795,18 +968,56 @@ impl Stalker {
             }).cloned().collect()
         } else {
             let page = self.catalog_page(kind, category, progress.pages.next()).await?;
+            // Without a reported total a VOD page is not a deletion-safe snapshot.
+            if kind!=Kind::Live && page.reported_total.is_none() {
+                return Err(Error::Response("catalog total missing"));
+            }
+            if kind!=Kind::Live {
+                if progress.staged&&page.total_items>MAX_STAGED_CATALOG_ROWS{return Err(Error::Response("catalog row budget exceeded"));}
+                for row in &page.rows {
+                    if !catalog_kind(row,kind){continue;}
+                    let id=catalog_id(row,kind).ok_or(Error::Response("catalog item identity missing"))?;
+                    if field(row,&["name","title"]).is_none(){return Err(Error::Response("catalog item title missing"));}
+                    // Identical overlapping rows are supported by existing portals.
+                    // Conflicting identities or a repeated whole page remain unsafe.
+                    let raw=row.to_string();
+                    let digest:[u8;32]=Sha256::digest(raw.as_bytes()).into();
+                    if progress.staged&&id.len()>512{return Err(Error::Response("catalog identity too long"));}
+                    match progress.seen.insert(id,digest){
+                        Some(old) if old!=digest=>return Err(Error::Response("catalog duplicate identity")),
+                        None if progress.staged=>{
+                            progress.staged_bytes=progress.staged_bytes.saturating_add(raw.len());
+                            if progress.seen.len()>MAX_STAGED_CATALOG_ROWS||progress.staged_bytes>MAX_STAGED_CATALOG_BYTES{
+                                return Err(Error::Response("catalog staging budget exceeded"));
+                            }
+                        }
+                        _=>{}
+                    }
+                }
+            }
+            let staged=progress.staged;
             if !progress.pages.accept(page, |rows| {
-                progress.rows.extend_from_slice(rows);
+                if !staged{progress.rows.extend_from_slice(rows);}
                 Ok(())
             })? { return Ok(None); }
-            std::mem::take(&mut progress.rows)
+            if staged{progress.last_catalog_rows(kind)}else{std::mem::take(&mut progress.rows)}
         };
         let mut seen = HashSet::new();
-        Ok(Some(rows.into_iter().filter(|row| {
-            catalog_kind(row, kind)
-                && field(row, &["name", "title"]).is_some()
-                && catalog_id(row, kind).is_some_and(|id| seen.insert(id))
-        }).collect()))
+        let mut valid=Vec::new();
+        for row in rows {
+            if !catalog_kind(&row,kind){continue;}
+            let Some(id)=catalog_id(&row,kind) else {
+                if kind!=Kind::Live {return Err(Error::Response("catalog item identity missing"));}
+                continue;
+            };
+            if field(&row,&["name","title"]).is_none() {
+                if kind!=Kind::Live {return Err(Error::Response("catalog item title missing"));}
+                continue;
+            }
+            if !seen.insert(id) {continue;}
+            valid.push(row);
+        }
+        Ok(Some(valid))
     }
 
     async fn ordered_rows(&mut self, module: &str, params: Params) -> Result<Vec<Value>> {

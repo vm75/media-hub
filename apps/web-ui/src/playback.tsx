@@ -7,7 +7,7 @@ import { isTv, usePlayback } from './platform';
 import { createSegmentSkipper, normalizeSegments } from './segments';
 import { Categories, useBrowse } from './library';
 import { matches, useSession } from './session';
-import { Artwork, Button, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, MaterialIcon, Meter, Row } from './ui';
+import { Artwork, Button, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, MaterialIcon, Meter, PlaybackProgress, Row } from './ui';
 
 function fullscreen(element: HTMLElement | null) {
   if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
@@ -40,8 +40,7 @@ type NativePlayback = NonNullable<ReturnType<typeof usePlayback>>;
 function PlaybackStatus({ native }: { native: NativePlayback }) {
   const { state, send } = native;
   if (state.status === 'error') return <div className="tv-status" role="alert">{state.error}<Button onClick={() => send({ type: 'retry' })}>Retry</Button></div>;
-  if (state.status === 'loading' || state.status === 'buffering') return <div className="tv-status" role="status">{state.status === 'loading' ? 'Opening stream…' : 'Buffering…'}</div>;
-  return null;
+  return <PlaybackProgress state={state} />;
 }
 
 function PlayOptions({ native }: { native: NativePlayback }) {

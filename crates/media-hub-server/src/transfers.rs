@@ -28,22 +28,30 @@ pub async fn maintain(app: Shared, grant: Grant) {
     let mut shutdown = app.shutdown.subscribe();
     let portal = app.portal(&grant);
     while !*shutdown.borrow() {
-        let result = tokio::time::timeout(Duration::from_secs(30),async {
-            let mut connection = portal.background_lock().await;
-            portal.connect(&mut connection,grant.profile).await
-        }).await;
-        if matches!(result, Ok(Ok(()))) {
-            if let Some(worker) = app.transfers.get(&grant.account) { worker.connected(portal.key.clone()); }
-            return;
+        if let Ok(bound)=app.bind_catalog(grant.clone()).await{
+            let result = tokio::time::timeout(Duration::from_secs(30),async {
+                let mut connection = portal.background_lock().await;
+                if !app.catalog_current(&bound){return Err("Portal changed".into());}
+                portal.connect(&mut connection,bound.catalog_profile()).await
+            }).await;
+            if let Some(worker)=app.transfers.get(&grant.account){
+                if matches!(result,Ok(Ok(())))&&app.catalog_current(&bound){worker.connected(bound.catalog_account().to_owned());}
+                else{worker.disconnected();}
+            }
         }
         tokio::select! { _ = tokio::time::sleep(Duration::from_secs(30)) => {}, _ = shutdown.changed() => return }
     }
 }
 
 pub(crate) async fn allow_saved(app:&App,grant:&Grant,id:i64)->Result<()> {
+    if !app.catalog_current(grant) { return Err(Error::missing()); }
+    saved_visible(app,grant,id).await
+}
+
+pub(crate) async fn saved_visible(app:&App,grant:&Grant,id:i64)->Result<()> {
     if !app.session_current(grant) { return Err(Error::missing()); }
     if grant.adult_session.is_some() { return Ok(()); }
-    let (account,profile)=(app.portal(grant).key.clone(),grant.profile);
+    let (account,profile)=(grant.catalog_account().to_owned(),grant.catalog_profile());
     let allowed=app.reads.run(move|db|{
         let job=db.transfer(&account,id)?;
         match job.target.channel_id() {
@@ -56,9 +64,9 @@ pub(crate) async fn allow_saved(app:&App,grant:&Grant,id:i64)->Result<()> {
 
 pub async fn list(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
-    let jobs = worker(&app,&grant)?.list(app.portal(&grant).key.clone()).await.map_err(|_|Error::internal())?;
+    let jobs = worker(&app,&grant)?.list(grant.catalog_account().to_owned()).await.map_err(|_|Error::internal())?;
     let jobs=if grant.adult_session.is_none(){
-        let profile=grant.profile;
+        let profile=grant.catalog_profile();
         app.reads.run(move|db|{
             let mut visible=Vec::new();
             for job in jobs {
@@ -99,25 +107,26 @@ pub async fn enqueue(State(app): State<Shared>, headers: HeaderMap, Json(q): Jso
     }
     let portal = app.portal(&grant);
     if let (Some(date), Some(program)) = (q.date, q.program) {
-        let scope = portal.archive_scope();
+        let scope=grant.catalog_scope().0.clone();
         let programme = media::archive_program(&app, &grant, &scope, &q.id, &date, &program).await?;
-        let id = worker.enqueue_catchup(portal.key.clone(), entry.item, date, programme)
+        let id = worker.enqueue_catchup(grant.catalog_account().to_owned(), entry.item, date, programme)
             .await.map_err(|_| Error::internal())?;
         app.events.publish(grant.account, None, "transfers");
         return Ok(Json(json!({"id":id})));
     }
     let mut connection = portal.lock().await?;
-    portal.connect(&mut connection,grant.profile).await.map_err(|_|Error::portal())?;
-    worker.connected(portal.key.clone());
-    let id = worker.enqueue(portal.key.clone(), Selection { entry, episode: None }).await.map_err(|_| Error::conflict())?;
+    if !app.catalog_current(&grant){return Err(Error::missing());}
+    portal.connect(&mut connection,grant.catalog_profile()).await.map_err(|_|Error::portal())?;
+    worker.connected(grant.catalog_account().to_owned());
+    let id = worker.enqueue(grant.catalog_account().to_owned(), Selection { entry, episode: None }).await.map_err(|_| Error::conflict())?;
     app.events.publish(grant.account, None, "transfers");
     Ok(Json(json!({"id":id})))
 }
 
 async fn enqueue_series(app: &Shared, grant: Grant, query: Enqueue, entry: Entry) -> Result<Json<Value>> {
     let movie = media::series_id(&entry);
-    let account = app.portal(&grant).key.clone();
-    let profile = grant.profile;
+    let account = grant.catalog_account().to_owned();
+    let profile = grant.catalog_profile();
     let cached_movie = movie.clone();
     let complete = app.reads.run(move |db| db.series_complete(profile, &cached_movie))
         .await.map_err(|_| Error::internal())?;
@@ -164,7 +173,7 @@ pub struct Change { action: Action }
 pub async fn change(State(app): State<Shared>, headers: HeaderMap, Path(id): Path<i64>, Json(q): Json<Change>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let worker = worker(&app,&grant)?;
-    let key = app.portal(&grant).key.clone();
+    let key = grant.catalog_account().to_owned();
     allow_saved(&app,&grant,id).await?;
     let result = match q.action { Action::Stop => worker.stop(key,id).await, Action::Retry => worker.retry(key,id).await };
     result.map_err(|_|Error::missing())?;
@@ -178,7 +187,7 @@ pub async fn remove(State(app): State<Shared>, headers: HeaderMap, Path(id): Pat
     let _guard = portal.saved_media.lock().await;
     allow_saved(&app,&grant,id).await?;
     if crate::sessions::saved_in_use(&app,&grant.account,id).await? { return Err(Error::busy()); }
-    worker(&app,&grant)?.remove(portal.key.clone(),id).await.map_err(|_|Error::conflict())?;
+    worker(&app,&grant)?.remove(grant.catalog_account().to_owned(),id).await.map_err(|_|Error::conflict())?;
     app.events.publish(grant.account,None,"transfers");
     Ok(Json(json!({"updated":true})))
 }

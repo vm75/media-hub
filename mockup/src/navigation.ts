@@ -308,11 +308,11 @@ export function useDirectionalFocus() {
           if (!destination) return move();
           const items = controls(destination);
           toolbarOrigins.set(destination, active as HTMLElement);
-          const target = destination.matches('.dates, .library-tabs')
+          const target = items.find(item => item.hasAttribute('data-browse-default')) ?? (destination.matches('.dates, .library-tabs')
             ? items.find(item => item.getAttribute('aria-pressed') === 'true') ?? items[0]
             : destination.matches('.heading')
               ? active?.closest('.guide') ? items[items.length - 1] : items[0]
-              : items[0];
+              : items[0]);
           move(target);
         }
 

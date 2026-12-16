@@ -5,14 +5,32 @@ mod personalization;
 mod parental;
 mod services;
 mod transfers;
+mod remote;
+mod remote_search;
+pub use remote_search::*;
+pub use remote::*;
 pub use epg::*;
 pub use personalization::*;
 pub use services::*;
 pub use transfers::*;
+/// The stable account owns logical profiles. Catalog namespaces never share
+/// provider IDs across identities. Legacy storage can be reused only when
+/// its ownership was established before a switch.
+pub fn catalog_namespace_prefix(account:&str)->String {
+    use sha2::{Digest,Sha256};
+    format!("catalog-v1/{:x}/",Sha256::digest(account.as_bytes()))
+}
+pub fn catalog_namespace(account:&str,identity:&str,legacy_owner:Option<&str>)->String{
+    if legacy_owner==Some(identity){account.to_owned()}else{format!("{}{identity}",catalog_namespace_prefix(account))}
+}
 pub struct Library {
     db: Connection,
     server_favorites: bool,
     adult_locked: bool,
+    window_digests: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,usize,String)>>>,
+    compact_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<CompactProjection>)>>>,
+    catchup_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<CatchupProjection>)>>>,
+    search_projections: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,std::sync::Arc<SearchProjection>)>>>,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -37,6 +55,46 @@ pub struct Category {
     pub id: String,
     pub name: String,
     pub hidden: bool,
+}
+pub const CATALOG_INDEX_LIMIT:u32=10_000;
+#[derive(Clone,Debug)]
+pub struct CatalogTitle {
+    pub id:String,
+    pub title:String,
+    pub channel_number:Option<i64>,
+}
+struct CompactProjection{
+    titles:std::sync::Arc<Vec<CatalogTitle>>,
+    allowed:HashSet<String>,
+    digest:String,
+    bounded:bool,
+}
+#[derive(Clone)]
+struct CatchupRow { rowid:i64,id:String,title:String,favorite:bool,channel_number:Option<i64> }
+struct CatchupProjection { rows:Vec<CatchupRow>,digest:String }
+struct SearchProjection { rowids:Vec<i64>,digest:String }
+
+// Length-prefix fields so arbitrary title/ID contents cannot collide at boundaries.
+fn hash_field(hash:&mut sha2::Sha256, value:&[u8]) {
+    use sha2::Digest;
+    hash.update((value.len() as u64).to_le_bytes());
+    hash.update(value);
+}
+pub struct CatalogSnapshot {
+    pub titles:std::sync::Arc<Vec<CatalogTitle>>,
+    pub digest:String,
+    pub rows:Vec<Entry>,
+    pub bounded:bool,
+    pub complete:bool,
+}
+#[derive(Debug)]
+pub struct CatalogCoverage{
+    pub available:u64,
+    pub complete:bool,
+    pub last_success:Option<i64>,
+    pub observed_rows:Option<u64>,
+    pub reported_rows:Option<u64>,
+    pub last_progress:Option<i64>,
 }
 pub struct CatalogCounts {
     pub all: u64,
@@ -139,7 +197,7 @@ impl Library {
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")?;
-        Ok(Self { db, server_favorites: true, adult_locked:false })
+        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()),compact_projections:Some(Default::default()),catchup_projections:Some(Default::default()),search_projections:Some(Default::default()) })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
         self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")
@@ -150,7 +208,7 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db, server_favorites: false, adult_locked:false })
+        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None,search_projections:None })
     }
     /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
@@ -170,6 +228,27 @@ impl Library {
             params![account, name],
             |r| r.get(0),
         )
+    }
+    pub fn establish_catalog_owner(&mut self,account:&str,known_identity:Option<&str>)->Result<Option<String>>{
+        // An explicit NULL means the old catalog is ambiguous and must never
+        // be attributed to whichever provider happens to be active later.
+        self.db.execute("INSERT OR IGNORE INTO catalog_legacy_owner VALUES(?1,?2)",params![account,known_identity])?;
+        self.db.query_row("SELECT identity FROM catalog_legacy_owner WHERE account=?1",[account],|r|r.get(0))
+    }
+    pub fn catalog_profile(&mut self,logical_account:&str,namespace:&str,logical:i64)->Result<i64>{
+        if self.profile_account(logical)?!=logical_account{return Err(rusqlite::Error::InvalidQuery);}
+        if namespace==logical_account{return Ok(logical);}
+        let tx=self.db.transaction()?;
+        let existing=tx.query_row("SELECT profile FROM catalog_profile_map WHERE logical_profile=?1 AND namespace=?2",params![logical,namespace],|r|r.get::<_,i64>(0)).optional()?;
+        let profile=if let Some(profile)=existing {profile}else{
+            let name=format!("catalog profile {logical}");
+            tx.execute("INSERT OR IGNORE INTO profiles(account,name) VALUES(?1,?2)",params![namespace,name])?;
+            let profile=tx.query_row("SELECT id FROM profiles WHERE account=?1 AND name=?2",params![namespace,name],|r|r.get::<_,i64>(0))?;
+            tx.execute("INSERT INTO catalog_profile_map VALUES(?1,?2,?3)",params![logical,namespace,profile])?;
+            profile
+        };
+        tx.commit()?;
+        Ok(profile)
     }
     pub fn profile_account(&self, profile: i64) -> Result<String> {
         self.db.query_row(
@@ -265,6 +344,56 @@ impl Library {
         tx.commit()?;
         Ok(categories)
     }
+    pub fn register_catalog_categories(&mut self,account:&str,scope:&str,profile:i64,kind:&str,names:Vec<(String,String)>)->Result<Vec<Category>>{
+        let rows=self.register_categories(account,profile,kind,names)?;
+        self.db.execute("INSERT INTO catalog_categories_refresh VALUES(?1,?2,?3,unixepoch()) ON CONFLICT(account,scope,kind) DO UPDATE SET fetched=excluded.fetched",params![account,scope,kind])?;
+        Ok(rows)
+    }
+    pub fn catalog_categories_fresh(&self,account:&str,scope:&str,kind:&str)->Result<bool>{
+        self.db.query_row("SELECT fetched>=unixepoch()-21600 FROM catalog_categories_refresh WHERE account=?1 AND scope=?2 AND kind=?3",
+            params![account,scope,kind],|r|r.get(0)).optional().map(|v|v.unwrap_or(false))
+    }
+    pub fn enabled_catalog_categories(&self,account:&str,kind:&str)->Result<Vec<String>>{
+        // Live categories also establish cross-category parental membership.
+        let mut stmt=self.db.prepare_cached("SELECT c.id FROM categories c WHERE c.account=?1 AND c.kind=?2 AND c.id!='*'
+            AND (?2='live' OR EXISTS(SELECT 1 FROM profiles p WHERE p.account=c.account AND NOT EXISTS(
+                SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.id)))
+            ORDER BY c.name COLLATE NOCASE,c.id")?;
+        let rows=stmt.query_map(params![account,kind],|r|r.get(0))?;
+        rows.collect()
+    }
+    pub fn prune_catalog_scans(&mut self)->Result<usize>{
+        // Only expired staging rows are removed, never published snapshots.
+        self.db.execute("DELETE FROM catalog_scan WHERE rowid IN(SELECT rowid FROM catalog_scan WHERE updated<unixepoch()-604800 ORDER BY updated LIMIT 64)",[])
+    }
+    pub fn catalog_scope_coverage(&self,profile:i64,scope:&str,kind:&str,category:Option<&str>)->Result<CatalogCoverage>{
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let counts=self.catalog_counts(profile,kind)?;
+        let (available,complete,last_success,observed_rows,reported_rows,last_progress)=if let Some(id)=category{
+            let success:Option<i64>=tx.query_row("SELECT updated FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3 AND complete=1",
+                params![account,kind,id],|r|r.get(0)).optional()?;
+            let progress:Option<(Option<u64>,Option<u64>,i64)>=tx.query_row(
+                "SELECT json_extract(checkpoint,'$.count'),json_extract(checkpoint,'$.total'),updated FROM catalog_scan
+                 WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 AND json_valid(checkpoint)",
+                params![account,scope,kind,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            let (observed,reported,last)=progress.map_or((None,None,None),|(o,r,t)|(o,r,Some(t)));
+            (counts.categories.get(id).copied().unwrap_or(0),success.is_some(),success,observed,reported,last)
+        }else{
+            let categories=self.cached_categories(profile,kind)?;
+            let visible:Vec<_>=categories.iter().filter(|c|!c.hidden).collect();
+            let mut complete=!visible.is_empty();
+            let mut earliest:Option<i64>=None;
+            for category in visible{
+                let success:Option<i64>=tx.query_row("SELECT updated FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3 AND complete=1",
+                    params![account,kind,category.id],|r|r.get(0)).optional()?;
+                if let Some(time)=success{earliest=Some(earliest.map_or(time,|old|old.min(time)));}else{complete=false;}
+            }
+            (counts.all,complete,if complete{earliest}else{None},None,None,None)
+        };
+        tx.commit()?;
+        Ok(CatalogCoverage{available,complete,last_success,observed_rows,reported_rows,last_progress})
+    }
     pub fn category_synced(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
         Ok(self
             .db
@@ -279,7 +408,7 @@ impl Library {
     /// A completed snapshot remains usable while automatic sync skips recent work.
     pub fn category_fresh(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
         self.db.query_row(
-            "SELECT complete AND updated >= unixepoch()-21600 FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            "SELECT complete AND updated >= unixepoch()-CASE WHEN kind='live' THEN 21600 ELSE 604800 END FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
             params![account, kind, category], |row| row.get(0),
         ).optional().map(|value| value.unwrap_or(false))
     }
@@ -292,6 +421,11 @@ impl Library {
         complete: bool,
     ) -> Result<()> {
         let tx = self.db.transaction()?;
+        Self::merge_category_tx(&tx,account,kind,category,items,complete)?;
+        tx.commit()
+    }
+    fn merge_category_tx(tx:&rusqlite::Transaction<'_>,account:&str,kind:&str,category:&str,
+        items:&[Item],complete:bool)->Result<()> {
         if complete {
             tx.execute(
                 "DELETE FROM catalog_order WHERE account=?1 AND kind=?2 AND category=?3",
@@ -323,6 +457,121 @@ impl Library {
             }
         }
         tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,?4,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=excluded.complete,updated=excluded.updated",params![account,kind,category,complete])?;
+        Ok(())
+    }
+    pub fn load_catalog_scan(&self,account:&str,scope:&str,kind:&str,category:&str)->Result<Option<(String,Vec<String>)>> {
+        let checkpoint=self.db.query_row("SELECT checkpoint FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 AND updated>=unixepoch()-604800",
+            params![account,scope,kind,category],|r|r.get::<_,String>(0)).optional()?;
+        let Some(checkpoint)=checkpoint else{return Ok(None)};
+        let mut stmt=self.db.prepare_cached("SELECT raw FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 ORDER BY rank,id")?;
+        let rows=stmt.query_map(params![account,scope,kind,category],|r|r.get(0))?.collect::<Result<Vec<String>>>()?;
+        Ok(Some((checkpoint,rows)))
+    }
+    pub fn load_catalog_scan_state(&self,account:&str,scope:&str,kind:&str,category:&str)
+        ->Result<Option<(String,std::collections::HashMap<String,[u8;32]>,usize)>>{
+        use sha2::{Digest,Sha256};
+        let checkpoint=self.db.query_row("SELECT checkpoint FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 AND updated>=unixepoch()-604800",
+            params![account,scope,kind,category],|r|r.get::<_,String>(0)).optional()?;
+        let Some(checkpoint)=checkpoint else{return Ok(None)};
+        let mut stmt=self.db.prepare_cached("SELECT id,raw FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4")?;
+        let mut rows=stmt.query(params![account,scope,kind,category])?;
+        let mut seen=std::collections::HashMap::new();
+        let mut bytes=0usize;
+        while let Some(row)=rows.next()?{
+            let id:String=row.get(0)?;
+            let raw=row.get_ref(1)?.as_str()?;
+            bytes=bytes.saturating_add(raw.len());
+            if seen.len()>=250_000||bytes>256*1024*1024||id.len()>512{return Ok(None);}
+            seen.insert(id,Sha256::digest(raw.as_bytes()).into());
+        }
+        Ok(Some((checkpoint,seen,bytes)))
+    }
+    pub fn discard_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str)->Result<()> {
+        let tx=self.db.transaction()?;
+        tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.commit()
+    }
+    /// Save a page and its continuation together. A warm snapshot is never partially overwritten.
+    pub fn save_catalog_scan_page(&mut self,account:&str,scope:&str,kind:&str,category:&str,checkpoint:&str,items:&[Item])->Result<bool> {
+        let tx=self.db.transaction()?;
+        let warm:bool=tx.query_row("SELECT complete FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3",
+            params![account,kind,category],|r|r.get(0)).optional()?.unwrap_or(false);
+        tx.execute("INSERT INTO catalog_scan VALUES(?1,?2,?3,?4,?5,unixepoch()) ON CONFLICT(account,scope,kind,category) DO UPDATE SET checkpoint=excluded.checkpoint,updated=excluded.updated",
+            params![account,scope,kind,category,checkpoint])?;
+        let start:i64=tx.query_row("SELECT COALESCE(MAX(rank)+1,0) FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",
+            params![account,scope,kind,category],|r|r.get(0))?;
+        for (i,item) in items.iter().enumerate(){
+            if item.kind!=kind{return Err(rusqlite::Error::InvalidQuery);}
+            tx.execute("INSERT OR IGNORE INTO catalog_scan_rows VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![account,scope,kind,category,item.id,start+i as i64,item.raw])?;
+            if !warm && kind!="live" {
+                tx.execute("INSERT OR IGNORE INTO media(account,kind,id,parent,title,raw,added) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![account,kind,item.id,item.parent,item.title,item.raw,item.added])?;
+                tx.execute("INSERT OR IGNORE INTO membership VALUES(?1,?2,?3,?4)",params![account,kind,item.id,category])?;
+            }
+        }
+        if !warm && kind!="live" {
+            tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,0,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET updated=excluded.updated",
+                params![account,kind,category])?;
+        }
+        tx.commit()?;
+        Ok(!warm && kind!="live" && !items.is_empty())
+    }
+    pub fn catalog_has_overlaps(&self,account:&str,kind:&str,category:&str,items:&[Item])->Result<bool> {
+        let ids=serde_json::to_string(&items.iter().map(|i|&i.id).collect::<Vec<_>>()).map_err(|_|rusqlite::Error::InvalidQuery)?;
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM json_each(?4) j JOIN membership m
+            ON m.account=?1 AND m.kind=?2 AND m.id=j.value WHERE m.category<>?3)",
+            params![account,kind,category,ids],|r|r.get(0))
+    }
+    /// Append the validated terminal page, then reconcile in a single write
+    /// transaction. Decode one staged observation at a time instead of
+    /// materializing the entire category in the server process.
+    pub fn finish_staged_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str,
+        last:&[Item],decode:impl Fn(&str)->Option<Item>)->Result<(usize,bool)>{
+        let tx=self.db.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO catalog_scan VALUES(?1,?2,?3,?4,'',unixepoch())",params![account,scope,kind,category])?;
+        let start:i64=tx.query_row("SELECT COALESCE(MAX(rank)+1,0) FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",
+            params![account,scope,kind,category],|r|r.get(0))?;
+        for (i,item) in last.iter().enumerate(){
+            if item.kind!=kind{return Err(rusqlite::Error::InvalidQuery);}
+            tx.execute("INSERT OR IGNORE INTO catalog_scan_rows VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                params![account,scope,kind,category,item.id,start+i as i64,item.raw])?;
+        }
+        let overlap=tx.query_row("SELECT EXISTS(SELECT 1 FROM catalog_scan_rows s JOIN membership m
+            ON m.account=s.account AND m.kind=s.kind AND m.id=s.id WHERE s.account=?1 AND s.scope=?2 AND s.kind=?3 AND s.category=?4 AND m.category<>?4)",
+            params![account,scope,kind,category],|r|r.get::<_,bool>(0))?;
+        tx.execute("DELETE FROM catalog_order WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;
+        tx.execute("DELETE FROM membership WHERE account=?1 AND kind=?2 AND category=?3",params![account,kind,category])?;
+        let count={
+            let mut stmt=tx.prepare_cached("SELECT id,raw FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 ORDER BY rank,id")?;
+            let mut rows=stmt.query(params![account,scope,kind,category])?;
+            let mut upsert=tx.prepare_cached(UPSERT_MEDIA)?;
+            let mut membership=tx.prepare_cached("INSERT INTO membership VALUES(?1,?2,?3,?4)")?;
+            let mut order=tx.prepare_cached("INSERT INTO catalog_order VALUES(?1,?2,?3,?4,?5)")?;
+            let mut rank=0usize;
+            while let Some(row)=rows.next()?{
+                let id=row.get_ref(0)?.as_str()?;
+                let raw=row.get_ref(1)?.as_str()?;
+                let item=decode(raw).filter(|i|i.kind==kind&&i.id==id).ok_or(rusqlite::Error::InvalidQuery)?;
+                upsert.execute(params![account,kind,item.id,item.parent,item.title,item.raw,item.added])?;
+                membership.execute(params![account,kind,id,category])?;
+                order.execute(params![account,kind,category,id,rank as i64])?;
+                rank+=1;
+            }
+            rank
+        };
+        tx.execute("INSERT INTO sync_state VALUES(?1,?2,?3,1,unixepoch()) ON CONFLICT(account,kind,category) DO UPDATE SET complete=1,updated=excluded.updated",params![account,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.commit()?;
+        Ok((count,overlap))
+    }
+    pub fn finish_catalog_scan(&mut self,account:&str,scope:&str,kind:&str,category:&str,items:&[Item])->Result<()> {
+        let tx=self.db.transaction()?;
+        Self::merge_category_tx(&tx,account,kind,category,items,true)?;
+        tx.execute("DELETE FROM catalog_scan_rows WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
+        tx.execute("DELETE FROM catalog_scan WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4",params![account,scope,kind,category])?;
         tx.commit()
     }
     pub fn exclude(&self, profile: i64, kind: &str, category: &str, hide: bool) -> Result<()> {
@@ -506,10 +755,8 @@ impl Library {
     }
     /// Browse ordered IDs first, then hydrate only the requested page. In
     /// particular, do not calculate series watch completion for the full catalog.
-    pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
-                          limit:u32, offset:u32, order:impl Into<BrowseOrder>, pin_favorites:bool) -> Result<Vec<Entry>> {
-        let account=self.profile_account(profile)?;
-        let order=order.into();
+    fn server_catalog_sql(&self, kind:&str, category:Option<&str>, order:BrowseOrder,
+                          pin_favorites:bool, compact:bool) -> Result<String> {
         let sort=order.fallback;
         let (played,join,recency)=order.recency(Some(kind),"?4")?;
         let visible_membership = visible_membership("?4");
@@ -547,19 +794,31 @@ impl Library {
             (String::new(), "SELECT * FROM regular", "", "")
         };
         let outer_priority=if pin_favorites {"page.priority DESC,"}else{""};
-        let sql=format!("WITH {played}{prefix}
+        let projection=if compact {
+            format!("SELECT m.id,m.title,CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
+                FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id")
+        } else {
+            format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),
+                CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
+                FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
+                LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
+                LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id",series_watched_sql("?4"))
+        };
+        Ok(format!("WITH {played}{prefix}
           regular AS MATERIALIZED (
             SELECT {recency} AS last_play,m.id,m.title,{BROWSE_UPDATED} AS updated,{number} AS channel_number,{missing} AS number_missing,0 AS priority FROM {regular_source} {join}
             WHERE {matches} {category_constraint} {exclude_favorites}
             ORDER BY {recent}{media_order} LIMIT (?6+?7)),
           page AS MATERIALIZED (
             {page_source} ORDER BY {priority_order}{recent}{page_order} LIMIT ?6 OFFSET ?7)
-            SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),
-              CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
-            FROM page CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=page.id
-            LEFT JOIN favorites f ON f.profile=?4 AND f.kind=m.kind AND f.id=m.id
-            LEFT JOIN watch w ON w.profile=?4 AND w.kind=m.kind AND w.id=m.id
-            ORDER BY {outer_priority}{recent}{outer_order}",series_watched_sql("?4"));
+            {projection}
+            ORDER BY {outer_priority}{recent}{outer_order}"))
+    }
+
+    pub fn server_catalog(&self, profile:i64, kind:&str, category:Option<&str>, filter:&str,
+                          limit:u32, offset:u32, order:impl Into<BrowseOrder>, pin_favorites:bool) -> Result<Vec<Entry>> {
+        let account=self.profile_account(profile)?;
+        let sql=self.server_catalog_sql(kind,category,order.into(),pin_favorites,false)?;
         let mut stmt=self.db.prepare_cached(&sql)?;
         let rows=stmt.query_map(params![account,kind,category,profile,filter,limit,offset],|r|Ok(Entry{
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
@@ -567,6 +826,237 @@ impl Library {
         }))?;
         rows.collect()
     }
+
+    /// Read a catch-up page without materializing rich rows for the full live catalog.
+    pub fn server_catchup_window(&self, profile:i64, scope:&str, offset:usize, limit:usize,
+        anchor:Option<&str>) -> Result<(Vec<Entry>,usize,String,usize,Option<usize>)> {
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let data_version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([profile,scope,self.adult_locked]).to_string();
+        let cached=self.catchup_projections.as_ref().and_then(|cache|{
+            let mut cache=cache.borrow_mut();
+            cache.retain(|(version,_,_)|*version==data_version);
+            if before==data_version {cache.iter().find(|(_,cached_key,_)|cached_key==&key).map(|(_,_,rows)|rows.clone())} else {None}
+        });
+        let was_cached=cached.is_some();
+        let adult=self.adult_item_visible_sql();
+        let membership=visible_membership("p.id");
+        let projection=if let Some(hit)=cached { hit } else {
+            // Match the provider's flag semantics; absent/null flags are false.
+            // Duration is parsed as an unsigned integer rather than SQLite's
+            // permissive CAST (which would accept e.g. "3days").
+            let sql=format!("SELECT m.rowid,m.id,m.title,
+                CASE WHEN json_valid(m.raw) THEN COALESCE(
+                    lower(CAST(json_extract(m.raw,'$.archive') AS TEXT)) IN ('1','true') OR
+                    lower(CAST(json_extract(m.raw,'$.enable_tv_archive') AS TEXT)) IN ('1','true') OR
+                    lower(CAST(json_extract(m.raw,'$.tv_archive') AS TEXT)) IN ('1','true') OR
+                    lower(CAST(json_extract(m.raw,'$.has_archive') AS TEXT)) IN ('1','true'),0) ELSE 0 END,
+                CASE WHEN json_valid(m.raw) THEN
+                    CASE WHEN json_type(m.raw,'$.tv_archive_duration') IN ('integer','text')
+                    THEN CAST(json_extract(m.raw,'$.tv_archive_duration') AS TEXT) END END,
+                (f.id IS NOT NULL),{CHANNEL_NUMBER}
+                FROM profiles p JOIN media m ON m.account=p.account AND m.kind='live'
+                LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+                WHERE p.id=?1 AND {adult} AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
+                    AND c.kind=m.kind AND c.id=m.id AND {membership})
+                AND NOT EXISTS(SELECT 1 FROM archive_availability a WHERE a.scope=?2 AND a.channel=m.id AND a.available=0)
+                ORDER BY (f.id IS NOT NULL) DESC,({CHANNEL_NUMBER}) IS NULL,{CHANNEL_NUMBER},m.id");
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut records=stmt.query(params![profile,scope])?;
+            let mut rows=Vec::new();
+            use sha2::{Digest,Sha256};
+            let mut digest=Sha256::new();
+            hash_field(&mut digest,key.as_bytes());
+            while let Some(r)=records.next()? {
+                let advertised:bool=r.get(3)?;
+                let duration:Option<String>=r.get(4)?;
+                if !advertised && !duration.as_deref().and_then(|v|v.parse::<u64>().ok()).is_some_and(|v|v>0) {continue;}
+                let row=CatchupRow{rowid:r.get(0)?,id:r.get(1)?,title:r.get(2)?,favorite:r.get(5)?,channel_number:r.get(6)?};
+                hash_field(&mut digest,row.id.as_bytes());
+                hash_field(&mut digest,row.title.as_bytes());
+                digest.update([u8::from(row.favorite)]);
+                digest.update(row.channel_number.unwrap_or(0).to_le_bytes());
+                rows.push(row);
+            }
+            std::sync::Arc::new(CatchupProjection{rows,digest:format!("{:x}",digest.finalize())})
+        };
+        let rows=&projection.rows;
+        let anchor=anchor.and_then(|id|rows.iter().position(|r|r.id==id));
+        let offset=anchor.map_or(offset,|i|i/limit.max(1)*limit.max(1));
+        let total=rows.len();
+        let mut entries=Vec::with_capacity(limit.min(total.saturating_sub(offset)));
+        for r in rows.iter().skip(offset).take(limit) {
+            let (parent,raw,added):(Option<String>,String,Option<i64>)=tx.query_row(
+                "SELECT parent,raw,added FROM media WHERE rowid=?1",[r.rowid],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+            entries.push(Entry{item:Item{id:r.id.clone(),kind:"live".into(),parent,title:r.title.clone(),raw,added},favorite:r.favorite,watched:false,position:0,portal_favorite:false,channel_number:r.channel_number});
+        }
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==data_version&&data_version==after&&!was_cached {
+            if let Some(cache)=&self.catchup_projections {
+                let mut cache=cache.borrow_mut();
+                cache.push_back((data_version,key,projection.clone()));
+                while cache.len()>4 {cache.pop_front();}
+            }
+        }
+        Ok((entries,total,projection.digest.clone(),offset,anchor))
+    }
+    fn ordered_digest(&self,sql:&str,parameters:impl rusqlite::Params)->Result<(usize,String)>{
+        use sha2::{Digest,Sha256};
+        let mut stmt=self.db.prepare_cached(sql)?;
+        let mut rows=stmt.query(parameters)?;
+        let mut digest=Sha256::new();let mut total=0;
+        while let Some(row)=rows.next()?{
+            let id:String=row.get(0)?;let kind:String=row.get(1)?;let title:String=row.get(2)?;
+            digest.update(serde_json::json!([kind,id,title]).to_string().as_bytes());digest.update(b"\n");total+=1;
+        }
+        Ok((total,format!("{:x}",digest.finalize())))
+    }
+    fn projected_window(&self,profile:i64,key:String,project:impl FnOnce()->Result<(usize,String)>,
+        hydrate:impl FnOnce()->Result<Vec<Entry>>)->Result<(Vec<Entry>,usize,String)>{
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let key=serde_json::json!([account,profile,self.adult_locked,key]).to_string();
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let cached=self.window_digests.as_ref().and_then(|cache|{
+            let cache=cache.borrow();
+            cache.iter().find(|(v,k,_,_)|*v==version&&before==version&&k==&key).map(|(_,_,n,d)|(*n,d.clone()))
+        });
+        let (total,digest)=match cached{Some(hit)=>hit,None=>project()?};
+        let rows=hydrate()?;
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after{
+            if let Some(cache)=&self.window_digests{
+                let mut cache=cache.borrow_mut();cache.retain(|(v,k,_,_)|*v==version&&k!=&key);
+                cache.push_back((version,key.clone(),total,digest.clone()));while cache.len()>16{cache.pop_front();}
+            }
+        }
+        use sha2::{Digest,Sha256};
+        Ok((rows,total,format!("{:x}",Sha256::digest(serde_json::json!([key,digest]).to_string()))))
+    }
+
+    /// Random-access rich window for catalogs exceeding the client index budget.
+    /// Hash the ordered compact projection without retaining a full title array.
+    /// A read-only connection may reuse that digest within the same SQLite data
+    /// version; the memory/writer path always computes it from the transaction.
+    pub fn server_catalog_window(&self,profile:i64,kind:&str,category:Option<&str>,filter:&str,
+        limit:u32,offset:u32,order:BrowseOrder,pin_favorites:bool)->Result<(Vec<Entry>,usize,String)>{
+        use sha2::{Digest,Sha256};
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([account,profile,kind,category,filter,format!("{order:?}"),pin_favorites,self.adult_locked]).to_string();
+        let cached=self.window_digests.as_ref().and_then(|cache|{
+            let cache=cache.borrow();
+            cache.iter().find(|(v,k,_,_)|*v==version&&version==before&&k==&key).map(|(_,_,n,d)|(*n,d.clone()))
+        });
+        let (total,digest)=if let Some(hit)=cached{hit}else{
+            let sql=self.server_catalog_sql(kind,category,order,pin_favorites,true)?;
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut rows=stmt.query(params![account,kind,category,profile,filter,u32::MAX,0])?;
+            let mut digest=Sha256::new();
+            digest.update(key.as_bytes());
+            let mut total=0usize;
+            while let Some(row)=rows.next()?{
+                let id:String=row.get(0)?;
+                let title:String=row.get(1)?;
+                let number:Option<i64>=row.get(2)?;
+                digest.update(serde_json::json!([id,title,number]).to_string().as_bytes());
+                digest.update(b"\n");
+                total+=1;
+            }
+            (total,format!("{:x}",digest.finalize()))
+        };
+        let rows=self.server_catalog(profile,kind,category,filter,limit,offset,order,pin_favorites)?;
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after{
+            if let Some(cache)=&self.window_digests{
+                let mut cache=cache.borrow_mut();
+                cache.retain(|(v,k,_,_)|*v==version&&k!=&key);
+                cache.push_back((version,key,total,digest.clone()));
+                while cache.len()>16{cache.pop_front();}
+            }
+        }
+        Ok((rows,total,digest))
+    }
+
+    /// Compact title projection and optional ordered hydration, in one read transaction.
+    /// IDs must occur in the authorized title projection; callers cannot broaden its scope.
+    pub fn server_catalog_snapshot(&self, profile:i64, kind:&str, category:Option<&str>, order:BrowseOrder,
+        pin_favorites:bool, ids:Option<&[String]>) -> Result<Option<CatalogSnapshot>> {
+        use sha2::{Digest,Sha256};
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([account,profile,kind,category,format!("{order:?}"),pin_favorites,self.adult_locked]).to_string();
+        let cached=self.compact_projections.as_ref().and_then(|cache|{
+            let cache=cache.borrow();
+            cache.iter().find(|(v,k,_)|*v==version&&version==before&&k==&key).map(|(_,_,p)|p.clone())
+        });
+        let projection=if let Some(hit)=cached{hit}else{
+            let sql=self.server_catalog_sql(kind,category,order,pin_favorites,true)?;
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut rows=stmt.query(params![account,kind,category,profile,"",CATALOG_INDEX_LIMIT+1,0])?;
+            let mut titles=Vec::new();let mut allowed=HashSet::new();let mut digest=Sha256::new();let mut bytes=0usize;
+            let mut bounded=true;
+            while let Some(row)=rows.next()?{
+                let title=CatalogTitle{id:row.get(0)?,title:row.get(1)?,channel_number:row.get(2)?};
+                let encoded=serde_json::json!([title.id,title.title,title.channel_number]).to_string();
+                bytes=bytes.saturating_add(encoded.len()+48);
+                if titles.len()>=CATALOG_INDEX_LIMIT as usize||bytes>2*1024*1024{bounded=false;break;}
+                digest.update(encoded.as_bytes());digest.update(b"\n");
+                allowed.insert(title.id.clone());titles.push(title);
+            }
+            if !bounded{titles.clear();allowed.clear();}
+            std::sync::Arc::new(CompactProjection{titles:std::sync::Arc::new(titles),allowed,digest:format!("{:x}",digest.finalize()),bounded})
+        };
+        let bounded=projection.bounded;
+        let complete=if let Some(category)=category {
+            self.category_synced(&account,kind,category)?
+        } else {
+            let categories=self.cached_categories(profile,kind)?;
+            let mut visible=categories.iter().filter(|c|!c.hidden).peekable();
+            let mut complete=visible.peek().is_some();
+            for c in visible { complete &= self.category_synced(&account,kind,&c.id)?; }
+            complete
+        };
+        let mut rows=Vec::new();
+        if let Some(ids)=ids {
+            if !bounded {return Ok(None);}
+            let mut seen=HashSet::new();
+            if ids.iter().any(|id|!projection.allowed.contains(id)||!seen.insert(id.as_str())) {return Ok(None);}
+            let sql=format!("SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),
+                CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
+                FROM json_each(?4) requested
+                CROSS JOIN media m ON m.account=?1 AND m.kind=?2 AND m.id=requested.value
+                LEFT JOIN favorites f ON f.profile=?3 AND f.kind=m.kind AND f.id=m.id
+                LEFT JOIN watch w ON w.profile=?3 AND w.kind=m.kind AND w.id=m.id
+                ORDER BY CAST(requested.key AS INTEGER)",series_watched_sql("?3"));
+            let mut stmt=self.db.prepare_cached(&sql)?;
+            rows=stmt.query_map(params![account,kind,profile,serde_json::json!(ids).to_string()],|r|Ok(Entry{
+                item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
+                favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:false,channel_number:r.get(9)?
+            }))?.collect::<Result<_>>()?;
+        }
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after{
+            if let Some(cache)=&self.compact_projections{
+                let mut cache=cache.borrow_mut();
+                cache.retain(|(v,k,_)|*v==version&&k!=&key);
+                cache.push_back((version,key,projection.clone()));
+                while cache.len()>4{cache.pop_front();}
+            }
+        }
+        Ok(Some(CatalogSnapshot{titles:projection.titles.clone(),digest:projection.digest.clone(),rows,bounded,complete}))
+    }
+
     pub fn entry(&self, profile: i64, kind: &str, id: &str) -> Result<Option<Entry>> {
         let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let watched = series_watched_sql("p.id");
@@ -649,6 +1139,63 @@ fn set_exclusion(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_catalog_index_and_literal_search_respect_scope() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("portal","Default").unwrap();
+        let other=db.profile("other","Default").unwrap();
+        db.category("portal","movie","a","Movies").unwrap();
+        db.category("portal","movie","b","Hidden").unwrap();
+        let item=|id:String,title:String|Item{id,kind:"movie".into(),parent:None,title,raw:"{}".into(),added:None};
+        let items=(0..6000).map(|i|item(format!("{i:05}"),format!("Movie {i:05}"))).collect::<Vec<_>>();
+        db.merge_category("portal","movie","a",&items,true).unwrap();
+        db.merge_category("portal","movie","b",&[item("hidden".into(),"Movie 05999 hidden".into())],true).unwrap();
+        db.exclude(p,"movie","b",true).unwrap();
+        let order=BrowseSort::Name.into();
+        let index=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert!(index.bounded && index.complete);
+        assert_eq!(index.titles.len(),6000);
+        assert_eq!(index.titles.last().unwrap().id,"05999");
+        let ids=vec!["05999".into(),"00000".into()];
+        let batch=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,Some(&ids)).unwrap().unwrap();
+        assert_eq!(batch.rows.iter().map(|r|r.item.id.as_str()).collect::<Vec<_>>(),["05999","00000"]);
+        assert!(db.server_catalog_snapshot(p,"movie",None,order,false,Some(&["hidden".into()])).unwrap().is_none());
+        assert!(db.server_catalog_snapshot(other,"movie",None,order,false,Some(&ids)).unwrap().is_none());
+        assert!(db.server_catalog_snapshot(p,"movie",None,order,false,Some(&["00000".into(),"00000".into()])).unwrap().is_none());
+        let found=db.search(p,"05999",20,0).unwrap();
+        assert_eq!(found.len(),1);
+        assert_eq!(found[0].item.id,"05999");
+        db.cache_metadata("portal","movie","00000",r#"{"description":"unique metadata"}"#).unwrap();
+        assert_eq!(db.search(p,"unique metadata",20,0).unwrap()[0].item.id,"00000");
+        assert!(db.search(other,"Movie",20,0).unwrap().is_empty());
+        assert!(db.search(p,"xyz \"OR\"",20,0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn cold_catalog_pages_publish_and_warm_pages_stage_until_finish() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("portal","Default").unwrap();
+        db.category("portal","movie","a","Movies").unwrap();
+        let item=|id:&str|Item{id:id.into(),kind:"movie".into(),parent:None,title:id.into(),raw:format!(r#"{{"id":"{id}"}}"#),added:None};
+        assert!(db.save_catalog_scan_page("portal","scope","movie","a","checkpoint",&[item("first")]).unwrap());
+        assert!(!db.category_synced("portal","movie","a").unwrap());
+        assert_eq!(db.load_catalog_scan("portal","scope","movie","a").unwrap().unwrap().0,"checkpoint");
+        let order=BrowseSort::Name.into();
+        let cold=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert_eq!(cold.titles.len(),1);
+        assert!(!cold.complete);
+        db.finish_catalog_scan("portal","scope","movie","a",&[item("first"),item("second")]).unwrap();
+        assert!(db.category_synced("portal","movie","a").unwrap());
+        assert!(db.load_catalog_scan("portal","scope","movie","a").unwrap().is_none());
+        assert!(!db.save_catalog_scan_page("portal","scope","movie","a","next",&[item("third")]).unwrap());
+        let warm=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert!(warm.complete);
+        assert_eq!(warm.titles.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["first","second"]);
+        db.finish_catalog_scan("portal","scope","movie","a",&[item("third")]).unwrap();
+        let done=db.server_catalog_snapshot(p,"movie",Some("a"),order,false,None).unwrap().unwrap();
+        assert_eq!(done.titles.iter().map(|r|r.id.as_str()).collect::<Vec<_>>(),["third"]);
+    }
 
     #[test]
     fn catalog_counts_deduplicate_memberships_and_respect_the_selected_profile() {
@@ -908,5 +1455,61 @@ mod tests {
         l.merge_category("account", "movie", "two", &[], false)
             .unwrap();
         assert_eq!(q(&l, b).len(), 1);
+    }
+
+    #[test]
+    fn catchup_window_filters_visibility_before_paging_and_hydrates_only_page() {
+        let mut db=Library::memory().unwrap();
+        let profile=db.profile("account","Default").unwrap();
+        db.category("account","live","news","News").unwrap();
+        db.category("account","live","adult","Adult").unwrap();
+        let rows=(1..=3).map(|n|Item{id:n.to_string(),kind:"live".into(),parent:None,
+            title:format!("Channel {n}"),raw:serde_json::json!({"archive":n!=3,"number":n,"censored":n==2}).to_string(),added:None}).collect::<Vec<_>>();
+        db.merge_category("account","live","news",&rows,true).unwrap();
+        db.merge_category("account","live","adult",&[],true).unwrap();
+        db.exclude(profile,"live","adult",true).unwrap();
+        db.set_archive_availability("scope","3",false).unwrap();
+        let extra=[("4","{}"),("5",r#"{"archive":false}"#),("6",r#"{"tv_archive_duration":"3days"}"#),("7",r#"{"archive":null}"#),("8",r#"{"tv_archive_duration":"2"}"#),("9",r#"{"archive":"TRUE"}"#)];
+        let mut all=rows.clone();
+        all.extend(extra.into_iter().map(|(id,raw)|Item{id:id.into(),kind:"live".into(),parent:None,title:id.into(),raw:raw.into(),added:None}));
+        db.merge_category("account","live","news",&all,true).unwrap();
+        let locked=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_eq!(locked.1,3);
+        assert_eq!(locked.0[0].item.id,"1");
+        let unlocked=db.with_parental_lock(false,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_eq!(unlocked.1,4);
+        let all=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,10,None)).unwrap();
+        assert_eq!(all.0.iter().map(|r|r.item.id.as_str()).collect::<Vec<_>>(),vec!["1","8","9"]);
+        db.category("account","movie","other","Other").unwrap();
+        let unchanged=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_eq!(locked.2,unchanged.2);
+        db.set_archive_availability("scope","8",false).unwrap();
+        let changed=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        assert_ne!(locked.2,changed.2);
+        assert_eq!(unlocked.0.len(),1);
+    }
+}
+
+#[cfg(test)]
+mod catalog_namespace_tests {
+    use super::*;
+    #[test]
+    fn provider_profiles_preserve_identity_and_do_not_share_state() {
+        let mut db=Library::open(":memory:").unwrap();
+        let p=db.profile("logical","Default").unwrap();
+        let owner=db.establish_catalog_owner("logical",Some("a")).unwrap();
+        assert_eq!(owner.as_deref(),Some("a"));
+        let a=catalog_namespace("logical","a",owner.as_deref());
+        let b=catalog_namespace("logical","b",owner.as_deref());
+        assert_ne!(a,b);
+        let pa=db.catalog_profile("logical",&a,p).unwrap();
+        let pb=db.catalog_profile("logical",&b,p).unwrap();
+        assert_eq!(pa,p);
+        assert_ne!(pa,pb);
+        assert_eq!(db.catalog_profile("logical",&b,p).unwrap(),pb);
+        assert_eq!(db.profile_account(pb).unwrap(),b);
+        assert_eq!(db.establish_catalog_owner("logical",Some("b")).unwrap(),owner);
+        assert_eq!(db.establish_catalog_owner("ambiguous",None).unwrap(),None);
+        assert_eq!(db.establish_catalog_owner("ambiguous",Some("a")).unwrap(),None);
     }
 }

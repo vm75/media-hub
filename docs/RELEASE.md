@@ -31,8 +31,8 @@ The last three commands prompt for values. Do not put these secrets in .env, Git
 After accepting A5.5, choose the intended release version. For the first 0.1.0 release, if unused, no bump is necessary. For later releases, e.g. 0.2.0:
 
 ```sh
-python3 scripts/version.py --set 0.2.0
-python3 scripts/version.py --check
+uv run --no-project python scripts/version.py --set 0.2.0
+uv run --no-project python scripts/version.py --check
 git diff
 ```
 
@@ -41,13 +41,13 @@ The helper synchronizes Rust, Python, web/mockup manifests and lockfiles and And
 ```sh
 git switch main
 git pull --ff-only
-python3 scripts/version.py --check
+uv run --no-project python scripts/version.py --check
 version="$(cat VERSION)"
 git tag -a "v$version" -m "Media Hub v$version"
 git push origin "v$version"
 ```
 
-A pushed stable version tag matching VERSION triggers the release workflow. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
+A pushed stable version tag matching VERSION triggers the release workflow. If the tag is created by automation using GITHUB_TOKEN, explicitly dispatch the workflow on that existing tag (`gh workflow run publish-image.yml --ref v0.2.0`, substituting the intended tag). Dispatch on a branch cannot publish. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
 - ghcr.io/vm75/media-hub and docker.io/vm75/media-hub: exact version, v-prefixed version, latest, and full commit SHA tags (Linux amd64).
 - GitHub Releases: `media-hub-vMAJOR.MINOR.PATCH-armeabi-v7a.apk`, `media-hub-vMAJOR.MINOR.PATCH-arm64-v8a.apk`, and their `.sha256` files.
 

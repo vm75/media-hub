@@ -6,6 +6,9 @@ test.beforeEach(async ({ page }) => {
     const w = window as any;
     const requests: any[] = [], commands: any[] = [];
     let favorite = false;
+    let remoteStatus = { enabled: false, connected: false, name: 'Living Room', boot: false,
+      backgroundLaunch: false, deviceId: '', pendingRevocations: [] as string[] };
+    let holdRemote = false;
     const profiles: any[] = JSON.parse(localStorage.getItem('test-profiles') ?? 'null') ??
       [{ id: 1, account: 'test', client: 'tv', name: 'Test profile', default: true }];
     let hidden = false;
@@ -41,7 +44,7 @@ test.beforeEach(async ({ page }) => {
     ];
     const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1' };
-    w.a3Test = { requests, commands, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
+    w.a3Test = { requests, commands, holdRemote() { holdRemote = true; }, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
       requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
         status: 'playing', positionMs: 47000, durationMs: 100000, bufferedMs: 50000,
@@ -73,6 +76,23 @@ test.beforeEach(async ({ page }) => {
           data: JSON.stringify({ requestId: request.requestId, error: 'No compatible YouTube app' })
         }))); return;
       }
+      if (request.type === 'remoteStatus' || request.type === 'remoteReady') { reply(remoteStatus); return; }
+      if (['remoteEnable','remoteDisable','remoteRename','remoteRotate','remoteBoot','remotePermission'].includes(request.type)) {
+        const finish = () => {
+          switch (request.type) {
+            case 'remoteEnable': remoteStatus = { ...remoteStatus, enabled: true, connected: true,
+              name: request.name, boot: request.boot, deviceId: 'd'.repeat(64) }; break;
+            case 'remoteDisable': remoteStatus = { ...remoteStatus, enabled: false, connected: false,
+              boot: false, deviceId: '', pendingRevocations: ['d'.repeat(64)] }; break;
+            case 'remoteRename': remoteStatus = { ...remoteStatus, name: request.name }; break;
+            case 'remoteBoot': remoteStatus = { ...remoteStatus, boot: request.boot }; break;
+            case 'remotePermission': remoteStatus = { ...remoteStatus, backgroundLaunch: true }; break;
+          }
+          reply(remoteStatus);
+        };
+        if (holdRemote) { holdRemote = false; w.a3Test.releaseRemote = finish; } else finish();
+        return;
+      }
       if (request.type !== 'request') { reply({}); return; }
       const url = new URL(request.path, 'https://example.test');
       const path = url.pathname.replace('/api/v1/', '');
@@ -84,7 +104,7 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!localStorage.getItem('test-live-window') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -135,7 +155,7 @@ test.beforeEach(async ({ page }) => {
           mockPortals.push(created);
           data = { id: created.id, label: created.label, url: created.url, active: false, connected: false, busy: false, can_manage: true, allow_http_media: created.allow_http_media };
         } else {
-          data = mockPortals.map(p => ({ id: p.id, label: p.label, url: p.url, active: p.active, connected: p.connected, busy: p.busy, can_manage: p.can_manage, allow_http_media: !!p.allow_http_media }));
+          data = mockPortals.map(p => ({ id: p.id, label: p.label, url: p.url, catalog_generation: localStorage.getItem('test-generation') ?? '1', active: p.active, connected: p.connected, busy: p.busy, can_manage: p.can_manage, allow_http_media: !!p.allow_http_media }));
         }
       }
       else if (/^portals\/[^/]+\/connection$/.test(path)) {
@@ -241,8 +261,26 @@ test.beforeEach(async ({ page }) => {
         else data = [{ id: 'one', name: 'Test category', hidden }];
       }
       else if (path === 'catalog/counts') {
-        const count = kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
+        const count = kind==='live'&&localStorage.getItem('test-live-window')?1200:kind === 'movie' && localStorage.getItem('test-large-catalog') ? 2500 : 1;
         data = { all: hidden ? 0 : count, favorites: favorite && !hidden ? 1 : 0, categories: hidden ? {} : { one: count } };
+      }
+      else if (path === 'catalog/index' && localStorage.getItem('test-oversized-catalog')) {
+        data={bounded:false,complete:true,available:44000,items:[]};
+      }
+      else if (path === 'catalog/index' && localStorage.getItem('test-compact-catalog')) {
+        data={bounded:true,complete:true,available:6000,revision:'a'.repeat(64),items:Array.from({length:6000},(_,i)=>({id:'m'+i,title:'Compact movie '+String(i).padStart(4,'0')}))};
+      }
+      else if (path === 'catalog/items' && localStorage.getItem('test-compact-catalog')) {
+        data={items:request.body.ids.map((id:string)=>({...movie(),id,title:'Compact movie '+id.slice(1).padStart(4,'0')}))};
+      }
+      else if ((path==='catalog'||path==='catchup/channels') && url.searchParams.get('window')==='true' && localStorage.getItem('test-live-window')){
+        const offset=Number(url.searchParams.get('offset')||0);
+        data={total:1200,revision:'c'.repeat(64),limit:100,offset,items:Array.from({length:Math.min(100,1200-offset)},(_,j)=>({...channel,id:'l'+(offset+j+1),title:'Window channel '+String(offset+j).padStart(4,'0'),channel_number:offset+j+1,catchup:true}))};
+      }
+      else if (path === 'catalog' && url.searchParams.get('window')==='true' && localStorage.getItem('test-oversized-catalog')){
+        const offset=Number(url.searchParams.get('offset')||0),q=url.searchParams.get('q')||'';
+        const matching=q==='43999'?[43999]:Array.from({length:44000},(_,i)=>i);
+        data={total:matching.length,revision:'b'.repeat(64),limit:100,items:matching.slice(offset,offset+100).map(i=>({...movie(),id:'m'+i,title:'Window movie '+String(i).padStart(5,'0')}))};
       }
       else if (path === 'catalog') {
         const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
@@ -473,7 +511,7 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect.poll(async () => (await loads()).length).toBe(2);
   const video = page.locator('.live-preview .native-video');
   const status = video.getByRole('status');
-  await expect(status).toHaveText('Opening stream…');
+  await expect(status).toHaveText('Loading…');
   const frame = (await video.boundingBox())!;
   const label = (await status.boundingBox())!;
   expect(label.x).toBeGreaterThanOrEqual(frame.x);
@@ -538,7 +576,9 @@ test('server search, series and live guide are not fixture data', async ({ page 
   const stalled = (await loads())[2].generation;
   await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), stalled);
   await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'buffering' }), stalled);
-  await page.clock.fastForward(30_001);
+  await page.clock.fastForward(4_000);
+  await expect(status).toHaveText('Buffering…');
+  await page.clock.fastForward(26_001);
   await expect(video.getByRole('alert')).toContainText('Playback stalled');
   await expect.poll(releases).toBe(previousReleases + 2);
   await page.evaluate(id => (window as any).a3Test.emit(id, { status: 'playing' }), stalled);
@@ -606,6 +646,7 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   // TV Show from details: Down from controls jumps to next episode, Up from seek jumps to previous episode.
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  await page.getByRole('button', { name: /^Season 1\b/ }).click();
   await page.getByRole('button', { name: 'Episode two', exact: true }).click();
   await emitLoaded(1);
   const heading = page.locator('.overlay-header h1');
@@ -938,11 +979,11 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   const episode = page.getByRole('button', { name: 'Real episode', exact: true });
   await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
   await expect(seriesWatched).toBeEnabled();
-  const order = page.getByRole('button', { name: 'Newest first', exact: true });
+  const order = page.getByRole('button', { name: 'Oldest first', exact: true });
   await order.click();
   await expect(episode).toBeFocused();
-  await expect(page.getByRole('button', { name: 'Oldest first', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await page.getByRole('button', { name: 'Oldest first', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Newest first', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('button', { name: 'Newest first', exact: true }).click();
   await play.focus();
   for (const name of ['Add Authorized test series to favorites', 'Download series', 'Mark series watched']) {
     await page.keyboard.press('ArrowRight');
@@ -1225,6 +1266,16 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       expect(geometry.count).toBe(5);
       expect(geometry.rowSpread).toBeLessThanOrEqual(2);
       expect(geometry.contained).toBe(true);
+      const search = page.locator('.heading .tools').getByRole('searchbox');
+      await expect(search).toBeVisible();
+      expect(await search.evaluate(el => {
+        const tools = el.closest('.tools')!;
+        const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
+        const rect = el.closest('.filter')!.getBoundingClientRect();
+        const bounds = tools.getBoundingClientRect();
+        return Math.abs(rect.right - bounds.right) <= 2 &&
+          (rect.left >= group.right - 2 || rect.top >= group.bottom - 2);
+      })).toBe(true);
     }
   }
 });
@@ -1980,8 +2031,15 @@ test('catalog headers retrace to the originating pane and focused control', asyn
     const header = page.locator('.heading [data-browse-toolbar]');
     await content.focus();
     await page.keyboard.press('ArrowUp');
-    await expect(header.locator(':focus')).toHaveCount(1);
+    const sort = header.getByRole('button', { name: /^Sort:/ });
+    const search = header.getByRole('searchbox');
+    await expect(sort).toBeFocused();
+    await expect(search).toBeVisible();
+    // Search is the last toolbar control in DOM and directional order.
+    await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowRight');
+    await expect(sort).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(content).toBeFocused();
   }
@@ -2113,20 +2171,20 @@ test('episode order persists, resets to the first visible row, and large seasons
   await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
   const rows=page.locator('.episode-list .episode');
   const first=rows.first().locator('button').first();
-  await expect(first).toHaveText('Episode 1');
+  await expect(first).toHaveText('Episode 10000');
   expect(await rows.count()).toBeLessThan(60);
   await expect(page.locator('.detail-hero .artwork-placeholder')).toBeVisible();
   await first.focus();
   for(let i=0;i<65;i++) await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('button',{name:'Episode 66',exact:true})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Episode 9935',exact:true})).toBeFocused();
   expect(await rows.count()).toBeLessThan(60);
-  await page.getByRole('button',{name:'Newest first',exact:true}).click();
-  await expect(first).toHaveText('Episode 10000');
+  await page.getByRole('button',{name:'Oldest first',exact:true}).click();
+  await expect(first).toHaveText('Episode 1');
   await expect(first).toBeFocused();
   await page.getByRole('button',{name:'Back',exact:true}).click();
   await page.getByRole('button',{name:'Authorized test series',exact:true}).click();
-  await expect(first).toHaveText('Episode 10000');
-  await expect(page.getByRole('button',{name:'Oldest first',exact:true})).toHaveAttribute('aria-pressed','true');
+  await expect(first).toHaveText('Episode 1');
+  await expect(page.getByRole('button',{name:'Newest first',exact:true})).toHaveAttribute('aria-pressed','false');
 });
 
 test('Watch Next remains a focused toggle when removed and added', async ({page}) => {
@@ -2410,4 +2468,153 @@ test('Downloads returns focus to the selected tab after deleting its last row', 
   await dialog.getByRole('button', {name:'Delete',exact:true}).click();
   await expect(completed).toHaveText('Completed (0)');
   await expect(completed).toBeFocused();
+});
+
+test('remote settings retain D-pad focus through asynchronous operations and local disable', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Settings', exact: true }).click();
+  await page.locator('.settings-nav').getByRole('button', { name: 'Remote control', exact: true }).click();
+  const panel = page.locator('.remote-settings');
+  await expect(panel.getByRole('heading', { name: 'Remote control is off' })).toBeVisible();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+  const nameInputStyle = await panel.locator('.remote-name-field').evaluate(node => ({
+    background: getComputedStyle(node).backgroundColor,
+    color: getComputedStyle(node).color,
+    borderRadius: getComputedStyle(node).borderRadius,
+  }));
+  expect(nameInputStyle.background).not.toBe('rgb(239, 239, 239)');
+  expect(nameInputStyle.color).not.toBe('rgb(0, 0, 0)');
+  expect(nameInputStyle.borderRadius).not.toBe('0px');
+  for (const size of [{ width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
+    await page.setViewportSize(size);
+    const actions = panel.locator('.remote-setting-row > .button');
+    const positions = await actions.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().right)));
+    expect(new Set(positions).size).toBe(1);
+    const nameInput = panel.getByRole('textbox', { name: 'TV name' });
+    const saveName = panel.getByRole('button', { name: 'Save name' });
+    const [inputBox, saveBox] = await Promise.all([panel.locator('.remote-name-field').boundingBox(), saveName.boundingBox()]);
+    expect(inputBox).not.toBeNull(); expect(saveBox).not.toBeNull();
+    expect(Math.abs(inputBox!.y + inputBox!.height / 2 - (saveBox!.y + saveBox!.height / 2))).toBeLessThan(1);
+    expect(Math.round(saveBox!.x - inputBox!.x - inputBox!.width)).toBe(10);
+  }
+  await nameInput.focus();
+  expect(await panel.locator('.remote-name-field').evaluate(node => getComputedStyle(node).boxShadow)).not.toBe('none');
+  const activate = async (id: string) => {
+    const button = panel.locator(`[data-focus-id="${id}"]`);
+    await expect(button).toBeEnabled();
+    await page.evaluate(() => (window as any).a3Test.holdRemote());
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(button).toHaveAttribute('aria-disabled', 'true');
+    await expect(button).toBeFocused();
+    await page.evaluate(() => (window as any).a3Test.releaseRemote());
+    await expect(button).toBeEnabled();
+    await expect(button).toBeFocused();
+  };
+  await activate('remote-toggle');
+  await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  await panel.getByRole('textbox', { name: 'TV name' }).fill('Den');
+  await activate('remote-name');
+  await activate('remote-boot');
+  await expect(panel.getByRole('button', { name: 'On', exact: true })).toBeFocused();
+  await activate('remote-rotate');
+  await activate('remote-permission');
+  await expect(panel.getByText('Allowed to open Media Hub for a play request.', { exact: true })).toBeVisible();
+  await activate('remote-toggle');
+  await expect(panel.getByRole('button', { name: 'Enable remote control' })).toBeFocused();
+  await expect(panel.getByText('Server hasn’t confirmed removal of 1 device credential.')).toBeVisible();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  await panel.getByText('Show device IDs', { exact: true }).click();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeVisible();
+  await panel.getByText('Show device IDs', { exact: true }).click();
+  await expect(panel.getByText('d'.repeat(64), { exact: true })).toBeHidden();
+  await activate('remote-toggle');
+  await expect(panel.getByRole('button', { name: 'Disable', exact: true })).toBeFocused();
+});
+
+test('compact catalog jumps to item 6000 without replaying rich pages', async ({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('test-compact-catalog','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  const grid=page.locator('.catalog-virtual-grid');
+  const first=grid.getByRole('button',{name:'Compact movie 0000',exact:true});
+  const last=grid.getByRole('button',{name:'Compact movie 5999',exact:true});
+  await first.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeFocused();
+  expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
+  const requests=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')));
+  expect(requests.length).toBeLessThanOrEqual(2);
+  await page.getByRole('searchbox',{name:'Filter movies'}).fill('5999');
+  await expect(last).toBeVisible();
+  await expect(grid.locator('.card-link')).toHaveCount(1);
+});
+
+test('oversized catalog jumps directly to final rich window and keeps bounded DOM',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('test-oversized-catalog','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Movies',exact:true}).click();
+  const grid=page.locator('.catalog-virtual-grid');
+  const first=grid.getByRole('button',{name:'Window movie 00000',exact:true});
+  const last=grid.getByRole('button',{name:'Window movie 43999',exact:true});
+  await expect(first).toBeVisible();
+  await first.focus();
+  await page.keyboard.press('End');
+  await expect(last).toBeFocused();
+  expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
+  const offsets=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')&&new URL(r.path,location.origin).searchParams.get('window')==='true').map((r:any)=>Number(new URL(r.path,location.origin).searchParams.get('offset'))));
+  expect(offsets).toContain(43900);
+  expect(offsets.length).toBeLessThanOrEqual(4);
+  await page.getByRole('searchbox',{name:'Filter movies'}).fill('43999');
+  await expect(last).toBeVisible();
+  await expect(grid.locator('.card-link')).toHaveCount(1);
+});
+
+
+test('large live and catch-up channel lists jump directly to the final window',async({page})=>{
+  await page.addInitScript(()=>localStorage.setItem('test-live-window','1'));
+  await page.goto('/');
+  for(const view of ['Live TV','Catch-up']) await test.step(view,async()=>{
+    await page.getByRole('link',{name:view,exact:true}).click();
+    const list=page.locator('.catalog-virtual-list');
+    const prefix=view==='Live TV'?'live':'catchup';
+    const first=list.locator(`button[data-focus-id="${prefix}:l1"]`);
+    const last=list.locator(`button[data-focus-id="${prefix}:l1200"]`);
+    // Catch-up row buttons include the availability subtitle in their accessible name.
+    await expect(first).toBeVisible();
+    await expect(first).toContainText('Window channel 0000');
+    await first.focus();
+    await page.keyboard.press('End');
+    await expect(last).toBeFocused();
+    await expect(last).toContainText('Window channel 1199');
+    expect(await list.locator('[data-catalog-index]').count()).toBeLessThanOrEqual(120);
+    await page.keyboard.press('Home');
+    await expect(first).toBeFocused();
+  });
+});
+
+test('resync keeps the current title only for the same provider generation', async ({page}) => {
+  await page.goto('/');
+  await page.getByRole('link', {name:'Movies',exact:true}).click();
+  await page.getByRole('button', {name:'Authorized test movie',exact:true}).click();
+  const play = page.locator('[data-focus-id="detail-play"]');
+  await expect(play).toBeVisible();
+  const reconnect = (replace: boolean) => page.evaluate(replace => {
+    const tv = (window as any).a3Test;
+    tv.event('offline');
+    if (replace) localStorage.setItem('test-generation', '2');
+    tv.event('resync');
+  }, replace);
+  const reads = () => page.evaluate(() => (window as any).a3Test.requests.filter(
+    (r:any) => r.path?.startsWith('/api/v1/watch?')).length);
+  const before = await reads();
+  await reconnect(false);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(play).toBeVisible();
+  await reconnect(true);
+  await expect(page.locator('[data-focus-id="nav:Home"]')).toHaveAttribute('aria-current','page');
+  await expect(play).toHaveCount(0);
+  expect(await page.evaluate(() => window.mediaHubBack?.())).toBe(false);
 });

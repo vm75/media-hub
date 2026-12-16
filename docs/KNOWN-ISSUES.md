@@ -20,4 +20,8 @@ A4 is accepted for progression on December 9, 2026. The owner reported most work
 | A5.1-K02 | Opening YouTube from the Android TV sidebar can focus the filter and open the on-screen keyboard over the feed. Back dismisses the keyboard. | Place initial focus on a browse control and keep the filter reachable by the remote. |
 | A5.1-K03 | SmartTube F-Droid opens correctly on Chromecast, but the selected video remained unwatched in Stalker TV after returning. | Trace the Android handoff acknowledgement and watched update when SmartTube takes focus. |
 
+## Catalog performance
+
+The owner reports stalls and busy errors on large categories. The compact-index path now filters the full bounded authorized cache, including titles beyond the initial page. Capable servers also provide bounded random-access windows for oversized catalogs and large channel/result lists. Older-server fallback retains accumulated paging; production qualification is still pending. Follow the [catalog performance plan](PERFORMANCE-IMPROVEMENT-PLAN.md) to reproduce the stalls, identify where requests wait and verify complete filtering on both clients.
+
 See [A4 acceptance](A4-VERIFICATION.md#acceptance), [A3 remaining release checks](A3-VERIFICATION.md#remaining-release-verification), and [roadmap](ROADMAP.md). See the [A5.1 validation record](A5.1-VERIFICATION.md#deployment-validation--december-9-2026) for the YouTube checks.

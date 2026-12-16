@@ -4,7 +4,7 @@ use media_hub_providers::stalker::{Config, Stalker};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashSet,HashMap},
     path::{Path, PathBuf},
     sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
 };
@@ -99,20 +99,28 @@ struct PortalRuntime {
     allowed_media_origins: Vec<String>,
     active_id: String,
     entries: Vec<PortalEntry>,
+    remote_revision: u64,
 }
 
 pub struct Portal {
     pub key: String,
-    pub(crate) metadata: crate::scheduler::Flights<(String,String,String),axum::Json<Value>>,
-    pub(crate) epg: crate::scheduler::Flights<(String,String,bool),axum::Json<Value>>,
-    pub(crate) guides: crate::scheduler::Flights<(String,String,String),Value>,
-    pub(crate) series: crate::scheduler::Flights<(String,String,crate::media::SeriesRead),usize>,
+    legacy_owner: Option<String>,
+    store: Store,
+    catalog_profiles: std::sync::Mutex<HashMap<(String,i64),i64>>,
+    pub(crate) metadata: crate::scheduler::Flights<((String,u64),String,String),axum::Json<Value>>,
+    pub(crate) epg: crate::scheduler::Flights<((String,u64),String,bool),axum::Json<Value>>,
+    pub(crate) guides: crate::scheduler::Flights<((String,u64),String,String),Value>,
+    pub(crate) series: crate::scheduler::Flights<((String,u64),String,crate::media::SeriesRead),usize>,
+    pub(crate) series_jobs: crate::catalog_jobs::Jobs,
+    pub(crate) watch_next_jobs: crate::catalog_jobs::Jobs,
     pub(crate) archive_sync: Arc<Semaphore>,
     runtime: RwLock<PortalRuntime>,
     pub commands: PortalSender,
     pub stream_limit: Arc<StreamLimit>,
     pub saved_media: Mutex<()>,
     pub catalog_sync: Arc<Semaphore>,
+    pub(crate) catalog_jobs: crate::catalog_jobs::Jobs,
+    pub(crate) catalog_flights: crate::scheduler::Flights<crate::catalog_jobs::Key,usize>,
     pub favorite_sync: tokio::sync::Notify,
     connected: AtomicBool,
     connecting: AtomicBool,
@@ -362,12 +370,14 @@ impl Portal {
         allowed_media_origins: Vec<String>,
         active_id: String,
         entries: Vec<PortalEntry>,
+        legacy_owner: Option<String>,
         store: Store,
     ) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
+        let worker_store=store.clone();
         std::thread::Builder::new().name("media-hub-portal".into())
-            .spawn(move || media_hub_core::worker_with_store(Some(store), receiver, events)).expect("portal worker");
+            .spawn(move || media_hub_core::worker_with_store(Some(worker_store), receiver, events)).expect("portal worker");
         let runtime = PortalRuntime {
             account_key: key.clone(),
             primary_id,
@@ -376,20 +386,28 @@ impl Portal {
             allowed_media_origins,
             active_id,
             entries,
+            remote_revision: getrandom::u64().unwrap_or_else(|_|
+                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default().as_nanos() as u64),
         };
         let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
         Self {
             key,
+            legacy_owner,store,catalog_profiles:Default::default(),
             metadata: Default::default(),
             epg: Default::default(),
             guides: crate::scheduler::Flights::new(),
             series: crate::scheduler::Flights::new(),
+            series_jobs: Default::default(),
+            watch_next_jobs: Default::default(),
             archive_sync: Arc::new(Semaphore::new(1)),
             runtime: RwLock::new(runtime),
             commands,
             stream_limit: Arc::new(StreamLimit::new(allow_multiple)),
             saved_media: Mutex::new(()),
             catalog_sync: Arc::new(Semaphore::new(1)),
+            catalog_jobs:Default::default(),
+            catalog_flights:Default::default(),
             favorite_sync: tokio::sync::Notify::new(),
             connected: AtomicBool::new(false),
             connecting: AtomicBool::new(false),
@@ -417,6 +435,51 @@ impl Portal {
 
     pub(crate) fn archive_scope(&self) -> String {
         Self::active_entry(&self.read_runtime()).identity.clone()
+    }
+
+    pub(crate) fn catalog_namespace(&self)->String{
+        let runtime=self.read_runtime();
+        media_hub_library::catalog_namespace(&self.key,&Self::active_entry(&runtime).identity,self.legacy_owner.as_deref())
+    }
+
+    async fn mapped_profile(&self,namespace:&str,logical:i64)->Result<i64,String>{
+        if namespace==self.key{return Ok(logical);}
+        let key=(namespace.to_owned(),logical);
+        if let Some(profile)=self.catalog_profiles.lock().unwrap().get(&key).copied(){return Ok(profile);}
+        let (account,ns)=(self.key.clone(),namespace.to_owned());
+        let profile=self.store.run(move|db|db.catalog_profile(&account,&ns,logical)).await?;
+        let mut cache=self.catalog_profiles.lock().unwrap();
+        if cache.len()>=512{cache.clear();}
+        cache.insert(key,profile);
+        Ok(profile)
+    }
+
+    pub(crate) async fn bind_catalog(&self,profile:i64,base_profile:i64)->Result<crate::state::CatalogBinding,String>{
+        let (scope,account)={
+            let runtime=self.read_runtime();
+            let identity=Self::active_entry(&runtime).identity.clone();
+            let account=media_hub_library::catalog_namespace(&self.key,&identity,self.legacy_owner.as_deref());
+            ((identity,runtime.remote_revision),account)
+        };
+        let profile=self.mapped_profile(&account,profile).await?;
+        let base_profile=self.mapped_profile(&account,base_profile).await?;
+        if self.remote_scope()!=scope{return Err("Portal changed while authorizing catalog".into());}
+        Ok(crate::state::CatalogBinding{scope,account,profile,base_profile})
+    }
+
+    pub(crate) fn remote_scope(&self)->(String,u64) {
+        let runtime=self.read_runtime();
+        (Self::active_entry(&runtime).identity.clone(),runtime.remote_revision)
+    }
+
+    /// Hold the runtime read guard through a catalog commit to prevent a switch
+    /// or active configuration replacement between the generation check and write.
+    pub(crate) fn with_catalog_scope<T>(&self,expected:&(String,u64),write:impl FnOnce()->rusqlite::Result<T>)->rusqlite::Result<Option<T>> {
+        let runtime=self.read_runtime();
+        if Self::active_entry(&runtime).identity!=expected.0 || runtime.remote_revision!=expected.1 {return Ok(None);}
+        let result=write();
+        drop(runtime);
+        result.map(Some)
     }
 
     pub fn artwork_base(&self) -> String {
@@ -462,6 +525,7 @@ impl Portal {
                     "label": entry.label,
                     "url": entry.settings.endpoint,
                     "active": active,
+                    "catalog_generation": runtime.remote_revision.to_string(),
                     "connected": active && connected,
                     "busy": active && connecting,
                     "can_manage": can_manage,
@@ -529,6 +593,34 @@ impl Portal {
         }
     }
 
+    /// A catalog page waiting in the background queue is promoted immediately
+    /// when a browsing client joins it. Dropping the old ticket removes it.
+    pub(crate) async fn catalog_lock(&self,key:&crate::catalog_jobs::Key,background:bool)
+        ->crate::api::Result<crate::scheduler::Guard<Connection>>{
+        use crate::{api::Error,scheduler::Priority};
+        loop{
+            let changed=self.catalog_jobs.changed();
+            if self.remote_scope()!=(key.0.clone(),key.1){return Err(Error::missing());}
+            if !self.catalog_jobs.demanded(key){return Err(Error::catalog_canceled());}
+            let priority=if background&&!self.catalog_jobs.interested(key){Priority::Background}else{Priority::Catalog};
+            tokio::select!{
+                _=changed=>continue,
+                guard=self.state.acquire(priority)=>{
+                    if let Some(guard)=guard{return Ok(guard);}
+                    if priority!=Priority::Background{return Err(Error::busy());}
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
+    pub(crate) async fn watch_next_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state.acquire(crate::scheduler::Priority::WatchNext).await.ok_or_else(crate::api::Error::busy)
+    }
+
+    pub(crate) async fn interactive_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state.acquire(crate::scheduler::Priority::Interactive).await.ok_or_else(crate::api::Error::busy)
+    }
+
     pub async fn lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
         self.state.acquire(crate::scheduler::Priority::Read).await.ok_or_else(crate::api::Error::busy)
     }
@@ -538,6 +630,11 @@ impl Portal {
     }
 
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
+        let account=self.catalog_namespace();
+        // The worker's physical account is the final provider-identity check.
+        let cached = self.catalog_profiles.lock().unwrap().iter().any(|((namespace,_),mapped)|namespace==&account && *mapped==profile);
+        let authorized=if cached {account.clone()}else{self.store.run(move|db|db.profile_account(profile)).await?};
+        if authorized!=account{return Err("Connect to this title's portal first".into());}
         if state.connected {
             self.connected.store(true, Ordering::Release);
             return Ok(());
@@ -551,10 +648,10 @@ impl Portal {
         let config = Self::active_entry(&self.read_runtime()).config.clone();
         let _trace = media_hub_core::diagnostics::Span::new("portal.connect");
         self.commands.send(Command::Connect {
-            config, account: self.key.clone(), profile,
+            config, account: account.clone(), profile,
         }).map_err(|_| "Portal worker unavailable")?;
         match state.events.recv().await {
-            Some(Event::Connected { account, .. }) if account == self.key => {
+            Some(Event::Connected { account: connected_account, .. }) if connected_account == account => {
                 state.connected = true;
                 self.connected.store(true, Ordering::Release);
                 Ok(())
@@ -581,12 +678,14 @@ impl Portal {
                 runtime.active_id = previous;
                 return Err(PortalConfigError::Storage);
             }
+            runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
             self.update_stream_limit(&runtime);
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;
             self.connected.store(false, Ordering::Release);
         }
-        self.connect(&mut state, profile).await.map_err(|_| PortalConfigError::Portal)
+        let binding=self.bind_catalog(profile,profile).await.map_err(|_|PortalConfigError::Storage)?;
+        self.connect(&mut state, binding.profile).await.map_err(|_| PortalConfigError::Portal)
     }
 
     pub async fn disconnect_entry(&self, id: &str) -> std::result::Result<bool, PortalConfigError> {
@@ -670,7 +769,10 @@ impl Portal {
                 runtime.entries[index] = previous;
                 return Err(error);
             }
-            if active { self.update_stream_limit(&runtime); }
+            if active {
+                runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+                self.update_stream_limit(&runtime);
+            }
             if reconnect {
                 let _ = self.commands.send(Command::Disconnect);
                 state.connected = false;
@@ -690,8 +792,10 @@ impl Portal {
             });
             (reconnect, summary)
         };
-        if reconnect && self.connect(&mut state, profile).await.is_ok() {
-            summary["connected"] = json!(true);
+        if reconnect {
+            if let Ok(binding)=self.bind_catalog(profile,profile).await {
+                if self.connect(&mut state,binding.profile).await.is_ok(){summary["connected"]=json!(true);}
+            }
         }
         Ok(summary)
     }
@@ -717,7 +821,10 @@ impl Portal {
             runtime.active_id = previous_active;
             return Err(error);
         }
-        if was_active { self.update_stream_limit(&runtime); }
+        if was_active {
+            runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+            self.update_stream_limit(&runtime);
+        }
         if was_active && state.connected {
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;

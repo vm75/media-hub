@@ -94,3 +94,21 @@ The episode reset requires complete cached coverage. One SQLite transaction clea
 ### Watch Next membership
 
 Series and YouTube subscriptions use explicit profile preferences. Existing explicit series additions remain tracked unless hidden. Earlier playback and automatic subscription inclusion no longer imply membership. Watch and progress records remain independent of membership. Home computes its next item from ordered episode or upload data and the profile's watch flags. Independently queued YouTube videos retain their existing expiration.
+
+## Schema v22 — remote credential storage foundation
+
+The additive migration stores Android TV installation identities, owner binding and optional password-session digest, device and agent credential digests, revocation generations and explicit device/profile agent permissions. It stores no plaintext bearer secrets, command payloads, playback state or viewing history. Storage alone does not enable enrollment, socket authentication or MCP; those require the server integration in A5.6.
+
+## Schema v23 — remote title candidate index
+
+A title-only FTS5 trigram index is backfilled during migration and maintained by catalog insert, update and delete triggers. It supports bounded candidate retrieval without upstream requests. Remote ranking uses the existing profile membership and locked visibility policy before returning results; ordinary browsing is unchanged. No provider URLs or commands are copied into the index.
+
+Schema v24 records the last validated profile for each remote device. This is discovery metadata only and never grants access; the existing owner binding and explicit agent profile permission must still be checked.
+
+Schema v25 adds `catalog_scan` and `catalog_scan_rows`: per-provider/category validated VOD page checkpoints and staged raw observations. Cold VOD membership can be published incrementally; warm membership is reconciled only at successful completion. Recovery rechecks the previous page boundary before continuing. Live channels are not incrementally exposed while cross-category restrictions may be unresolved.
+
+Schema v26 adds per-provider category-discovery freshness. Maintenance rechecks coverage independently of category discovery and prunes expired staging checkpoints in bounded batches; published snapshots are not deleted by pruning.
+
+Schema v27 records the established owner of legacy catalog data and maps stable logical profile IDs to provider-specific storage profiles. A known single-provider legacy snapshot remains in place. Ambiguous legacy multi-provider snapshots are retained under their old account key, not attributed to an active provider. Each provider namespace has independent cached titles, metadata, episode data, exclusions, favorites, progress and transfers; logical login/profile and YouTube identity remain unchanged.
+
+Staged VOD/series scans bound deduplicated observations to 250,000 rows and 256 MiB per category. The provider retains page-boundary data and hashes rather than all raw rows; terminal reconciliation reads the durable staged observations in order. SQLite read-only connections cache compact projections and ordered-window digests only while their observed data version remains unchanged. These caches are not persistent schema changes. Existing databases should be backed up before upgrading to schema v27; restore a matching database and binary together if rollback is necessary.

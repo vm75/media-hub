@@ -1,7 +1,7 @@
 name: A2 server
 on:
   push:
-    branches: [main, a2-server-foundation, a3-android-tv-core]
+    branches: [main, a2-server-foundation, a3-android-tv-core, a5.6]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
@@ -9,6 +9,10 @@ on:
     paths:
       - 'crates/**'
       - 'tests/**'
+      - 'scripts/a56-p0-fixture.py'
+      - 'scripts/test-a56-p0-fixture.py'
+      - 'pyproject.toml'
+      - 'uv.lock'
       - 'src/media_hub_tui/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -35,6 +39,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
       - name: Python regression
         run: uv sync --locked && uv run --no-sync python -m unittest discover -s tests -q
+      - name: A5.6 P0 WSS fixture tests
+        run: uv run --script scripts/test-a56-p0-fixture.py -v
       - name: Protocol differential
         run: |
           cargo build --locked -p media-hub-providers --example a2_protocol_probe
@@ -42,5 +48,6 @@ jobs:
       - name: Standalone server integration
         run: |
           cargo build --locked -p media-hub-server
-          python3 tests/a2_server_integration.py
-          python3 tests/a5_5_native_env.py
+          uv run --no-project python tests/a2_server_integration.py
+          uv run --no-project python tests/a5_5_native_env.py
+          uv run --script tests/a56_remote_integration.py -v

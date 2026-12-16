@@ -162,6 +162,7 @@ export function usePlayback(
 
   return adapter ? {
     state,
+    generation: session.current,
     send(command: Parameters<PlayerAdapter['send']>[1]) {
       if (command.type === 'retry' && (source || !session.current)) setAttempt(value => value + 1);
       else if (session.current) adapter.send(session.current, command);

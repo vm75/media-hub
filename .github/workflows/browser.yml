@@ -1,7 +1,7 @@
 name: Browser client
 on:
   push:
-    branches: [main, a4-browser-client-foundation]
+    branches: [main, a4-browser-client-foundation, a5.6]
     paths: &browser_paths
       - 'apps/web-ui/**'
       - 'crates/**'
@@ -38,3 +38,7 @@ jobs:
       - run: npm --prefix apps/web-ui run test:browser -- --browser=firefox
         env:
           MEDIA_HUB_BROWSER_TEST_FORMAT: webm
+      - name: Large-catalog production browser regression
+        run: npm --prefix apps/web-ui run test:browser -- performance.spec.ts
+        env:
+          MEDIA_HUB_PERF_FIXTURE: '1'

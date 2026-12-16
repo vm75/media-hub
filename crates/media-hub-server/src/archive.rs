@@ -1,11 +1,12 @@
 //! Daily, rate-limited verification of advertised Stalker catch-up.
 use crate::{api::{self, Error, Result}, state::{Grant, Shared}};
 use media_hub_core::Command;
-use tokio::sync::oneshot;
-use axum::{extract::State, http::HeaderMap, Json};
 use media_hub_library::BrowseSort;
+use tokio::sync::oneshot;
+use axum::{extract::{State,Query}, http::HeaderMap, Json};
 use media_hub_providers::stalker::archive_enabled;
 use serde_json::{json, Value};
+use serde::Deserialize;
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 pub(crate) struct ArchiveCache(Mutex<HashMap<(String,String),bool>>);
@@ -32,19 +33,43 @@ pub(crate) fn refresh_time() -> std::result::Result<String,String> {
     if valid_time(&value) { Ok(value) } else { Err("MEDIA_HUB_CATCHUP_REFRESH_TIME must be HH:MM (24-hour server local time)".into()) }
 }
 
-pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize,Default)]
+pub(crate) struct ChannelQuery {
+    #[serde(default)] window: bool,
+    #[serde(default)] offset: usize,
+    limit: Option<usize>,
+    revision: Option<String>,
+    anchor: Option<String>,
+}
+pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ChannelQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
-    let profile = grant.profile;
+    let profile = grant.catalog_profile();
     let locked = grant.adult_session.is_none();
+    if q.window {
+        let scope=portal.archive_scope();
+        let result_scope=grant.catalog_scope().clone();
+        let limit=q.limit.unwrap_or(100).clamp(1,100);
+        let (rows,total,digest,offset,anchor)=app.reads.run(move|db|db.with_parental_lock(locked,|db|
+            db.server_catchup_window(profile,&scope,q.offset,limit,q.anchor.as_deref())))
+            .await.map_err(|_|Error::internal())?;
+        if !app.catalog_current(&grant){return Err(api::stale_catalog());}
+        let revision=crate::media::window_revision(&result_scope,&digest);
+        if q.revision.as_ref().is_some_and(|r|r!=&revision){return Err(api::stale_catalog());}
+        let items:Vec<_>=rows.into_iter().map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
+        return Ok(Json(json!({"items":items,"total":total,"revision":revision,"limit":limit,"offset":offset,"anchor":anchor})));
+    }
     let rows = app.reads.run(move |db|db.with_parental_lock(locked,|db|
         db.server_catalog(profile,"live",None,"",u32::MAX,0,BrowseSort::ChannelNumber,true)))
         .await.map_err(|_|Error::internal())?;
-    let items: Vec<_> = rows.into_iter().filter(|row| {
+    if !app.catalog_current(&grant){return Err(Error::missing());}
+    let scope=portal.archive_scope();
+    let eligible: Vec<_> = rows.into_iter().filter(|row| {
         let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
-        archive_enabled(&raw) && app.archive_cache.available(&portal.archive_scope(),&row.item.id)
-    }).map(|row| api::entry(&app,row,&artwork_base,&portal)).collect();
+        archive_enabled(&raw) && app.archive_cache.available(&scope,&row.item.id)
+    }).collect();
+    let items:Vec<_>=eligible.into_iter().map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
     Ok(Json(json!({"items":items})))
 }
 pub(crate) async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
@@ -79,7 +104,8 @@ fn start(app: Shared, grant: Grant, force: bool) {
         let _permit = permit;
         let mut shutdown = app.shutdown.subscribe();
         if *shutdown.borrow() { return; }
-        let scope = portal.archive_scope();
+        let Ok(grant)=app.bind_catalog(grant).await else{return;};
+        let scope=grant.catalog_scope().0.clone();
         let Ok((day,_,yesterday)) = app.reads.run(|db|db.archive_clock()).await else { return; };
         if !force {
             let key=scope.clone();
@@ -89,7 +115,7 @@ fn start(app: Shared, grant: Grant, force: bool) {
                 _=>{}
             }
         }
-        let account=portal.key.clone();
+        let account=grant.catalog_account().to_owned();
         let Ok(rows)=app.reads.run(move |db|db.archive_candidates(&account)).await else { return; };
         let candidates: Vec<_>=rows.into_iter().filter_map(|(id,raw)| {
             let raw: Value=serde_json::from_str(&raw).ok()?;
@@ -106,13 +132,13 @@ fn start(app: Shared, grant: Grant, force: bool) {
                         _=shutdown.changed()=>return,
                         lock=portal.background_lock()=>lock,
                     };
-                    if portal.archive_scope()!=scope { completed=false; break 'channels; }
-                    if portal.connect(&mut connection,grant.base_profile).await.is_err() {
+                    if portal.remote_scope()!=*grant.catalog_scope() || portal.archive_scope()!=scope { completed=false; break 'channels; }
+                    if portal.connect(&mut connection,grant.catalog_base_profile()).await.is_err() {
                         break 'channels;
                     }
                     let (reply, done)=oneshot::channel();
                     if portal.commands.send(Command::ArchiveProbe {
-                        profile:grant.base_profile,channel:id.clone(),date:yesterday.clone(),page,reply
+                        profile:grant.catalog_base_profile(),channel:id.clone(),date:yesterday.clone(),page,reply
                     }).is_err() { break 'channels; }
                     // Wait only for one provider page, then release the lock.
                     done.await

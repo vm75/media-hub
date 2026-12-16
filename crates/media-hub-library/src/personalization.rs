@@ -133,10 +133,41 @@ impl Library {
         }
         Ok(map)
     }
+    /// Catalog overlays must read only the already-authorized page of IDs.
+    pub fn resume_progresses_for_ids(&self, profile: i64, kind: &str, ids: &[String]) -> Result<std::collections::HashMap<(String, String), f32>> {
+        if ids.is_empty() { return Ok(Default::default()); }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT kind, id, position, duration FROM watch
+             WHERE profile=?1 AND kind=?2 AND duration>0 AND position>0
+               AND id IN (SELECT value FROM json_each(?3))",
+        )?;
+        let rows = stmt.query_map(params![profile, kind, serde_json::json!(ids).to_string()], |row| {
+            let pos: i64 = row.get(2)?;
+            let dur: i64 = row.get(3)?;
+            Ok(((row.get(0)?, row.get(1)?), (pos as f32 / dur as f32).clamp(0.0, 1.0)))
+        })?;
+        rows.collect()
+    }
+
+    /// The IDs here are canonical series identities, not necessarily catalog IDs.
+    pub fn cached_season_counts_for_ids(&self, account: &str, ids: &[String]) -> Result<std::collections::HashMap<String, usize>> {
+        if ids.is_empty() { return Ok(Default::default()); }
+        let mut stmt = self.db.prepare_cached(
+            "SELECT series, COUNT(DISTINCT id) FROM series_nodes
+             WHERE account=?1 AND season=''
+               AND series IN (SELECT value FROM json_each(?2))
+             GROUP BY series",
+        )?;
+        let rows = stmt.query_map(params![account, serde_json::json!(ids).to_string()], |row| {
+            Ok((row.get(0)?, row.get::<_, i64>(1)?.max(0) as usize))
+        })?;
+        rows.collect()
+    }
+
     pub fn cached_season_counts(&self, account: &str) -> Result<std::collections::HashMap<String, usize>> {
         let mut map = std::collections::HashMap::new();
         let mut stmt = self.db.prepare_cached(
-            "SELECT series, COUNT(DISTINCT id) FROM series_nodes WHERE account=?1 AND season IS NULL GROUP BY series",
+            "SELECT series, COUNT(DISTINCT id) FROM series_nodes WHERE account=?1 AND season='' GROUP BY series",
         )?;
         let rows = stmt.query_map(params![account], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?.max(0) as usize))
@@ -395,11 +426,12 @@ impl Library {
 
     pub fn server_favorite_entries_sorted(&self, profile: i64, kind: Option<&str>, portal_only: bool,
                                    limit: u32, offset: u32, order: impl Into<BrowseOrder>) -> Result<Vec<Entry>> {
-        let order=order.into();
+        self.favorite_entries_filtered(profile,kind,portal_only,limit,offset,order.into(),"")
+    }
+    fn favorite_entries_sql(&self,kind:Option<&str>,portal_only:bool,order:BrowseOrder,compact:bool)->Result<String>{
         let sort=order.fallback;
         let (played,join,recency)=order.recency(kind,"?3")?;
         let recent=if order.recent {format!("{recency} DESC,")}else{String::new()};
-        let account = self.profile_account(profile)?;
         if sort.is_channel_number() && kind != Some("live") { return Err(rusqlite::Error::InvalidQuery); }
         let order = sort.order("m.",BROWSE_UPDATED,CHANNEL_NUMBER,&format!("({CHANNEL_NUMBER}) IS NULL"));
         let candidates = if portal_only { format!("SELECT m.kind,m.id FROM portal_favorites pf
@@ -414,21 +446,37 @@ impl Library {
         let visible = visible_favorite("?3");
         let adult=self.adult_item_visible_sql();
         let portal_flag=if portal_only {portal_favorite_sql()} else {"0".into()};
-        let sql = format!("WITH {played}candidates AS MATERIALIZED ({candidates})
-          SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag},
-            CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
+        let projection=if compact{"m.id,m.kind,m.title".to_owned()}else{
+            format!("m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag},
+                CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END",series_watched_sql("p.id"))
+        };
+        let watch=if compact{""}else{"LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id"};
+        Ok(format!("WITH {played}candidates AS MATERIALIZED ({candidates})
+          SELECT {projection}
           FROM candidates c CROSS JOIN media m ON m.account=?1 AND m.kind=c.kind AND m.id=c.id {join}
           JOIN profiles p ON p.id=?3 AND p.account=m.account
           LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
-          LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-          WHERE {visible} AND {adult}
-          ORDER BY {recent}{order},m.kind LIMIT ?4 OFFSET ?5",series_watched_sql("p.id"));
+          {watch}
+          WHERE {visible} AND {adult} AND (?6='' OR instr(lower(m.title),lower(?6))>0)
+          ORDER BY {recent}{order},m.kind LIMIT ?4 OFFSET ?5"))
+    }
+    fn favorite_entries_filtered(&self,profile:i64,kind:Option<&str>,portal_only:bool,limit:u32,offset:u32,order:BrowseOrder,filter:&str)->Result<Vec<Entry>>{
+        let account=self.profile_account(profile)?;
+        let sql=self.favorite_entries_sql(kind,portal_only,order,false)?;
         let mut stmt=self.db.prepare_cached(&sql)?;
-        let rows=stmt.query_map(params![account,kind,profile,limit,offset],|r|Ok(Entry {
+        let rows=stmt.query_map(params![account,kind,profile,limit,offset,filter],|r|Ok(Entry {
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
             favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?,channel_number:r.get(10)?
         }))?;
         rows.collect()
+    }
+    pub fn server_favorite_window(&self,profile:i64,kind:Option<&str>,filter:&str,limit:u32,offset:u32,order:BrowseOrder)->Result<(Vec<Entry>,usize,String)>{
+        let key=serde_json::json!(["favorites",kind,filter,format!("{order:?}")]).to_string();
+        self.projected_window(profile,key,||{
+            let account=self.profile_account(profile)?;
+            let sql=self.favorite_entries_sql(kind,false,order,true)?;
+            self.ordered_digest(&sql,params![account,kind,profile,u32::MAX,0,filter])
+        },||self.favorite_entries_filtered(profile,kind,false,limit,offset,order,filter))
     }
     /// Collections are driven by their own small membership set, never by
     /// expansion of the entire visible catalog/series hierarchy.
@@ -592,6 +640,24 @@ impl Library {
         }
         tx.commit()
     }
+    /// Include caught-up shows, not just the currently displayed Watch Next
+    /// cards. Filter the profile's hidden, excluded and adult-restricted rows.
+    pub fn tracked_watch_next_series(&self,profile:i64)->Result<Vec<String>> {
+        let mut stmt=self.db.prepare("SELECT substr(p.key,length('watch_next_added:')+1)
+            FROM profile_preferences p WHERE p.profile=?1 AND p.key GLOB 'watch_next_added:*' AND p.value='1'
+            AND NOT EXISTS(SELECT 1 FROM profile_preferences h WHERE h.profile=p.profile
+              AND h.key='watch_next_hidden:'||substr(p.key,length('watch_next_added:')+1) AND h.value='1')
+            ORDER BY p.key")?;
+        let ids=stmt.query_map([profile],|r|r.get::<_,String>(0))?.collect::<Result<Vec<_>>>()?;
+        let mut visible=Vec::new();
+        for series in ids {
+            if let Some(id)=self.series_catalog_id(profile,&series)? {
+                if self.entry(profile,"series",&id)?.is_some(){visible.push(series);}
+            }
+        }
+        Ok(visible)
+    }
+
     pub fn watch_next_tracked(&self,profile:i64,series:&str)->Result<bool> {
         if self.watch_next_hidden(profile,series)? {return Ok(false);}
         Ok(self.preference(profile,&format!("watch_next_added:{series}"))?.as_deref()==Some("1"))
@@ -694,6 +760,28 @@ mod tests {
     }
     fn node(id:&str,title:&str)->SeriesNode {SeriesNode{id:id.into(),title:title.into(),number:Some(id.into())}}
     #[test]
+    fn catalog_overlays_are_limited_to_requested_ids_and_scope() {
+        let (mut db, a, b) = fixture();
+        let (session, _) = db.begin_playback(a, "movie", "m", "Movie", Some("first")).unwrap();
+        assert!(db.save_playback(session, a, Some("first"), (30, 200, 30, false), true).unwrap());
+        let ids = vec!["m".into(), "m".into(), "missing".into()];
+        assert_eq!(db.resume_progresses_for_ids(a, "movie", &ids).unwrap(), db.resume_progresses(a, Some("movie")).unwrap());
+        assert!(db.resume_progresses_for_ids(a, "movie", &["missing".into()]).unwrap().is_empty());
+        assert!(db.resume_progresses_for_ids(b, "movie", &ids).unwrap().is_empty());
+        assert!(db.resume_progresses_for_ids(a, "live", &ids).unwrap().is_empty());
+        assert!(db.resume_progresses_for_ids(a, "movie", &[]).unwrap().is_empty());
+
+        db.cache_series_nodes("portal", "s", None, &[node("1", "One"), node("2", "Two")]).unwrap();
+        db.cache_series_nodes("portal", "other", None, &[node("1", "One")]).unwrap();
+        let series = vec!["s".into(), "s".into(), "missing".into()];
+        let counts = db.cached_season_counts_for_ids("portal", &series).unwrap();
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts.get("s"), Some(&2));
+        assert!(db.cached_season_counts_for_ids("other-account", &series).unwrap().is_empty());
+        assert!(db.cached_season_counts_for_ids("portal", &[]).unwrap().is_empty());
+    }
+
+    #[test]
     fn replay_recovery_and_dismissal_are_scoped_to_the_latest_session() {
         let (mut db,a,b)=fixture();
         db.mark(a,"movie","m",true).unwrap();
@@ -793,6 +881,8 @@ mod tests {
         assert!(!db.query(b,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);
         assert!(db.search(a,"Show",20,0).unwrap()[0].watched);
         assert!(db.personal_items(a,PersonalView::ContinueSeries,20).unwrap().is_empty());
+        assert_eq!(db.tracked_watch_next_series(a).unwrap(),vec!["s".to_owned()]);
+        assert!(db.tracked_watch_next_series(b).unwrap().is_empty());
         db.cache_series_nodes("portal","s",Some("2"),&[node("1","Episode 1"),node("2","New")]).unwrap();
         assert!(!db.series_status(a,"s").unwrap().caught_up());
         assert!(!db.query(a,"series",None,"",Sort::Name,20,0).unwrap()[0].watched);

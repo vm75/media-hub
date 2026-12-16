@@ -32,7 +32,7 @@ Start with targeted searches and read the docs relevant to the change. Keep prot
 - See [A2 verification](docs/A2-VERIFICATION.md) for server and differential checks; A2 is accepted for the provisioned MAG520 configuration; see the recorded exceptions.
 - Run Rust backend tests with `cargo test --locked -p media-hub-core -p media-hub-library -p media-hub-providers`.
 - Run `cargo test --locked --workspace` for GTK reference or cross-workspace changes. See the native prerequisites and launch instructions in [Desktop](docs/DESKTOP.md).
-- Run the Python client with `uv run media-hub-tui`. With its environment synced, run the unit tests with `uv run --no-sync python -m unittest discover -s tests -q`.
+- Use `uv` for Python development, scripts and tests; do not create manual virtual environments or use `pip install`. Run the reference client with `uv run --locked media-hub-tui`, and its tests with `make test-python`. Keep project dependencies in `pyproject.toml` and `uv.lock`; use inline script metadata for standalone dependency-bearing tools (for example, `make test-p0`). Use `uv run --no-project python` for standard-library-only helpers.
 
 Before finishing, run the checks relevant to the change, review the diff for scope and unintended effects, and report any checks you could not complete.
 
