@@ -42,9 +42,11 @@ test.beforeEach(async ({ page }) => {
       {id: 13, title: 'Failed movie', kind: 'movie', state: 'failed', bytes: 0},
       {id: 14, title: 'Stopped capture', kind: 'live', state: 'canceled', bytes: 0},
     ];
-    const historyEpisode = { item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
+    // Read test-specific storage when serving history, not during initialization:
+    // Playwright does not guarantee the order of multiple addInitScript callbacks.
+    const historyEpisode = () => ({ item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
       episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1',
-      episode_title: localStorage.getItem('test-watch-next-preview') ? 'Episode 12. 45 min|Tuesday, December 15|A mystery unfolds.' : undefined };
+      episode_title: localStorage.getItem('test-watch-next-preview') ? 'Episode 12. 45 min|Tuesday, December 15|A mystery unfolds.' : undefined });
     w.a3Test = { requests, commands, holdRemote() { holdRemote = true; }, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
       requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
@@ -250,7 +252,7 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'history') {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
-          : view === 'next' && !watchedEpisode && !watchNextHidden ? [historyEpisode]
+          : view === 'next' && !watchedEpisode && !watchNextHidden ? [historyEpisode()]
           : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
@@ -808,6 +810,7 @@ test('Watch Next previews cached episode date and synopsis on focus and hover', 
   const bubble = page.getByRole('tooltip');
   await expect(card).toBeVisible();
   await expect(card).toContainText('Next: Episode 12. 45 min');
+  await card.scrollIntoViewIfNeeded();
   await card.focus();
   await expect(bubble).toBeVisible();
   await expect(bubble).toContainText('Tuesday, December 15');
