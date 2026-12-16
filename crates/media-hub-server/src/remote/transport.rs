@@ -103,6 +103,10 @@ async fn authenticate_device(app:&Shared,headers:&HeaderMap)->Result<RemoteDevic
     let token=super::bearer(headers)?.to_owned();
     let rows=app.reads.run(|db|db.remote_devices()).await.map_err(|_|Error::internal())?;
     let device=identity::device_match(rows,&token).ok_or_else(Error::unauthorized)?;
+    if !app.remote_owner_session_current(&device) {
+        revoke_invalid_owner_session(app, &device.id).await;
+        return Err(Error::unauthorized());
+    }
     if app.remote_owner_grant(&device,device.base_profile).await.is_none(){return Err(Error::unauthorized())}
     Ok(device)
 }
@@ -171,8 +175,18 @@ async fn send(socket:&mut WebSocket,value:Value)->bool{
 async fn current(app:&Shared,live:&Live)->bool{
     let (id,generation)=(live.device.id.clone(),live.device.generation);
     if !app.reads.run(move|db|db.remote_device_current(&id,generation)).await.unwrap_or(false){return false}
+    if !app.remote_owner_session_current(&live.device) {
+        revoke_invalid_owner_session(app, &live.device.id).await;
+        return false;
+    }
     let Some(grant)=app.remote_owner_grant(&live.device,live.grant.profile).await else{return false};
     app.portal(&grant).remote_scope()==live.portal
+}
+async fn revoke_invalid_owner_session(app:&Shared,id:&str){
+    let device=id.to_owned();
+    if app.store.run(move|db|db.revoke_remote_device(&device)).await.unwrap_or(false){
+        remove(app,id,None);
+    }
 }
 pub(crate) async fn live_current(app:&Shared,live:&Live)->bool{
     if !current(app,live).await{return false}

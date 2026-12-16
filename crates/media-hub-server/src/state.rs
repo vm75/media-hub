@@ -276,6 +276,19 @@ impl App {
             && (grant.adult_session.is_none() || self.parental.current(grant))
     }
 
+    /// Check only the enrollment owner's credential and login session. This is
+    /// independent of whether a selected playback profile is still available.
+    pub(crate) fn remote_owner_session_current(&self, device: &media_hub_library::RemoteDevice) -> bool {
+        let Some(owner) = self.grants.iter().find(|g| g.client == device.owner_client && g.base_profile == device.base_profile) else {
+            return false;
+        };
+        let Some(binding) = self.password_binding(&owner.client) else { return false };
+        if !bool::from(binding.ct_eq(&device.owner_binding)) { return false; }
+        let mut session = owner.clone();
+        session.session_key = device.owner_session;
+        self.session_current(&session)
+    }
+
     /// Recover only a current enrolled owner's existing grant, with the
     /// selected profile verified against that exact connection and locked.
     pub(crate) async fn remote_owner_grant(&self, device:&media_hub_library::RemoteDevice, profile:i64)->Option<Grant> {

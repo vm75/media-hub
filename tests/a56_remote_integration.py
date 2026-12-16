@@ -203,8 +203,8 @@ class RemoteIntegration(unittest.TestCase):
                     sdk_tools = sdk_clients[agent["token"]].list_tools()
                     self.assertEqual({x.name for x in sdk_tools.tools},
                                      {"list_clients","search_media","play_media","play_next_episode","control_playback","get_playback_status","get_command_status"})
-                    def enroll(n):
-                        return request("/api/v1/remote/devices", {"installation":f"00000000-0000-4000-8000-{n:012d}","label":f"TV {n}"})
+                    def enroll(n, token="a"*64):
+                        return request("/api/v1/remote/devices", {"installation":f"00000000-0000-4000-8000-{n:012d}","label":f"TV {n}"}, token=token)
                     tv, second = enroll(1), enroll(2)
                     admin("grant", agent=agent["agent_id"], device=tv["client_id"], profile=tv["profile_id"], play=True, control=True)
                     admin("grant", agent=other["agent_id"], device=second["client_id"], profile=second["profile_id"], play=True, control=True)
@@ -448,6 +448,20 @@ class RemoteIntegration(unittest.TestCase):
                         with self.assertRaises(ConnectionClosed): revoked_socket.recv(timeout=7)
                     with self.assertRaises(InvalidStatus) as denied: ws(tv).close()
                     self.assertEqual(denied.exception.response.status_code, 401)
+                    # Logging out the enrollment owner's password session must
+                    # revoke the device record as well as close its live socket.
+                    password = "remote-owner-session-password"
+                    self.assertEqual(request("/api/v1/password", {"password":password,"token":"a"*64},
+                                             method="PUT"), {"configured":True,"can_reset":True})
+                    owner_session = request("/api/v1/login", {"client":"tv","password":password}, token=None)["token"]
+                    session_tv = enroll(10, owner_session)
+                    with ws(session_tv) as owner_socket:
+                        register(owner_socket, session_tv)
+                        self.assertEqual(request("/api/v1/login", token=owner_session, method="DELETE"), {"revoked":True})
+                        with self.assertRaises(ConnectionClosed): owner_socket.recv(timeout=8)
+                    self.assertNotIn(session_tv["client_id"], [d["client_id"] for d in admin("list")["devices"]])
+                    with self.assertRaises(InvalidStatus) as session_denied: ws(session_tv).close()
+                    self.assertEqual(session_denied.exception.response.status_code, 401)
                     ordered_latencies = sorted(dispatch_latencies_ms)
                     self.assertTrue(ordered_latencies)
                     print("MCP-to-simulated-TV dispatch latency: "
