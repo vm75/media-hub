@@ -106,60 +106,71 @@ async fn log_slow_request(request: Request, next: Next) -> Response {
 }
 
 #[derive(Clone)]
-pub(crate) struct Error(StatusCode, &'static str, std::borrow::Cow<'static, str>, bool);
+pub(crate) struct Error(StatusCode, &'static str, std::borrow::Cow<'static, str>, bool, Option<u64>);
 pub(crate) type Result<T> = std::result::Result<T, Error>;
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        (self.0, Json(json!({"error": {"code": self.1, "message": self.2, "retryable": self.3}}))).into_response()
+        let mut response=(self.0, Json(json!({"error": {"code": self.1, "message": self.2, "retryable": self.3,"retry_after":self.4}}))).into_response();
+        if let Some(seconds)=self.4{response.headers_mut().insert(header::RETRY_AFTER,header::HeaderValue::from_str(&seconds.to_string()).expect("numeric header"));}
+        response
     }
 }
 
 impl Error {
     pub(crate) fn guide_fallback(&self) -> bool { self.1.starts_with("portal_") }
-    pub(crate) fn catalog_retryable(&self)->bool {self.3 && self.1.starts_with("portal_")}
-    fn catalog_canceled()->Self {Self(StatusCode::CONFLICT,"catalog_canceled","Catalog refresh was withdrawn".into(),false)}
+    pub(crate) fn catalog_retryable(&self)->bool {self.3 && self.4.is_none() && self.1.starts_with("portal_")}
+    pub(crate) fn retryable(&self)->bool{self.3}
+    pub(crate) fn code(&self)->&'static str{self.1}
+    pub(crate) fn retry_after(&self)->Option<u64>{self.4}
+    pub(crate) fn rate_limited(seconds:u64)->Self{Self(StatusCode::TOO_MANY_REQUESTS,"portal_rate_limited",
+        "The IPTV portal is rate limiting requests. Retry after the cooldown.".into(),true,Some(seconds))}
+    fn catalog_canceled()->Self {Self(StatusCode::CONFLICT,"catalog_canceled","Catalog refresh was withdrawn".into(),false, None)}
     pub(crate) fn message(&self) -> &str { &self.2 }
-    pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false) }
-    pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false) }
-    pub(crate) fn invalid_token() -> Self { Self(StatusCode::FORBIDDEN, "invalid_client_token", "Invalid client token".into(), false) }
-    pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false) }
-    pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true) }
-    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "This portal account is in use. Stop playback on the other device or tab, or wait for the active recording or download to finish. A disconnected player's session may take about two minutes to expire.".into(), false) }
-    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "The IPTV portal is handling another request. Retry shortly.".into(), true) }
-    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "The upstream service could not complete this request.".into(), true) }
+    pub(crate) fn unauthorized() -> Self { Self(StatusCode::UNAUTHORIZED, "unauthorized", "Valid client token required".into(), false, None) }
+    pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false, None) }
+    pub(crate) fn invalid_token() -> Self { Self(StatusCode::FORBIDDEN, "invalid_client_token", "Invalid client token".into(), false, None) }
+    pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false, None) }
+    pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true, None) }
+    pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "This portal account is in use. Stop playback on the other device or tab, or wait for the active recording or download to finish. A disconnected player's session may take about two minutes to expire.".into(), false, None) }
+    pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "The IPTV portal is handling another request. Retry shortly.".into(), true, None) }
+    pub(crate) fn portal() -> Self { Self(StatusCode::BAD_GATEWAY, "portal_error", "The upstream service could not complete this request.".into(), true, None) }
     // Worker errors are strings. Only translate known provider categories, never
     // expose arbitrary upstream text, URLs, credentials or response bodies.
     pub(crate) fn provider_failure(reason: String) -> Self {
         match reason.as_str() {
-            "portal request timed out" => Self(StatusCode::GATEWAY_TIMEOUT, "portal_timeout", "The IPTV portal did not respond in time.".into(), true),
-            "portal transport failed" => Self(StatusCode::BAD_GATEWAY, "portal_unreachable", "Media Hub could not reach the IPTV portal.".into(), true),
-            "portal authorization failed" => Self(StatusCode::BAD_GATEWAY, "portal_authentication", "The IPTV portal rejected its credentials. Check Portal Management settings.".into(), false),
-            _ if reason.starts_with("unexpected portal response:") => Self(StatusCode::BAD_GATEWAY, "portal_invalid_response", "The IPTV portal returned an invalid response.".into(), true),
+            "portal request timed out" => Self(StatusCode::GATEWAY_TIMEOUT, "portal_timeout", "The IPTV portal did not respond in time.".into(), true, None),
+            "portal transport failed" => Self(StatusCode::BAD_GATEWAY, "portal_unreachable", "Media Hub could not reach the IPTV portal.".into(), true, None),
+            "portal authorization failed" => Self(StatusCode::BAD_GATEWAY, "portal_authentication", "The IPTV portal rejected its credentials. Check Portal Management settings.".into(), false, None),
+            _ if reason.starts_with("portal rate limited; retry after ")=>{
+                let seconds=reason.strip_prefix("portal rate limited; retry after ").and_then(|s|s.strip_suffix(" seconds")).and_then(|s|s.parse::<u64>().ok()).unwrap_or(60).clamp(1,86400);
+                Self::rate_limited(seconds)
+            }
+            _ if reason.starts_with("unexpected portal response:") => Self(StatusCode::BAD_GATEWAY, "portal_invalid_response", "The IPTV portal returned an invalid response.".into(), true, None),
             _ if reason.starts_with("portal returned HTTP ") => {
                 let status=reason["portal returned HTTP ".len()..].split_whitespace().next().and_then(|s|s.parse::<u16>().ok());
                 if let Some(code @ 100..=599)=status {
-                    Self(StatusCode::BAD_GATEWAY, "portal_http_error", format!("The IPTV portal returned HTTP {code}.").into(), true)
+                    Self(StatusCode::BAD_GATEWAY, "portal_http_error", format!("The IPTV portal returned HTTP {code}.").into(), true, None)
                 } else {Self::portal()}
             }
             _ => Self::portal(),
         }
     }
-    pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection".into(), false) }
-    pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval".into(), false) }
-    pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback".into(), false) }
-    pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile".into(), false) }
+    pub(crate) fn conflict() -> Self { Self(StatusCode::CONFLICT, "idempotency_conflict", "Idempotency key was already used for another selection".into(), false, None) }
+    pub(crate) fn media_origin() -> Self { Self(StatusCode::FORBIDDEN, "browser_media_origin", "Provider media uses a destination that requires explicit approval".into(), false, None) }
+    pub(crate) fn media_format() -> Self { Self(StatusCode::UNSUPPORTED_MEDIA_TYPE, "browser_media_format", "Provider media format requires direct playback".into(), false, None) }
+    pub(crate) fn missing() -> Self { Self(StatusCode::NOT_FOUND, "not_found", "Item not found in this profile".into(), false, None) }
 }
 
 fn map_portal_error(error: crate::portals::PortalConfigError) -> Error {
     use crate::portals::PortalConfigError as E;
     match error {
-        E::Invalid(code, msg) => Error(StatusCode::BAD_REQUEST, code, msg.into(), false),
-        E::Duplicate => Error(StatusCode::CONFLICT, "duplicate_portal", "A portal with this URL and MAC address already exists.".into(), false),
-        E::Limit => Error(StatusCode::CONFLICT, "portal_limit", "Portal limit reached.".into(), false),
+        E::Invalid(code, msg) => Error(StatusCode::BAD_REQUEST, code, msg.into(), false, None),
+        E::Duplicate => Error(StatusCode::CONFLICT, "duplicate_portal", "A portal with this URL and MAC address already exists.".into(), false, None),
+        E::Limit => Error(StatusCode::CONFLICT, "portal_limit", "Portal limit reached.".into(), false, None),
         E::Busy => Error::busy(),
         E::Forbidden => Error::forbidden(),
-        E::Storage => Error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Cannot save portal configuration.".into(), false),
+        E::Storage => Error(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Cannot save portal configuration.".into(), false, None),
         E::Portal => Error::portal(),
     }
 }
@@ -339,7 +350,7 @@ async fn create_profile(State(app): State<Shared>, headers: HeaderMap, Json(inpu
     let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
     let profile = app.store.run(move |db| db.create_connection_profile(&account, &client, base, &input.name))
         .await.map_err(|_| Error::internal())?
-        .ok_or_else(|| Error(StatusCode::CONFLICT, "profile_unavailable", "Profile name unavailable or limit reached".into(), false))?;
+        .ok_or_else(|| Error(StatusCode::CONFLICT, "profile_unavailable", "Profile name unavailable or limit reached".into(), false, None))?;
     Ok(Json(profile_json(&grant, profile)))
 }
 
@@ -351,7 +362,7 @@ async fn rename_profile(State(app): State<Shared>, headers: HeaderMap, Path(id):
     let (account, client, base) = (app.portal(&grant).key.clone(), grant.client.clone(), grant.base_profile);
     let updated = app.store.run(move |db| db.rename_connection_profile(&account, &client, base, id, &input.name))
         .await.map_err(|_| Error::internal())?;
-    if !updated { return Err(Error(StatusCode::CONFLICT, "profile_unavailable", "Profile cannot be renamed or name unavailable".into(), false)); }
+    if !updated { return Err(Error(StatusCode::CONFLICT, "profile_unavailable", "Profile cannot be renamed or name unavailable".into(), false, None)); }
     Ok(Json(json!({"updated":true})))
 }
 
@@ -530,7 +541,7 @@ fn snapshot_revision(scope:&(String,u64), profile:i64, locked:bool, kind:&str, c
     format!("{:x}",digest.finalize())
 }
 fn stale_catalog()->Error {
-    Error(StatusCode::CONFLICT,"catalog_revision_changed","The catalog has changed. Reload the current list.".into(),true)
+    Error(StatusCode::CONFLICT,"catalog_revision_changed","The catalog has changed. Reload the current list.".into(),true, None)
 }
 async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query<IndexQuery>)->Result<Json<Value>> {
     let grant=auth(&app,&headers).await?;
@@ -678,6 +689,7 @@ async fn refresh_scope(app:&Shared,grant:&Grant,kind:Kind,category:Option<String
     let portal=app.portal(grant);
     let scope=grant.catalog_scope().clone();
     let key=(scope.0.clone(),scope.1,kind_name(kind),category.clone());
+    if let Some(seconds)=portal.catalog_jobs.provider_cooldown(&key){return Err(Error::rate_limited(seconds));}
     if background && portal.catalog_jobs.cooling_down(&key){return Err(Error::busy());}
     let _demand=required.then(||portal.catalog_jobs.require(key.clone()));
     let result=portal.catalog_flights.run(key.clone(),async{

@@ -1148,6 +1148,7 @@ name = "media-hub-providers"
 version = "0.1.6"
 dependencies = [
  "getrandom 0.4.3",
+ "httpdate",
  "md5",
  "percent-encoding",
  "regex",

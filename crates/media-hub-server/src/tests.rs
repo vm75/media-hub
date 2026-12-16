@@ -1367,3 +1367,68 @@ async fn switching_provider_keeps_colliding_catalog_ids_and_progress_separate() 
     assert_eq!(a["items"][0]["title"],"Provider A");assert_eq!(a["items"][0]["watched"],true);
     app.stop().await;
 }
+
+
+#[tokio::test]
+async fn interrupted_scan_resumes_and_failed_warm_refresh_keeps_snapshot(){
+    use axum::{extract::Query,routing::get,Json,response::IntoResponse};
+    use std::{collections::HashMap,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::Duration};
+    let trace=Arc::new(Mutex::new(Vec::<usize>::new()));
+    let pause=Arc::new(AtomicBool::new(true));
+    let fail=Arc::new(AtomicBool::new(false));
+    let entered=Arc::new(tokio::sync::Notify::new());
+    let release=Arc::new(tokio::sync::Notify::new());
+    let fixture_state=(trace.clone(),pause.clone(),fail.clone(),entered.clone(),release.clone());
+    let fixture_router=Router::new().route("/stalker_portal/server/load.php",get(move|Query(q):Query<HashMap<String,String>>|{
+        let (trace,pause,fail,entered,release)=fixture_state.clone();
+        async move{
+            let js=match q["action"].as_str(){
+                "handshake"=>json!({"token":"fixture-token","random":"fixture"}),
+                "get_profile"=>json!({"token":"fixture-profile"}),
+                "get_categories"=>json!([{"id":"4","title":"Movies"}]),
+                "get_ordered_list"=>{
+                    let p=q["p"].parse::<usize>().unwrap();
+                    trace.lock().unwrap().push(p);
+                    if p==2&&pause.swap(false,Ordering::SeqCst){entered.notify_one();release.notified().await;}
+                    if p==3&&fail.load(Ordering::SeqCst){return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+                    json!({"total_items":3,"max_page_items":1,"data":[{"id":p.to_string(),"name":format!("Movie {p}"),"category_id":"4"}]})
+                }
+                _=>panic!("Unexpected fixture operation")
+            };
+            Json(json!({"js":js})).into_response()
+        }
+    }));
+    let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url=format!("http://{}",listener.local_addr().unwrap());
+    let worker=tokio::spawn(async move{axum::serve(listener,fixture_router).await.unwrap()});
+    let fixture=Fixture::new();let cfg=fixture.config(&url);
+    let app=App::new_for_test(cfg.clone(),None).unwrap();let router=api::router(app.clone());
+    let refresh="/api/v1/catalog/refresh";
+    let payload=json!({"kind":"movie","category":"4"});
+    let index="/api/v1/catalog/index?kind=movie&category=4";
+    assert_eq!(request(&router,"POST",refresh,Some(A),Some(json!({"kind":"movie"}))).await.0,StatusCode::OK);
+    let (_,job)=request(&router,"POST","/api/v1/catalog/sync",Some(A),Some(json!({"kind":"movie","category":"4","intent":"browse"}))).await;
+    tokio::time::timeout(Duration::from_secs(5),entered.notified()).await.unwrap();
+    assert_eq!(request(&router,"DELETE",&format!("/api/v1/catalog/sync/{}",job["id"].as_str().unwrap()),Some(A),None).await.0,StatusCode::OK);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5),async{
+        loop{
+            if request(&router,"GET",index,Some(A),None).await.1["available"]==2 {break;}
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(*trace.lock().unwrap(),vec![1,2]);
+    drop(router);app.stop().await;drop(app);
+    let app=App::new_for_test(cfg,None).unwrap();let router=api::router(app.clone());
+    assert_eq!(request(&router,"GET",index,Some(A),None).await.1["available"],2);
+    assert_eq!(request(&router,"POST",refresh,Some(A),Some(payload.clone())).await.1["count"],3);
+    assert_eq!(*trace.lock().unwrap(),vec![1,2,2,3],"restart must validate the boundary instead of reloading page one");
+    let before=request(&router,"GET",index,Some(A),None).await.1;
+    assert_eq!(before["complete"],true);
+    fail.store(true,Ordering::SeqCst);
+    let (status,_)=request(&router,"POST",refresh,Some(A),Some(payload)).await;
+    assert_eq!(status,StatusCode::BAD_GATEWAY);
+    let after=request(&router,"GET",index,Some(A),None).await.1;
+    assert_eq!(before,after,"failed final page must not replace the committed snapshot");
+    app.stop().await;worker.abort();
+}

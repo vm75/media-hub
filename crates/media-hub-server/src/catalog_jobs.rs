@@ -7,14 +7,14 @@ use std::{collections::{HashMap,VecDeque},sync::{Arc,Mutex},time::{Duration,Inst
 pub type Key=(String,u64,&'static str,Option<String>);
 
 #[derive(Clone)]
-enum Phase {Queued,Running,Completed(usize),Failed(String),Canceled}
+enum Phase {Queued,Running,Completed(usize),Failed(String,&'static str,bool,Option<u64>),Canceled}
 impl Phase {
     fn active(&self)->bool{matches!(self,Self::Queued|Self::Running)}
     fn value(&self)->Value{match self{
         Self::Queued=>json!({"state":"queued"}),
         Self::Running=>json!({"state":"running"}),
         Self::Completed(count)=>json!({"state":"completed","count":count}),
-        Self::Failed(message)=>json!({"state":"failed","error":message,"retryable":true}),
+        Self::Failed(message,code,retryable,retry_after)=>json!({"state":"failed","error":message,"code":code,"retryable":retryable,"retry_after":retry_after}),
         Self::Canceled=>json!({"state":"canceled"}),
     }}
 }
@@ -32,14 +32,14 @@ impl Job {
     pub fn finish(&self,result:Result<usize>){
         let mut phase=self.phase.lock().unwrap();
         if matches!(*phase,Phase::Canceled){return;}
-        *phase=match result{Ok(count)=>Phase::Completed(count),Err(error)=>Phase::Failed(error.message().to_owned())};
+        *phase=match result{Ok(count)=>Phase::Completed(count),Err(error)=>Phase::Failed(error.message().to_owned(),error.code(),error.retryable(),error.retry_after())};
     }
     fn active(&self)->bool{self.phase.lock().unwrap().active()}
     pub fn status(&self)->Value{self.phase.lock().unwrap().value()}
 }
 struct Handle{client:String,profile:i64,intent:String,job:Arc<Job>}
 #[derive(Default)]
-struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>,required:HashMap<Key,usize>,cooldowns:HashMap<Key,(u32,Instant)>}
+struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>,required:HashMap<Key,usize>,cooldowns:HashMap<Key,(u32,Instant)>,provider_cooldown:Option<((String,u64),Instant)>}
 #[derive(Default)]
 pub struct Jobs(Mutex<Registry>);
 pub struct Demand<'a>{jobs:&'a Jobs,key:Key}
@@ -65,15 +65,28 @@ impl Jobs{
     pub fn cooling_down(&self,key:&Key)->bool{
         self.0.lock().unwrap().cooldowns.get(key).is_some_and(|(_,until)|*until>Instant::now())
     }
+    pub fn provider_cooldown(&self,key:&Key)->Option<u64>{
+        let state=self.0.lock().unwrap();
+        let (scope,until)=state.provider_cooldown.as_ref()?;
+        if scope.0!=key.0||scope.1!=key.1{return None;}
+        until.checked_duration_since(Instant::now()).map(|d|d.as_secs().saturating_add(1))
+    }
     pub fn record(&self,key:&Key,result:&Result<usize>){
         let mut state=self.0.lock().unwrap();
         if result.is_ok(){state.cooldowns.remove(key);return;}
-        if result.as_ref().err().is_some_and(|e|!e.catalog_retryable()){return;}
+        let Some(error)=result.as_ref().err() else{return;};
+        if let Some(seconds)=error.retry_after(){
+            state.provider_cooldown=Some(((key.0.clone(),key.1),Instant::now()+Duration::from_secs(seconds)));
+            return;
+        }
+        if !error.catalog_retryable()&&error.code()!="portal_authentication"{return;}
         if state.cooldowns.len()>=256&&!state.cooldowns.contains_key(key){
             if let Some(old)=state.cooldowns.iter().min_by_key(|(_,(_,until))|*until).map(|(k,_)|k.clone()){state.cooldowns.remove(&old);}
         }
         let count=state.cooldowns.get(key).map_or(1,|(n,_)|(*n+1).min(7));
-        state.cooldowns.insert(key.clone(),(count,Instant::now()+Duration::from_secs((5u64<<count).min(300))));
+        let mut jitter=[0u8;1];let _=getrandom::fill(&mut jitter);
+        let seconds=if error.code()=="portal_authentication"{300}else{((5u64<<count)+u64::from(jitter[0]%5)).min(300)};
+        state.cooldowns.insert(key.clone(),(count,Instant::now()+Duration::from_secs(seconds)));
     }
 
     pub fn admit(&self,grant:&Grant,key:Key,intent:&str)->Result<(String,Arc<Job>,bool)>{

@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -19,6 +19,7 @@ pub enum Error {
     #[error("portal request timed out")] Timeout,
     #[error("portal authorization failed")] Unauthorized,
     #[error("portal returned HTTP {0}")] Http(StatusCode),
+    #[error("portal rate limited; retry after {0} seconds")] RateLimited(u64),
     #[error("unexpected portal response: {0}")] Response(&'static str),
 }
 type Result<T> = std::result::Result<T, Error>;
@@ -317,6 +318,7 @@ pub struct Stalker {
     initialized: bool,
     account_loaded: bool,
     channels: Option<Arc<Vec<Value>>>,
+    rate_limit_until: Arc<Mutex<Option<Instant>>>,
 }
 pub fn field(v: &Value, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|k| {
@@ -334,6 +336,11 @@ fn favorite_ids(v: Value) -> Result<BTreeSet<String>> {
             .filter(|id| numeric_id(id))
             .ok_or(Error::Response("favorite ID"))
     }).collect()
+}
+fn retry_after_seconds(value:&str)->Option<u64>{
+    let value=value.trim();
+    value.parse::<u64>().ok().or_else(||httpdate::parse_http_date(value).ok().map(|date|
+        date.duration_since(SystemTime::now()).unwrap_or_default().as_secs().saturating_add(1)))
 }
 fn encode(s: &str) -> String { utf8_percent_encode(s, COOKIE_ESCAPE).to_string() }
 fn authorization_failed(text: &str) -> bool {
@@ -495,7 +502,7 @@ impl Stalker {
         }
         config.endpoint = endpoint;
         let client = Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Error::Transport)?;
-        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, account_loaded: false, channels: None })
+        Ok(Self { config, client, referer, entry, token: None, authenticated: None, bootstrapped: false, initialized: false, account_loaded: false, channels: None, rate_limit_until: Default::default() })
     }
 
     pub fn endpoint(&self) -> &Url {
@@ -517,6 +524,11 @@ impl Stalker {
         result
     }
     async fn call_inner(&self, module: &str, action: &str, mut params: Params, auth: bool, token_cookie: bool) -> Result<Value> {
+        if let Some(until)=*self.rate_limit_until.lock().unwrap(){
+            if let Some(remaining)=until.checked_duration_since(Instant::now()){
+                return Err(Error::RateLimited(remaining.as_secs().saturating_add(1)));
+            }
+        }
         // Keep the Python reference's query-key order for API operations.
         let mut query = Vec::new();
         let mag_vod = matches!(&self.config.device, Device::Mag520 { .. }) && module == "vod" && action == "get_ordered_list";
@@ -568,6 +580,12 @@ impl Stalker {
         if auth { r = r.bearer_auth(self.token.as_ref().ok_or(Error::Response("missing token"))?); }
         let response = r.send().await.map_err(|e| if e.is_timeout() { Error::Timeout } else { Error::Transport })?;
         if matches!(response.status(), StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) { return Err(Error::Unauthorized); }
+        let retry_after=response.headers().get("Retry-After").and_then(|h|h.to_str().ok()).and_then(retry_after_seconds);
+        if response.status()==StatusCode::TOO_MANY_REQUESTS || (response.status()==StatusCode::SERVICE_UNAVAILABLE && retry_after.is_some()){
+            let seconds=retry_after.unwrap_or(60).clamp(1,86400);
+            *self.rate_limit_until.lock().unwrap()=Some(Instant::now()+Duration::from_secs(seconds));
+            return Err(Error::RateLimited(seconds));
+        }
         if response.status() != StatusCode::OK { return Err(Error::Http(response.status())); }
         let body = read_body(response).await?;
         let text = String::from_utf8_lossy(&body);
