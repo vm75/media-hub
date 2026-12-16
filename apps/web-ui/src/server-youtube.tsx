@@ -228,9 +228,6 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   }
   return <>
     <Heading title="YouTube" browseToolbar="results">{connected && <>
-      <form onSubmit={e => { e.preventDefault(); setQuery(channel ? search.trim() : ''); }}>
-        <Filter label="Search videos..." value={search} change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
-      </form>
       <div className="browse-actions" role="group" aria-label="Video controls">
         <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} disabled={refreshing} onClick={() => { void subs.fetchPage(false, true); void videos.fetchPage(false, true); }}><RefreshCw /></IconButton>
         <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
@@ -239,6 +236,9 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
           changeSort={sort => updatePrefs({ sort })} changePin={pinFavorites => updatePrefs({ pinFavorites })} />
         {!channel && <Button aria-pressed={unwatchedOnly} primary={unwatchedOnly} onClick={() => setUnwatchedOnly(value => !value)}>Unwatched only</Button>}
       </div>
+      <form className="browse-search-form" onSubmit={e => { e.preventDefault(); setQuery(channel ? search.trim() : ''); }}>
+        <Filter label="Search videos..." value={search} change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
+      </form>
     </>}</Heading>
     {actionError && <p role="alert">{actionError}</p>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}

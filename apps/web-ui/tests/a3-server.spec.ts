@@ -1265,6 +1265,13 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       expect(geometry.count).toBe(5);
       expect(geometry.rowSpread).toBeLessThanOrEqual(2);
       expect(geometry.contained).toBe(true);
+      const search = page.locator('.heading .tools').getByRole('searchbox');
+      await expect(search).toBeVisible();
+      expect(await search.evaluate(el => {
+        const group = el.closest('.tools')!.querySelector('.browse-actions')!.getBoundingClientRect();
+        const rect = el.getBoundingClientRect();
+        return rect.left >= group.right || (rect.top >= group.bottom && rect.right >= group.right - 2);
+      })).toBe(true);
     }
   }
 });
@@ -2020,8 +2027,15 @@ test('catalog headers retrace to the originating pane and focused control', asyn
     const header = page.locator('.heading [data-browse-toolbar]');
     await content.focus();
     await page.keyboard.press('ArrowUp');
-    await expect(header.locator(':focus')).toHaveCount(1);
+    const sort = header.getByRole('button', { name: /^Sort:/ });
+    const search = header.getByRole('searchbox');
+    await expect(sort).toBeFocused();
+    await expect(search).toBeVisible();
+    // Search is the last toolbar control in DOM and directional order.
+    await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+    await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowRight');
+    await expect(sort).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(content).toBeFocused();
   }

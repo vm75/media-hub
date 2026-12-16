@@ -723,7 +723,7 @@ async fn completed_catalog_status_count_uses_the_locked_viewer_snapshot() {
         ];
         db.merge_category(&account,"live","news",&rows,true)?;
         db.save_catalog_scan_page(&account,&scan_scope,"live","news",r#"{"count":9,"total":99}"#,&[])?;
-        Ok(())
+        Ok::<_,rusqlite::Error>(())
     }).await.unwrap();
     portal.catalog_jobs.record(&(scope,generation,"live",Some("news".into())),&Ok(999));
     let response=request(&api::router(app.clone()),"GET","/api/v1/catalog/status?kind=live&category=news",Some(A),None).await.1;

@@ -1727,14 +1727,15 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
             <Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />
           </div>;
         };
-  return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
+  return <><Heading title={title} browseToolbar>
     <div className="browse-actions" role="group" aria-label="Browse actions">
     <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} aria-disabled={refreshing} data-focus-id="browse-refresh" onClick={() => void refresh()}><RefreshCw /></IconButton>
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
     <BrowseOrderControls kind={kind} sort={selectedSort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'}
       changeSort={sort => { updatePrefs({ sort }); setLimit(100); }}
-      changePin={pinFavorites => { updatePrefs({ pinFavorites }); setLimit(100); }} /></div></Heading>
+      changePin={pinFavorites => { updatePrefs({ pinFavorites }); setLimit(100); }} /></div>
+    <Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} /></Heading>
     {refreshing && <p role="status" className="muted">{slowRefresh ? 'The portal is taking longer than usual. You can continue browsing.' : 'Refreshing from the portal…'}</p>}
     <div className={live ? 'live-layout' : 'browse-layout'}>
       <aside className="panel categories" data-browse-pane="categories">
