@@ -2,7 +2,7 @@
 
 See the [detailed implementation plan](PERFORMANCE-IMPLEMENTATION.md) for delivery order, proposed API and storage contracts, verification and rollback.
 
-Status: **implementation started; not qualified**. See [verification and remaining work](PERFORMANCE-VERIFICATION.md). Owner report: December 15, 2026.
+Status: **serial catalog implementation landed; production qualification pending**. See [verification and remaining work](PERFORMANCE-VERIFICATION.md). Owner report: December 15, 2026.
 Base: `a5.6` at `8c10d6cb2a468d2ab2a8e153ffcba8a654b688ee`.
 This is a follow-up to [A5.7 hardening](A5.7-HARDENING.md), not a reversal of its historical acceptance or a new numbered milestone. New live reports supersede the earlier performance assessment for qualification purposes. The existing A5.7 single-connection precaution remains the default until the explicit concurrency gate below passes.
 
