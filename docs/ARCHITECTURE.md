@@ -42,3 +42,7 @@ The standalone Rust server can serve the production browser build. Both clients 
 The server manages Google TV-device authorization, caches YouTube subscription uploads, and stores profile-scoped watched flags and favorites. Both production clients open YouTube playback externally (SmartTube or official YouTube on Android TV, new tab in browsers) rather than embedding a player. See [A5.1 verification](A5.1-VERIFICATION.md).
 
 See [known issues](KNOWN-ISSUES.md) for current gaps. Password login is planned in A5.2; current server authentication still uses provisioned grants. Local Library is the last planned feature.
+
+## Catalog performance path
+
+The server uses independent WAL readers for browsing, history and counts. Compact authorized catalog indexes carry a snapshot revision; visible cards are fetched in bounded ID batches. The shared UI keeps memory-scoped indexes and virtualizes rich rows. The server publishes kind/category-scoped events after durable commits. Cold scans publish verified pages; warm scans stage and reconcile atomically. Provider namespaces and activation generations isolate catalog IDs from different portal identities while logical profile/login IDs stay stable. See the [performance plan](PERFORMANCE-IMPROVEMENT-PLAN.md) and [verification status](PERFORMANCE-VERIFICATION.md); optional parallel/native-search paths remain gated.

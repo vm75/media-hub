@@ -22,6 +22,6 @@ A4 is accepted for progression on December 9, 2026. The owner reported most work
 
 ## Catalog performance
 
-The owner reports stalls and busy errors on large categories. Quick filtering currently searches only loaded pages. Follow the [catalog performance plan](PERFORMANCE-IMPROVEMENT-PLAN.md) to reproduce the stalls, identify where requests wait and verify complete filtering on both clients.
+The owner reports stalls and busy errors on large categories. The compact-index path now filters the full bounded authorized cache, including titles beyond the initial page. Older-server fallback and oversized-catalog paging have different navigation behavior; production qualification is still pending. Follow the [catalog performance plan](PERFORMANCE-IMPROVEMENT-PLAN.md) to reproduce the stalls, identify where requests wait and verify complete filtering on both clients.
 
 See [A4 acceptance](A4-VERIFICATION.md#acceptance), [A3 remaining release checks](A3-VERIFICATION.md#remaining-release-verification), and [roadmap](ROADMAP.md). See the [A5.1 validation record](A5.1-VERIFICATION.md#deployment-validation--december-9-2026) for the YouTube checks.

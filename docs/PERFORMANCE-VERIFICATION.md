@@ -37,3 +37,9 @@ The A2 server and container workflows passed at `eddc5fa243d833c51f79aedc8ec393b
 - Browser, Android TV, upgrade/rollback, MCP and security qualification.
 
 Optional native portal search and parallel portal requests remain gated on serial qualification, provider evidence and explicit authorization. No live probes, concurrency increase, release, or performance acceptance claim has been made.
+
+## Additional synthetic coverage
+
+- `make test-performance` runs deterministic server tests for the 6,000-movie / 50,000-title workload, a held provider page, restart-safe checkpoints, failed final-page reconciliation and colliding provider IDs. The large fixture emits 50 warm search timings and compact response bytes with `--nocapture`.
+- `make test-performance-browser` builds the server/browser and runs the opt-in production browser fixture on loopback. It exercises End navigation, local filtering and bounded mounted cards while an unrelated provider response is held. It uses the synthetic control endpoints only in the fixture, never in Media Hub.
+- At `2790db35e79784f23788bfd3ad6c6084f3e8f5c3`, [A2 CI](https://github.com/vm75/media-hub/actions/runs/49719563101) passed all 46 server tests, including the 50,000-title workload and provider-switch/restart test; the container workflow also passed. Browser CI still failed last-channel restoration; the warm snapshot retention fix is in a later revision and requires verification. The newly added interrupted-scan and production large-browser tests are not yet verified.

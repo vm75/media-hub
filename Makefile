@@ -62,3 +62,15 @@ apk-release:
 	npm --prefix apps/web-ui ci
 	apps/android-tv/gradlew -p apps/android-tv -PmediaHubSplitAbis=true :app:assembleRelease
 	bash scripts/sign-release-apk.sh
+
+# Synthetic performance checks: no external portal credentials are needed.
+.PHONY: test-performance test-performance-browser
+test-performance:
+	cargo test --locked -p media-hub-server large_catalog_progressive_sync_and_warm_reads_under_contention -- --nocapture
+	cargo test --locked -p media-hub-server interrupted_scan_resumes_and_failed_warm_refresh_keeps_snapshot -- --nocapture
+	cargo test --locked -p media-hub-server switching_provider_keeps_colliding_catalog_ids_and_progress_separate -- --nocapture
+
+test-performance-browser:
+	cargo build --locked -p media-hub-server
+	npm --prefix apps/web-ui run build:browser
+	MEDIA_HUB_PERF_FIXTURE=1 npm --prefix apps/web-ui run test:browser -- performance.spec.ts
