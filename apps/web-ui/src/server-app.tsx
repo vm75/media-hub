@@ -1475,10 +1475,17 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
   const query=category==='favorites'?'':fallbackQuery;
-  const result = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query,revisions.parental,revisions.portals]), catalogRevision, limit,
+  const oversized = !compact && index.value?.bounded === false && kind !== 'live' && category !== 'favorites';
+  const pageKey = JSON.stringify([indexKey, query]);
+  const [pageCursor,setPageCursor] = useState({key:'',offset:0});
+  const pageOffset = pageCursor.key === pageKey ? pageCursor.offset : 0;
+  const pageResult = useLoad(pageKey+':'+pageOffset,catalogRevision,
+    signal=>api.catalog(kind,pageOffset,category || undefined,query,catalogPageSize,sort,pinFavorites,signal),oversized);
+  const pages = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query,revisions.parental,revisions.portals]), catalogRevision, limit,
     offset => !query && api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
     async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
-      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact);
+      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact&&!oversized);
+  const result: CatalogPages = oversized ? {key:pageKey,revision:catalogRevision,offset:pageOffset+(pageResult.value?.items.length??0),done:(pageResult.value?.items.length??0)<catalogPageSize,loading:pageResult.loading,error:pageResult.error,value:pageResult.value?.items} : pages;
   const title = names[kind];
   const items = useMemo(() => {
     const needle = text.trim().toLowerCase();
@@ -1543,7 +1550,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const categoryLabel = category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? (live ? allLabel : title);
   const count = counts.value && (category === 'favorites' ? counts.value.favorites
     : category ? counts.value.categories[category] ?? 0 : counts.value.all);
-  const more = !compact && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
+  const more = !compact && !oversized && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
   const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); setManualJob(undefined); setRefreshing(false); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
@@ -1624,6 +1631,13 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               caption={seriesCaption} progress={movieProgress} watched={kind === 'series' && item.watched}
               open={() => open(item)} favorite={() => favorite(item)} />;
           })}</div>}
+        {oversized && <div role="group" aria-label="Catalog page" className="browse-actions">
+          <Button disabled={pageOffset===0} onClick={()=>setPageCursor({key:pageKey,offset:0})}>First page</Button>
+          <Button disabled={pageOffset===0} onClick={()=>setPageCursor({key:pageKey,offset:Math.max(0,pageOffset-catalogPageSize)})}>Previous page</Button>
+          <span role="status">Page {Math.floor(pageOffset/catalogPageSize)+1}{!query && count!==undefined ? ' of '+Math.max(1,Math.ceil(count/catalogPageSize)) : ''}</span>
+          <Button disabled={result.loading || result.done || (!query && count!==undefined && pageOffset+catalogPageSize>=count)} onClick={()=>setPageCursor({key:pageKey,offset:pageOffset+catalogPageSize})}>Next page</Button>
+          {!query && count!==undefined && <Button disabled={pageOffset+catalogPageSize>=count} onClick={()=>setPageCursor({key:pageKey,offset:Math.max(0,Math.floor((count-1)/catalogPageSize)*catalogPageSize)})}>Last page</Button>}
+        </div>}
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
         {!compact && result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
       </section>
