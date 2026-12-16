@@ -59,7 +59,13 @@ jobs:
         id: chromium
         run: npm --prefix apps/web-ui exec playwright -- install --with-deps chromium
       - name: Shared UI and TV bridge tests
+        id: shared-ui
         run: npm --prefix apps/web-ui test
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.shared-ui.outcome == 'failure' }}
+        with:
+          name: shared-ui-test-failure
+          path: apps/web-ui/test-results/
       - name: Mockup visual and workflow tests
         id: parity
         if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}

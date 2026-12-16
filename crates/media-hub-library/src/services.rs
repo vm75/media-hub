@@ -294,9 +294,10 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
     if version<30 {
         let tx=db.unchecked_transaction()?;
         // Reserve the high-water mark before deleting old history rows.
-        tx.execute_batch("CREATE TABLE playback_session_sequence(
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS playback_session_sequence(
             singleton INTEGER PRIMARY KEY CHECK(singleton=1),last_id INTEGER NOT NULL);
-            INSERT INTO playback_session_sequence SELECT 1,COALESCE(MAX(id),0) FROM watch_sessions;")?;
+            INSERT INTO playback_session_sequence SELECT 1,COALESCE(MAX(id),0) FROM watch_sessions WHERE 1
+            ON CONFLICT(singleton) DO UPDATE SET last_id=MAX(playback_session_sequence.last_id,excluded.last_id);")?;
         super::parental::purge_adult_live_history(&tx,None)?;
         tx.execute_batch("PRAGMA user_version=30;")?;
         tx.commit()?;
@@ -655,6 +656,29 @@ mod migration_tests {
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
         assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),30);
     }
+    #[test]
+    fn v29_upgrade_purges_adult_history_and_preserves_lease_high_water_mark() {
+        let db=Connection::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.execute_batch("INSERT INTO profiles(account,name) VALUES('account','Default');
+            INSERT INTO categories VALUES('account','live','adult','Adult');
+            INSERT INTO media(account,kind,id,title,raw) VALUES
+              ('account','live','restricted','Restricted','{}'),
+              ('account','live','normal','Normal','{}');
+            INSERT INTO membership VALUES('account','live','restricted','adult');
+            INSERT INTO watch_sessions(id,profile,kind,media_id,title,played) VALUES
+              (10,1,'live','normal','Normal',35),(20,1,'live','restricted','Restricted',35);
+            DROP TABLE playback_session_sequence;
+            PRAGMA user_version=29;").unwrap();
+        migrate(&db).unwrap();
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM watch_sessions WHERE media_id='restricted'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM watch_sessions WHERE media_id='normal'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(db.query_row("SELECT last_id FROM playback_session_sequence",[],|r|r.get::<_,i64>(0)).unwrap(),20);
+        db.execute_batch("UPDATE playback_session_sequence SET last_id=50; PRAGMA user_version=29;").unwrap();
+        migrate(&db).unwrap();
+        assert_eq!(db.query_row("SELECT last_id FROM playback_session_sequence",[],|r|r.get::<_,i64>(0)).unwrap(),50);
+    }
+
     #[test]
     fn v17_upgrade_removes_manual_adult_rules_and_preserves_pin() {
         let db=Connection::open_in_memory().unwrap();
