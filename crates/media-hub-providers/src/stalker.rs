@@ -5,7 +5,7 @@ use reqwest::{header::HeaderValue, Client, Response, StatusCode, Url};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -183,7 +183,7 @@ pub struct CatalogPages {
     pages: OrderedPages,
     rows: Vec<Value>,
     validate_boundary: bool,
-    seen: HashSet<String>,
+    seen: HashMap<String,[u8;32]>,
 }
 
 impl CatalogPages {
@@ -211,9 +211,11 @@ impl CatalogPages {
         if page==0 || page>=pages || pages>10_000 || previous.is_empty() ||
             count<previous.len() || count>=total || raw_rows.len()>count {return None;}
         let rows=raw_rows.into_iter().map(|raw|serde_json::from_str(&raw)).collect::<std::result::Result<Vec<Value>,_>>().ok()?;
-        let mut seen=HashSet::new();
+        let mut seen=HashMap::new();
         for row in &rows {
-            if !catalog_kind(row,kind)||field(row,&["name","title"]).is_none()||!seen.insert(catalog_id(row,kind)?){return None;}
+            if !catalog_kind(row,kind)||field(row,&["name","title"]).is_none(){return None;}
+            let digest:[u8;32]=Sha256::digest(row.to_string().as_bytes()).into();
+            if seen.insert(catalog_id(row,kind)?,digest).is_some(){return None;}
         }
         Some(Self{pages:OrderedPages{page,pages,count,total:Some(total),previous},rows,validate_boundary:true,seen})
     }
@@ -848,7 +850,12 @@ impl Stalker {
                     if !catalog_kind(row,kind){continue;}
                     let id=catalog_id(row,kind).ok_or(Error::Response("catalog item identity missing"))?;
                     if field(row,&["name","title"]).is_none(){return Err(Error::Response("catalog item title missing"));}
-                    if !progress.seen.insert(id){return Err(Error::Response("catalog duplicate identity"));}
+                    // Identical overlapping rows are supported by existing portals.
+                    // Conflicting identities or a repeated whole page remain unsafe.
+                    let digest:[u8;32]=Sha256::digest(row.to_string().as_bytes()).into();
+                    if progress.seen.insert(id,digest).is_some_and(|old|old!=digest){
+                        return Err(Error::Response("catalog duplicate identity"));
+                    }
                 }
             }
             if !progress.pages.accept(page, |rows| {
@@ -869,10 +876,7 @@ impl Stalker {
                 if kind!=Kind::Live {return Err(Error::Response("catalog item title missing"));}
                 continue;
             }
-            if !seen.insert(id) {
-                if kind!=Kind::Live {return Err(Error::Response("catalog duplicate identity"));}
-                continue;
-            }
+            if !seen.insert(id) {continue;}
             valid.push(row);
         }
         Ok(Some(valid))
