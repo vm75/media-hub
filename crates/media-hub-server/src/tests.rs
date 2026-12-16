@@ -1331,6 +1331,17 @@ async fn large_catalog_progressive_sync_and_warm_reads_under_contention() {
     }
     samples.sort_unstable();
     println!("fixture warm search n=50 p50={}us p95={}us max={}us compact_bytes={}",samples[24],samples[47],samples[49],full.to_string().len());
+    let large="/api/v1/catalog?kind=series&category=other&window=true&offset=43900&limit=100&pin_favorites=false";
+    let (status,window)=request(&router,"GET",large,Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(window["total"],44000);
+    assert_eq!(window["items"][99]["id"],"43999");
+    let token=window["revision"].as_str().unwrap();
+    let (status,first)=request(&router,"GET",&format!("/api/v1/catalog?kind=series&category=other&window=true&offset=0&limit=100&pin_favorites=false&revision={token}"),Some(A),None).await;
+    assert_eq!(status,StatusCode::OK);
+    assert_eq!(first["items"][0]["id"],"00000");
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=series&category=other&window=true&q=43999",Some(A),None).await.1["total"],1);
+    assert_eq!(request(&router,"GET",&format!("{large}&revision={}","0".repeat(64)),Some(A),None).await.0,StatusCode::CONFLICT);
     assert_eq!(pages.lock().unwrap().len(),60,"offline reads must not call portal");
     app.stop().await;
 }

@@ -272,7 +272,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "scoped_catalog_sync": true,
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "scoped_catalog_sync": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 
@@ -457,6 +457,9 @@ struct CatalogQuery {
     limit: Option<u32>,
     #[serde(default)]
     offset: u32,
+    #[serde(default)]
+    window: bool,
+    revision: Option<String>,
 }
 
 pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseOrder> {
@@ -478,6 +481,7 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let kind = kind_name(kind(&query.kind)?);
     let limit = query.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || query.q.len() > 512 ||
+        query.revision.as_ref().is_some_and(|r|!query.window||r.len()!=64) ||
         query.category.as_ref().is_some_and(|c| c == "*" || !identifier(c)) {
         return Err(Error::invalid());
     }
@@ -489,9 +493,18 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     let portal = app.portal(&grant);
     let account = grant.catalog_account().to_owned();
     let profile=grant.catalog_profile();
-    let (rows, progresses, season_counts) = app.reads.run(move |db| {
-        let rows = db.with_parental_lock(locked,|db|db.server_catalog(profile, kind, query.category.as_deref(),
-            &query.q, limit, query.offset, sort, pin))?;
+    let scope=grant.catalog_scope().clone();
+    let (rows, progresses, season_counts, window) = app.reads.run(move |db| {
+        let (rows,window)=if query.window{
+            let (rows,total,digest)=db.with_parental_lock(locked,|db|db.server_catalog_window(profile,kind,
+                query.category.as_deref(),&query.q,limit,query.offset,sort,pin))?;
+            use sha2::{Digest,Sha256};
+            let revision=format!("{:x}",Sha256::digest(json!([scope,digest]).to_string()));
+            (rows,Some((total,revision,query.revision)))
+        }else{
+            (db.with_parental_lock(locked,|db|db.server_catalog(profile, kind, query.category.as_deref(),
+                &query.q, limit, query.offset, sort, pin))?,None)
+        };
         let progresses = if kind == "movie" {
             let ids: Vec<_> = rows.iter().map(|row| row.item.id.clone()).collect();
             db.resume_progresses_for_ids(profile, kind, &ids)?
@@ -500,17 +513,20 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
             let ids: Vec<_> = rows.iter().map(crate::media::series_id).collect();
             db.cached_season_counts_for_ids(&account, &ids)?
         } else { Default::default() };
-        Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
+        Ok::<_, rusqlite::Error>((rows, progresses, season_counts,window))
     }).await.map_err(|_| Error::internal())?;
     if !app.catalog_current(&grant){return Err(stale_catalog());}
+    if window.as_ref().is_some_and(|(_,revision,expected)|expected.as_ref().is_some_and(|e|e!=revision)){return Err(stale_catalog());}
     let artwork_base = portal.artwork_base();
     diagnostics::log(format_args!("catalog result kind={kind} rows={}", rows.len()));
     let _trace = diagnostics::Span::new("catalog.serialize");
-    Ok(Json(json!({"items": rows.into_iter().map(|row| {
+    let mut value=json!({"items": rows.into_iter().map(|row| {
         let progress = progresses.get(&(row.item.kind.clone(), row.item.id.clone())).copied();
         let seasons = if row.item.kind == "series" { season_counts.get(&crate::media::series_id(&row)).copied() } else { None };
         entry_with_extras(&app, row, &artwork_base, &portal, progress, seasons)
-    }).collect::<Vec<_>>(), "limit": limit})))
+    }).collect::<Vec<_>>(), "limit": limit});
+    if let Some((total,revision,_))=window{value["total"]=json!(total);value["revision"]=json!(revision);}
+    Ok(Json(value))
 }
 
 #[derive(Deserialize)]

@@ -27,6 +27,7 @@ pub struct Library {
     db: Connection,
     server_favorites: bool,
     adult_locked: bool,
+    window_digests: Option<std::cell::RefCell<std::collections::VecDeque<(i64,String,usize,String)>>>,
 }
 #[derive(Clone, Debug)]
 pub struct Item {
@@ -166,7 +167,7 @@ impl Library {
     pub fn open_server_reader(path: impl AsRef<Path>) -> Result<Self> {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA busy_timeout=3000; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")?;
-        Ok(Self { db, server_favorites: true, adult_locked:false })
+        Ok(Self { db, server_favorites: true, adult_locked:false, window_digests:Some(Default::default()) })
     }
     pub fn enable_server_wal(&self) -> Result<()> {
         self.db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=3000; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384; PRAGMA temp_store=MEMORY;")
@@ -177,7 +178,7 @@ impl Library {
     fn init(db: Connection) -> Result<Self> {
         db.execute_batch("PRAGMA foreign_keys=ON;")?;
         services::migrate(&db)?;
-        Ok(Self { db, server_favorites: false, adult_locked:false })
+        Ok(Self { db, server_favorites: false, adult_locked:false, window_digests:None })
     }
     /// Enable server-specific visibility for titles imported from provider favorites.
     pub fn enable_server_favorites(&mut self) {
@@ -705,6 +706,53 @@ impl Library {
         }))?;
         rows.collect()
     }
+    /// Random-access rich window for catalogs exceeding the client index budget.
+    /// Hash the ordered compact projection without retaining a full title array.
+    /// A read-only connection may reuse that digest within the same SQLite data
+    /// version; the memory/writer path always computes it from the transaction.
+    pub fn server_catalog_window(&self,profile:i64,kind:&str,category:Option<&str>,filter:&str,
+        limit:u32,offset:u32,order:BrowseOrder,pin_favorites:bool)->Result<(Vec<Entry>,usize,String)>{
+        use sha2::{Digest,Sha256};
+        let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        let key=serde_json::json!([account,profile,kind,category,filter,format!("{order:?}"),pin_favorites,self.adult_locked]).to_string();
+        let cached=self.window_digests.as_ref().and_then(|cache|{
+            let cache=cache.borrow();
+            cache.iter().find(|(v,k,_,_)|*v==version&&version==before&&k==&key).map(|(_,_,n,d)|(*n,d.clone()))
+        });
+        let (total,digest)=if let Some(hit)=cached{hit}else{
+            let sql=self.server_catalog_sql(kind,category,order,pin_favorites,true)?;
+            let mut stmt=tx.prepare_cached(&sql)?;
+            let mut rows=stmt.query(params![account,kind,category,profile,filter,u32::MAX,0])?;
+            let mut digest=Sha256::new();
+            digest.update(key.as_bytes());
+            let mut total=0usize;
+            while let Some(row)=rows.next()?{
+                let id:String=row.get(0)?;
+                let title:String=row.get(1)?;
+                let number:Option<i64>=row.get(2)?;
+                digest.update(serde_json::json!([id,title,number]).to_string().as_bytes());
+                digest.update(b"\n");
+                total+=1;
+            }
+            (total,format!("{:x}",digest.finalize()))
+        };
+        let rows=self.server_catalog(profile,kind,category,filter,limit,offset,order,pin_favorites)?;
+        tx.commit()?;
+        let after:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
+        if before==version&&version==after{
+            if let Some(cache)=&self.window_digests{
+                let mut cache=cache.borrow_mut();
+                cache.retain(|(v,k,_,_)|*v==version&&k!=&key);
+                cache.push_back((version,key,total,digest.clone()));
+                while cache.len()>16{cache.pop_front();}
+            }
+        }
+        Ok((rows,total,digest))
+    }
+
     /// Compact title projection and optional ordered hydration, in one read transaction.
     /// IDs must occur in the authorized title projection; callers cannot broaden its scope.
     pub fn server_catalog_snapshot(&self, profile:i64, kind:&str, category:Option<&str>, order:BrowseOrder,

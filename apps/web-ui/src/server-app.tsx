@@ -3,7 +3,7 @@ import { Profiler, createContext, useContext, useCallback, useEffect, useLayoutE
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
@@ -1172,10 +1172,10 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
 }
 
 // The compact index owns logical order; only viewport cards are hydrated.
-function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed }: {
+function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed, remoteQuery }: {
   index: CatalogIndex; titles: CatalogTitle[]; list: boolean; kind: ServerKind; api: ServerApi; category: string;
   sort: BrowseOrder; pinFavorites: boolean; revision: number; grantId: string; open: (item: ServerItem) => void;
-  favorite: (item: ServerItem) => void; retry: () => void; seed?: ServerItem[];
+  favorite: (item: ServerItem) => void; retry: () => void; seed?: ServerItem[]; remoteQuery?:string;
 }) {
   const isFavorite = useFavoriteState();
   const host = useRef<HTMLDivElement>(null);
@@ -1186,22 +1186,75 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const [cards, setCards] = useState(() => new Map((seed ?? []).map(item => [item.id, item])));
   const [failed, setFailed] = useState(false);
   const lastStale = useRef<string | undefined>(undefined);
-  const pending = useRef<{ id: string; column: number } | undefined>(undefined);
+  const pending = useRef<{ id?: string; at?:number; column: number } | undefined>(undefined);
   const focusAnchor = useRef<string | undefined>(undefined);
   const [retainedFocus,setRetainedFocus]=useState<string>();
   const initial = useRef(true);
-  const scope = index.revision!;
-  const totalRows = Math.ceil(titles.length / geometry.columns);
+  const remote=remoteQuery!==undefined;
+  const [windows,setWindows]=useState<{revision:number;token?:string;total?:number;pages:Map<number,ServerItem[]>}>(
+    {revision,pages:new Map()});
+  const scope = remote ? windows.token??'' : index.revision!;
+  const windowsCurrent=windows.revision===revision;
+  const length=remote?(windows.total??0):titles.length;
+  const atItem=(at:number):ServerItem|undefined=>remote?windows.pages.get(Math.floor(at/100)*100)?.[at%100]:undefined;
+  const atTitle=(at:number):CatalogTitle|undefined=>remote?atItem(at):titles[at];
+  const findTitle=(id:string)=>{
+    if(!remote)return titles.findIndex(t=>t.id===id);
+    for(const [offset,rows] of windows.pages){const at=rows.findIndex(t=>t.id===id);if(at>=0)return offset+at;}
+    return -1;
+  };
+  const totalRows = Math.ceil(length / geometry.columns);
   const firstRow = Math.max(0, Math.min(topRow, Math.max(0, totalRows - 1)) - 3);
   const endRow = Math.min(totalRows, firstRow + Math.max(1, Math.min(Math.floor(119/geometry.columns), geometry.visible + 7)));
   const first = firstRow * geometry.columns;
-  const last = Math.min(titles.length, endRow * geometry.columns);
+  const last = Math.min(length, endRow * geometry.columns);
   const positions=Array.from({length:last-first},(_,i)=>first+i);
-  const pinned=retainedFocus===undefined?-1:titles.findIndex(t=>t.id===retainedFocus);
+  const pinned=retainedFocus===undefined?-1:findTitle(retainedFocus);
   if(pinned>=0&&(pinned<first||pinned>=last))positions.push(pinned);
   positions.sort((a,b)=>a-b);
   const originRow=positions.length?Math.floor(positions[0]/geometry.columns):firstRow;
-  const ids = JSON.stringify(positions.map(i=>titles[i].id));
+  const ids = JSON.stringify(remote?[]:positions.map(i=>titles[i].id));
+  const remotePages=JSON.stringify(remote?[...new Set([...(positions.length?positions:[Math.max(0,anchor)]).map(i=>Math.floor(i/100)*100)])]:[]);
+  const windowRef=useRef(windows);windowRef.current=windows;
+  // A navigation jump requests the target window directly. Retain at most six
+  // rich pages; invalidated windows are replaced as a coherent snapshot.
+  useEffect(()=>{
+    if(!remote)return;
+    const controller=new AbortController();let active=true;
+    const old=windowRef.current;
+    const offsets:number[]=JSON.parse(remotePages);
+    const wanted=offsets.length?offsets:[0];
+    const pages=old.revision===revision?new Map(old.pages):new Map<number,ServerItem[]>();
+    let token=old.revision===revision?old.token:undefined;
+    let total=old.total;
+    if(token&&wanted.every(offset=>pages.has(offset)))return;
+    const run=async()=>{
+      try{
+        setFailed(false);
+        for(const offset of wanted){
+          if(pages.has(offset)&&token)continue;
+          let data:CatalogWindow;
+          try{data=await api.catalogWindow(kind,category,remoteQuery!,offset,sort,pinFavorites,token,controller.signal);}
+          catch(error){
+            if(!(error instanceof ServerError)||error.status!==409||!token)throw error;
+            // The server found an ordering change even if its event was lost.
+            // Discard the old generation and retry this one viewport once.
+            pages.clear();token=undefined;
+            data=await api.catalogWindow(kind,category,remoteQuery!,offset,sort,pinFavorites,undefined,controller.signal);
+          }
+          if(!active)return;
+          token=data.revision;total=data.total;
+          pages.set(offset,data.items);
+        }
+        for(const offset of [...pages.keys()]){
+          if(!wanted.includes(offset)&&pages.size>6)pages.delete(offset);
+        }
+        if(active)setWindows({revision,token,total,pages});
+      }catch(error){if(active)setFailed(true);}
+    };
+    void run();
+    return()=>{active=false;controller.abort();};
+  },[remote,remoteQuery,api,kind,category,sort,pinFavorites,revision,remotePages]);
   const lookup = useRef(cards);
   lookup.current = cards;
   const lastScope = useRef(scope);
@@ -1258,25 +1311,27 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   useLayoutEffect(() => {
     if (!initial.current) return;
     initial.current = false;
-    if (anchor > 0) scrollToRow(Math.floor(Math.min(anchor, Math.max(0,titles.length-1))/geometry.columns));
-  }, [geometry, titles.length]);
+    if(remote&&windows.total===undefined){initial.current=true;return;}
+    if (anchor > 0) scrollToRow(Math.floor(Math.min(anchor, Math.max(0,length-1))/geometry.columns));
+  }, [geometry, length,windows.total,remote]);
   useLayoutEffect(() => {
     // Preserve a focused title when membership is reconciled or order changes.
     if (lastScope.current === scope) return;
     lastScope.current = scope;
     const id = focusAnchor.current;
     if (!id) return;
-    const at = titles.findIndex(t => t.id === id);
+    const at = findTitle(id);
     if (at < 0) return;
     if (host.current?.contains(document.activeElement) || document.activeElement === document.body) {
       pending.current = {id, column:0};
       scrollToRow(Math.floor(at/geometry.columns));
     }
-  }, [scope, titles, geometry.columns]);
+  }, [scope, titles, geometry.columns,windows]);
   useLayoutEffect(() => {
     if (!pending.current) return;
     const target = [...(grid.current?.querySelectorAll<HTMLElement>('[data-catalog-id]') ?? [])]
-      .find(cell => cell.dataset.catalogId === pending.current?.id);
+      .find(cell => pending.current?.id!==undefined?cell.dataset.catalogId===pending.current.id:
+        Number(cell.dataset.catalogIndex)===pending.current?.at&&!!cell.dataset.catalogId);
     const buttons = target?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
     const button = buttons?.[Math.min(pending.current.column, buttons.length-1)];
     if (button) {
@@ -1286,6 +1341,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     }
   });
   useEffect(() => {
+    if(remote)return;
     const controller = new AbortController();
     const changed = lastRevision.current !== revision;
     // Mark the revision only after successful hydration, so an aborted
@@ -1311,8 +1367,11 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
       if (error instanceof ServerError && error.status === 409 && lastStale.current !== scope) { lastStale.current = scope; retry(); }
     });
     return () => { active=false; controller.abort(); };
-  }, [api, kind, category, sort, pinFavorites, scope, revision, ids]);
-  return <div ref={host} className="catalog-virtual" style={{height:totalRows * geometry.pitch}}>
+  }, [api, kind, category, sort, pinFavorites, scope, revision, ids,remote]);
+  return <>
+    {remote&&(!windowsCurrent||windows.total===undefined)&&<p role="status" className="muted">Loading catalog window…</p>}
+    {remote&&windows.total===0&&windowsCurrent&&!failed&&<Empty>No matching cached titles</Empty>}
+    <div ref={host} className="catalog-virtual" style={{height:totalRows * geometry.pitch}}>
     <div ref={grid} className={list ? 'catalog-virtual-list' : 'poster-grid catalog-virtual-grid'}
       style={{top:originRow * geometry.pitch,display:'grid',gridAutoRows:list?72:Math.max(1,geometry.pitch-(parseFloat(grid.current?getComputedStyle(grid.current).rowGap:'29')||0))}}
       onFocusCapture={event => {
@@ -1329,17 +1388,17 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
         if(event.key==='ArrowUp') next=at-geometry.columns;
         else if(event.key==='ArrowDown') next=at+geometry.columns;
         else if(event.key==='Home') next=0;
-        else if(event.key==='End') next=titles.length-1;
+        else if(event.key==='End') next=length-1;
         else if(!list && event.key==='ArrowLeft' && at%geometry.columns>0) next=at-1;
         else if(!list && event.key==='ArrowRight' && at%geometry.columns<geometry.columns-1) next=at+1;
         else return;
-        if(next>=titles.length && event.key==='ArrowDown' && Math.floor(at/geometry.columns)<totalRows-1) next=titles.length-1;
-        if(next<0 || next>=titles.length || next===at) return;
+        if(next>=length && event.key==='ArrowDown' && Math.floor(at/geometry.columns)<totalRows-1) next=length-1;
+        if(next<0 || next>=length || next===at) return;
         event.preventDefault();
-        const target=titles[next];
+        const target=atTitle(next);
         const column=Math.max(0,[...cell.querySelectorAll('button:not(:disabled)')].indexOf(event.target as HTMLButtonElement));
-        pending.current={id:target.id,column};
-        if(next<first || next>=last) scrollToRow(Math.floor(next/geometry.columns));
+        pending.current={id:target?.id,at:next,column};
+        if(next<first || next>=last || !target) scrollToRow(Math.floor(next/geometry.columns));
         else {
           const node=[...(grid.current?.querySelectorAll<HTMLElement>('[data-catalog-id]')??[])].find(el=>el.dataset.catalogId===target.id);
           const buttons=node?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
@@ -1348,8 +1407,10 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
         }
       }}>
       {positions.map(i => {
-        const title=titles[i];
-        const hydrated=cards.get(title.id);
+        const title=atTitle(i);
+        if(!title)return <div key={'pending-'+i} aria-hidden="true" className="catalog-cell catalog-placeholder"
+          style={{gridRowStart:Math.floor(i/geometry.columns)-originRow+1,gridColumnStart:i%geometry.columns+1,height:list?72:geometry.pitch}}/>;
+        const hydrated=remote?atItem(i):cards.get(title.id);
         const item:ServerItem=hydrated ? {...hydrated,title:title.title} : {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
         return <div key={title.id} data-catalog-index={i} data-catalog-id={title.id} className="catalog-cell"
           style={{gridRowStart:Math.floor(i/geometry.columns)-originRow+1,gridColumnStart:i%geometry.columns+1,height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
@@ -1363,7 +1424,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
       })}
     </div>
     {failed && <button className="catalog-window-retry" onClick={retry}>Retry card details</button>}
-  </div>;
+  </div></>;
 }
 
 // Keep category navigation history scoped to the server/profile browse preference key.
@@ -1503,11 +1564,12 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
   const query=category==='favorites'?'':fallbackQuery;
   const oversized = !compact && index.value?.bounded === false && kind !== 'live' && category !== 'favorites';
+  const remoteWindow=oversized&&capabilities.value?.catalog_window===true;
   const pageKey = JSON.stringify([indexKey, query]);
   const [pageCursor,setPageCursor] = useState({key:'',offset:0});
   const pageOffset = pageCursor.key === pageKey ? pageCursor.offset : 0;
   const pageResult = useLoad(pageKey+':'+pageOffset,catalogRevision,
-    signal=>api.catalog(kind,pageOffset,category || undefined,query,catalogPageSize,sort,pinFavorites,signal),oversized);
+    signal=>api.catalog(kind,pageOffset,category || undefined,query,catalogPageSize,sort,pinFavorites,signal),oversized&&!remoteWindow);
   const pages = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query,revisions.parental,revisions.portals]), catalogRevision, limit,
     offset => !query && api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
     async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
@@ -1606,15 +1668,18 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
       </aside>
       <section data-browse-pane={live ? 'channels' : 'results'} className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
         <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
-        {!compact && <Status result={result} retry={retry} />}
+        {!compact&&!remoteWindow && <Status result={result} retry={retry} />}
         {compact && !index.value?.complete && <p role="status" className="muted">Catalog incomplete · {index.value?.available ?? 0} cached titles{coldStatus?.state==='running'?' · Loading more from portal…':coldStatus?.state==='queued'?' · Refresh queued':''}</p>}
         {coldStatus?.state==='failed' && <p role="status" className="muted">{coldStatus.error??'Catalog refresh failed'} <Button onClick={()=>void refresh()}>Retry category</Button></p>}
         {compact && index.error && <p role="status" className="muted">Showing cached titles. <Button onClick={retry}>Retry</Button></p>}
         {compact && !compactTitles.length && <Empty>{index.value?.complete ? 'No matching titles' : 'No matching cached titles yet'}</Empty>}
-        {!compact && !items.length && !result.loading && !result.error && <Empty>{text ? 'No matching cached titles' : category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
+        {!compact&&!remoteWindow && !items.length && !result.loading && !result.error && <Empty>{text ? 'No matching cached titles' : category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
         {compact ? <VirtualCatalog key={indexKey+':'+list} index={index.value!} titles={compactTitles} list={list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
           seed={result.value} open={open} favorite={favorite} retry={retry}/>
+        : remoteWindow ? <VirtualCatalog key={pageKey+':'+list} index={index.value!} titles={[]} list={list} kind={kind}
+          api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
+          remoteQuery={query} open={open} favorite={favorite} retry={retry}/>
         : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selectedChannelId ?? remembered?.id ?? selected?.id} render={item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
           const selected = selectedChannelId === item.id;
@@ -1658,7 +1723,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
               caption={seriesCaption} progress={movieProgress} watched={kind === 'series' && item.watched}
               open={() => open(item)} favorite={() => favorite(item)} />;
           })}</div>}
-        {oversized && <div role="group" aria-label="Catalog page" className="browse-actions">
+        {oversized&&!remoteWindow && <div role="group" aria-label="Catalog page" className="browse-actions">
           <Button disabled={pageOffset===0} onClick={()=>setPageCursor({key:pageKey,offset:0})}>First page</Button>
           <Button disabled={pageOffset===0} onClick={()=>setPageCursor({key:pageKey,offset:Math.max(0,pageOffset-catalogPageSize)})}>Previous page</Button>
           <span role="status">Page {Math.floor(pageOffset/catalogPageSize)+1}{!query && count!==undefined ? ' of '+Math.max(1,Math.ceil(count/catalogPageSize)) : ''}</span>
@@ -1666,7 +1731,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
           {!query && count!==undefined && <Button disabled={pageOffset+catalogPageSize>=count} onClick={()=>setPageCursor({key:pageKey,offset:Math.max(0,Math.floor((count-1)/catalogPageSize)*catalogPageSize)})}>Last page</Button>}
         </div>}
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
-        {!compact && result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
+        {!compact&&!remoteWindow && result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
       </section>
       {live && <section className="live-preview" data-browse-pane="preview">{channel && previewEnabled ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{!previewEnabled ? 'Select a channel to preview.' : result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{heldItem && <ActionDialog title={heldItem.title} subtitle={heldItem.kind === 'live' ? 'Live TV' : heldItem.kind === 'movie' ? 'Movie' : 'TV show'} close={() => setHeldItem(undefined)} actions={[

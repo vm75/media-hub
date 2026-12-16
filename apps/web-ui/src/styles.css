@@ -1198,3 +1198,5 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .virtual-rich-row > :is(.row,.channel-row), .virtual-rich-row > .selected, .virtual-rich-row > .selected > .row { height:100%; min-height:0; }
 .virtual-rich-row .row-main, .virtual-rich-row .channel-row > button:first-child { overflow:hidden; }
 .virtual-rich-row .row-main strong, .virtual-rich-row .channel-row > button > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+
+.catalog-placeholder { background: var(--panel, rgba(127,127,127,.08)); border-radius: 8px; opacity: .5; }
