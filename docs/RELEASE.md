@@ -28,31 +28,30 @@ The last three commands prompt for values. Do not put these secrets in .env, Git
 
 ## Cut a release
 
-After accepting A5.5, choose the intended release version. For the first 0.1.0 release, if unused, no bump is necessary. For later releases, e.g. 0.2.0:
+Choose the intended release version, for example:
 
 ```sh
-uv run --no-project python scripts/version.py --set 0.2.0
+uv run --no-project python scripts/version.py --set 0.2.2
 uv run --no-project python scripts/version.py --check
 git diff
 ```
 
-The helper synchronizes Rust, Python, web/mockup manifests and lockfiles and Android versionName, and increments Android versionCode. Commit the version bump through the normal PR and merge process. Do not skip CI. Tag the accepted, tested commit on main, not a feature branch:
+The helper synchronizes Rust, Python, web/mockup manifests and lockfiles and Android versionName, and increments Android versionCode. Commit the version bump through the normal PR process, wait for PR validation, and squash merge to main. Do not skip CI.
+
+A merge that increases VERSION automatically runs **Tag and dispatch release**. It validates the version, creates the immutable version tag on the exact main push commit, and explicitly dispatches **Publish versioned release** on that tag using the built-in GitHub token. No manual tag, additional token or secret is needed. Merges without a version change do not release. A tag pointing elsewhere is rejected, and a retry reuses a matching tag without dispatching an already existing release run.
+
+Manual stable tag pushes still trigger publication. For recovery, rerun the failed tagging workflow if no publisher run exists, or rerun the failed publisher jobs. If a tag already exists but has no publisher run, you can dispatch it explicitly:
 
 ```sh
-git switch main
-git pull --ff-only
-uv run --no-project python scripts/version.py --check
-version="$(cat VERSION)"
-git tag -a "v$version" -m "Media Hub v$version"
-git push origin "v$version"
+gh workflow run publish-image.yml --ref v0.2.2
 ```
 
-A pushed stable version tag matching VERSION triggers the release workflow. If the tag is created by automation using GITHUB_TOKEN, explicitly dispatch the workflow on that existing tag (`gh workflow run publish-image.yml --ref v0.2.0`, substituting the intended tag). Dispatch on a branch cannot publish. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
+Substitute the intended existing tag. Dispatch on a branch cannot publish. It checks main ancestry and version consistency, tests the backend and Docker deployment, signs Android with the production key, and publishes:
 - ghcr.io/vm75/media-hub and docker.io/vm75/media-hub: exact version, v-prefixed version, latest, and full commit SHA tags (Linux amd64).
 - GitHub Releases: `media-hub-vMAJOR.MINOR.PATCH-armeabi-v7a.apk`, `media-hub-vMAJOR.MINOR.PATCH-arm64-v8a.apk`, and their `.sha256` files.
 
 Release tags are immutable; never move or reuse them. Publish versions in increasing order; latest follows the most recently published stable tag. Pin the exact version on deployment hosts. On a failed run, fix missing credentials and rerun the failed jobs from Actions; do not retag a different commit. Registry pushes and GitHub Releases are separate services, so a failure may leave some artifacts already published. Check both registries and the GitHub release before announcing availability.
 
-CI on PRs and main continues to verify changes; it does not publish a release. The normal debug APK workflow publishes only CI artifacts, not production release assets. Google OAuth publishing status is separate: [instructions](ANDROID-RELEASE.md#2-move-youtube-oauth-from-testing-to-in-production).
+PR validation does not publish a release. Only a version-changing push to main or an explicit stable-tag release starts publication. The normal debug APK workflow publishes only CI artifacts, not production release assets. Google OAuth publishing status is separate: [instructions](ANDROID-RELEASE.md#2-move-youtube-oauth-from-testing-to-in-production).
 
 The release image is built once, loaded into Docker, smoke-tested without rebuilding or pulling, and tagged/pushed to both registries. The default-branch Docker and Rust CI workflows warm caches used by later release tags. A cold cache or changed compilation inputs can still require a full build.
