@@ -273,7 +273,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "result_windows":true, "scoped_catalog_sync": true,
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "result_windows":true, "catchup_window":true, "scoped_catalog_sync": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 
@@ -579,7 +579,7 @@ async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query
         let revision=snapshot_revision(&revision_scope,profile,locked,kind,category.as_deref(),sort,pin,&snapshot.digest);
         Ok::<_,rusqlite::Error>((snapshot,revision))
     }).await.map_err(|_|Error::internal())?;
-    if portal.remote_scope()!=scope {return Err(stale_catalog());}
+    if portal.remote_scope()!=scope || !app.catalog_current(&grant) {return Err(stale_catalog());}
     let (snapshot,revision)=result;
     if !snapshot.bounded {return Ok(Json(json!({"bounded":false,"complete":snapshot.complete,"items":[]})));}
     if q.revision.as_ref().is_some_and(|expected|expected!=&revision){return Err(stale_catalog());}
@@ -623,7 +623,7 @@ async fn catalog_items(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<C
         }else{Default::default()};
         Ok(Some((rows,progresses,season_counts)))
     }).await.map_err(|_|Error::internal())?;
-    if portal.remote_scope()!=scope {return Err(stale_catalog());}
+    if portal.remote_scope()!=scope || !app.catalog_current(&grant) {return Err(stale_catalog());}
     let (rows,progresses,seasons)=result.ok_or_else(stale_catalog)?;
     let artwork_base=portal.artwork_base();
     Ok(Json(json!({"items":rows.into_iter().map(|row|{

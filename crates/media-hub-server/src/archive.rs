@@ -2,10 +2,12 @@
 use crate::{api::{self, Error, Result}, state::{Grant, Shared}};
 use media_hub_core::Command;
 use tokio::sync::oneshot;
-use axum::{extract::State, http::HeaderMap, Json};
+use axum::{extract::{State,Query}, http::HeaderMap, Json};
 use media_hub_library::BrowseSort;
 use media_hub_providers::stalker::archive_enabled;
 use serde_json::{json, Value};
+use serde::Deserialize;
+use sha2::{Digest,Sha256};
 use std::{collections::HashMap, sync::Mutex, time::Duration};
 
 pub(crate) struct ArchiveCache(Mutex<HashMap<(String,String),bool>>);
@@ -32,7 +34,15 @@ pub(crate) fn refresh_time() -> std::result::Result<String,String> {
     if valid_time(&value) { Ok(value) } else { Err("MEDIA_HUB_CATCHUP_REFRESH_TIME must be HH:MM (24-hour server local time)".into()) }
 }
 
-pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
+#[derive(Deserialize,Default)]
+pub(crate) struct ChannelQuery {
+    #[serde(default)] window: bool,
+    #[serde(default)] offset: usize,
+    limit: Option<usize>,
+    revision: Option<String>,
+    anchor: Option<String>,
+}
+pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<ChannelQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
@@ -42,11 +52,29 @@ pub(crate) async fn channels(State(app): State<Shared>, headers: HeaderMap) -> R
         db.server_catalog(profile,"live",None,"",u32::MAX,0,BrowseSort::ChannelNumber,true)))
         .await.map_err(|_|Error::internal())?;
     if !app.catalog_current(&grant){return Err(Error::missing());}
-    let items: Vec<_> = rows.into_iter().filter(|row| {
+    let scope=portal.archive_scope();
+    let eligible: Vec<_> = rows.into_iter().filter(|row| {
         let raw: Value = serde_json::from_str(&row.item.raw).unwrap_or_default();
-        archive_enabled(&raw) && app.archive_cache.available(&portal.archive_scope(),&row.item.id)
-    }).map(|row| api::entry(&app,row,&artwork_base,&portal)).collect();
-    Ok(Json(json!({"items":items})))
+        archive_enabled(&raw) && app.archive_cache.available(&scope,&row.item.id)
+    }).collect();
+    if !q.window {
+        let items:Vec<_>=eligible.into_iter().map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
+        return Ok(Json(json!({"items":items})));
+    }
+    let limit=q.limit.unwrap_or(100).clamp(1,100);
+    let total=eligible.len();
+    let mut hash=Sha256::new();
+    hash.update(format!("{:?}",grant.catalog_scope()).as_bytes());
+    for row in &eligible {
+        hash.update(serde_json::to_vec(&(&row.item.id,&row.item.title)).map_err(|_|Error::internal())?);
+    }
+    let revision=format!("{:x}",hash.finalize());
+    if q.revision.as_ref().is_some_and(|r|r!=&revision){return Err(api::stale_catalog());}
+    let anchor=q.anchor.as_ref().and_then(|id|eligible.iter().position(|row|&row.item.id==id));
+    let offset=anchor.map(|i|i/limit*limit).unwrap_or(q.offset);
+    let items:Vec<_>=eligible.into_iter().skip(offset).take(limit).map(|row|api::entry(&app,row,&artwork_base,&portal)).collect();
+    if !app.catalog_current(&grant){return Err(api::stale_catalog());}
+    Ok(Json(json!({"items":items,"total":total,"revision":revision,"limit":limit,"offset":offset,"anchor":anchor})))
 }
 pub(crate) async fn status(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;

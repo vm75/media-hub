@@ -1176,19 +1176,19 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
 }
 
 // The compact index owns logical order; only viewport cards are hydrated.
-function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed, remoteQuery, windowLoader, renderItem, initialOffset=0, scopeName, onWindowItems }: {
+function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed, remoteQuery, windowLoader, renderItem, initialOffset=0, scopeName, onWindowItems, rowPitch=72 }: {
   index: CatalogIndex; titles: CatalogTitle[]; list: boolean; kind: ServerKind; api: ServerApi; category: string;
   sort: BrowseOrder; pinFavorites: boolean; revision: number; grantId: string; open: (item: ServerItem) => void;
   favorite: (item: ServerItem) => void; retry: () => void; seed?: ServerItem[]; remoteQuery?:string;
   windowLoader?:(offset:number,token:string|undefined,signal:AbortSignal)=>Promise<CatalogWindow>;
   renderItem?:(item:ServerItem,index:number)=>ReactNode;initialOffset?:number;scopeName?:string;
-  onWindowItems?:(items:ServerItem[])=>void;
+  onWindowItems?:(items:ServerItem[])=>void;rowPitch?:number;
 }) {
   const isFavorite = useFavoriteState();
   const host = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useViewState('catalog-anchor:' + JSON.stringify([scopeName??kind, category, sort, pinFavorites]), initialOffset);
-  const [geometry, setGeometry] = useState({ columns: list ? 1 : 4, pitch: list ? 72 : 260, visible: 4 });
+  const [geometry, setGeometry] = useState({ columns: list ? 1 : 4, pitch: list ? rowPitch : 260, visible: 4 });
   const [topRow, setTopRow] = useState(Math.floor(anchor / geometry.columns));
   const [cards, setCards] = useState(() => new Map((seed ?? []).map(item => [item.id, item])));
   const [failed, setFailed] = useState(false);
@@ -1301,7 +1301,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
         const gap = list ? 0 : parseFloat(style.rowGap) || 0;
         const width = list ? node.clientWidth : (node.clientWidth - (parseFloat(style.paddingRight)||0) -
           (columns-1)*(parseFloat(style.columnGap)||0))/columns;
-        const pitch = list ? 72 : Math.max(100, width * 260 / 202 + 60 + gap);
+        const pitch = list ? rowPitch : Math.max(100, width * 260 / 202 + 60 + gap);
         const parent = scrollParent();
         const rect = outer.getBoundingClientRect();
         const height = parent?.clientHeight ?? window.innerHeight;
@@ -1317,7 +1317,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     window.addEventListener('resize', measure);
     measure();
     return () => { observer.disconnect(); cancelAnimationFrame(frame); window.removeEventListener('scroll', measure, true); window.removeEventListener('resize', measure); };
-  }, [list]);
+  }, [list,rowPitch]);
   useLayoutEffect(() => {
     if (!initial.current) return;
     initial.current = false;
@@ -1425,11 +1425,11 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
       {positions.map(i => {
         const title=atTitle(i);
         if(!title)return <div key={'pending-'+i} aria-hidden="true" className="catalog-cell catalog-placeholder"
-          style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list?72:geometry.pitch}}/>;
+          style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list?rowPitch:geometry.pitch}}/>;
         const hydrated=remote?atItem(i):cards.get(title.id);
         const item:ServerItem=hydrated ? {...hydrated,title:title.title} : {id:title.id,title:title.title,kind,parent:null,added:null,favorite:false,watched:false,position:0};
         return <div key={titleKey(i)} data-catalog-index={i} data-catalog-id={titleKey(i)} className="catalog-cell"
-          style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list ? 72 : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
+          style={{position:'absolute',top:Math.floor(i/geometry.columns)*geometry.pitch,gridColumnStart:i%geometry.columns+1,gridColumnEnd:i%geometry.columns+2,left:0,right:0,height:list ? rowPitch : geometry.pitch-(parseFloat(grid.current ? getComputedStyle(grid.current).rowGap : '29')||0)}}>
           {renderItem?renderItem(item,i):list ? <Row title={item.title} detail={media(item,grantId).meta} focusId={itemKey(kind,item.id)}
             leading={<RowArtwork src={artwork(grantId,item)} kind={kind}/>} open={()=>open(item)}
             trailing={hydrated && <Favorite title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>}/>
@@ -1444,7 +1444,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
 }
 
 // Keep category navigation history scoped to the server/profile browse preference key.
-const lastLiveChannels = new Map<string, { id: string; limit: number }>();
+const lastLiveChannels = new Map<string, { id: string; limit: number; index?:number }>();
 function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favorite, playback, kind, prefKey, selected, initialCategory = '', deferPreview = false, returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
   kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; deferPreview?: boolean; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
 }) {
@@ -1482,7 +1482,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   }, [focused, full, editing, heldItem]);
   function enterFullscreen(item: ServerItem, button?: HTMLElement | null) {
     if (button) opener.current = button;
-    lastLiveChannels.set(memoryKey(category), { id: item.id, limit });
+    lastLiveChannels.set(memoryKey(category), { ...lastLiveChannels.get(memoryKey(category)), id: item.id, limit });
     setFocused(undefined);
     setPreview(item);
     setFull(true);
@@ -1583,9 +1583,11 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   const categories = useLoad('categories-' + kind, revisions.catalog, () => api.categories(kind));
   const counts = useLoad('counts-' + kind, revisions.counts, () => api.catalogCounts(kind));
   const query=category==='favorites'&&capabilities.value?.result_windows!==true?'':fallbackQuery;
+  const count = counts.value && (category === 'favorites' ? counts.value.favorites : category ? counts.value.categories[category] ?? 0 : counts.value.all);
+  const largeLive=kind==='live'&&(count??0)>100&&(category==='favorites'?capabilities.value?.result_windows===true:capabilities.value?.catalog_window===true);
   const oversized = !compact && index.value?.bounded === false && kind !== 'live' && category !== 'favorites';
-  const favoriteWindow=kind!=='live'&&category==='favorites'&&capabilities.value?.result_windows===true;
-  const remoteWindow=oversized&&capabilities.value?.catalog_window===true||favoriteWindow;
+  const favoriteWindow=(kind!=='live'||largeLive)&&category==='favorites'&&capabilities.value?.result_windows===true;
+  const remoteWindow=oversized&&capabilities.value?.catalog_window===true||favoriteWindow||largeLive;
   const pageKey = JSON.stringify([indexKey, query]);
   const [pageCursor,setPageCursor] = useState({key:'',offset:0});
   const pageOffset = pageCursor.key === pageKey ? pageCursor.offset : 0;
@@ -1594,23 +1596,24 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   const pages = useCatalogPages(JSON.stringify([kind, category, sort, pinFavorites,query,revisions.parental,revisions.portals]), catalogRevision, limit,
     offset => !query && api.hasBrowsePage(kind, category, sort, pinFavorites, offset, catalogPageSize),
     async (offset, signal) => category === 'favorites' ? api.favorites(kind, offset, false, sort, signal)
-      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact&&!oversized&&!favoriteWindow);
+      : (await api.catalog(kind, offset, category || undefined, query, catalogPageSize, sort, pinFavorites, signal)).items,!compact&&!oversized&&!remoteWindow);
   const result: CatalogPages = oversized ? {key:pageKey,revision:catalogRevision,offset:pageOffset+(pageResult.value?.items.length??0),done:(pageResult.value?.items.length??0)<catalogPageSize,loading:pageResult.loading,error:pageResult.error,value:pageResult.value?.items} : pages;
+  const [liveWindow,setLiveWindow]=useState<{key:string;items:ServerItem[]}>();
   const title = names[kind];
   const items = useMemo(() => {
     const needle = text.trim().toLowerCase();
-    const list = result.value ?? [];
+    const list = largeLive ? (liveWindow?.key===pageKey?liveWindow.items:[]) : result.value ?? [];
     return needle ? list.filter(item => item.title.toLowerCase().includes(needle)) : list;
-  }, [result.value, text]);
+  }, [result.value, text,largeLive,liveWindow,pageKey]);
   const remembered = lastLiveChannels.get(memoryKey(category));
   const fallbackChannel = items.find(item => item.id === remembered?.id) ?? items[0];
   const currentPreview = preview && items.find(item => item.id === preview.id);
-  const channel = full ? currentPreview ?? preview ?? fallbackChannel : currentPreview ?? fallbackChannel;
-  const selectedChannelId = focused && items.some(item => item.id === focused.id) ? focused.id : channel?.id;
-  function selectChannel(item: ServerItem) {
+  const channel = full || largeLive ? currentPreview ?? preview ?? fallbackChannel : currentPreview ?? fallbackChannel;
+  const selectedChannelId = focused && (largeLive || items.some(item => item.id === focused.id)) ? focused.id : channel?.id;
+  function selectChannel(item: ServerItem,index?:number) {
     // Highlight now; debounce only the actual stream/EPG switch.
     setPreview(old => old ?? channel);
-    lastLiveChannels.set(memoryKey(category), { id: item.id, limit });
+    lastLiveChannels.set(memoryKey(category), { id: item.id, limit,index });
     setFocused(item);
   }
   useLayoutEffect(() => {
@@ -1621,7 +1624,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   async function cycle(direction: -1 | 1, preserveButton = false) {
     if (!channel || cycling.current) return;
     const index = items.findIndex(item => item.id === channel.id);
-    let next = index >= 0 ? items[index + direction] : undefined;
+    let next = !largeLive && index >= 0 ? items[index + direction] : undefined;
     if (!next) {
       cycling.current = true;
       try {
@@ -1658,11 +1661,41 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   const selectedCategory = visibleCategories?.find(value => value.id === category);
   const allLabel = live ? 'All Channels' : 'All ' + title;
   const categoryLabel = category === 'favorites' ? 'Favorites' : selectedCategory?.name ?? (live ? allLabel : title);
-  const count = counts.value && (category === 'favorites' ? counts.value.favorites
-    : category ? counts.value.categories[category] ?? 0 : counts.value.all);
   const more = !compact && !oversized && !remoteWindow && !result.done && !result.error && !!result.value && (count === undefined || count > result.offset);
-  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); setManualJob(undefined); setRefreshing(false); };
+  const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { ...lastLiveChannels.get(memoryKey(category)), id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); setManualJob(undefined); setRefreshing(false); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
+  const renderChannel=(item:ServerItem,index?:number)=>{
+          const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
+          const selected = selectedChannelId === item.id;
+          const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
+          return <div key={item.id} className={`channel-row${selected ? ' selected' : ''}`}>
+          <button aria-label={item.title} aria-description={number && `Channel ${number}`} aria-current={selected || undefined}
+              onPointerDown={() => { heldClick.current = false; window.clearTimeout(holdTimer.current); holdTimer.current = window.setTimeout(() => { heldClick.current = true; setHeldItem(item); }, HOLD_DURATION_MS); }}
+              onPointerUp={() => window.clearTimeout(holdTimer.current)} onPointerLeave={() => window.clearTimeout(holdTimer.current)}
+              onContextMenu={event => { event.preventDefault(); heldClick.current = true; setHeldItem(item); }}
+              data-focus-id={'live:' + item.id} data-navigation="preview-on-focus"
+              onFocus={() => { if (isDirectionalSelection()) selectChannel(item,index); }}
+              onBlur={() => { window.clearTimeout(holdTimer.current); holdTimer.current = undefined; }}
+              onKeyDown={event => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                if (event.repeat) return;
+                heldClick.current = false;
+                window.clearTimeout(holdTimer.current);
+                holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; heldClick.current = true; setHeldItem(item); }, HOLD_DURATION_MS);
+              }}
+              onKeyUp={event => {
+                if (event.key !== 'Enter' || holdTimer.current === undefined) return;
+                event.preventDefault(); window.clearTimeout(holdTimer.current); holdTimer.current = undefined;
+                enterFullscreen(item, event.currentTarget);
+              }} onClick={() => { if (heldClick.current) { heldClick.current = false; return; } selectChannel(item,index); setPreview(item); }}>
+              <small className="channel-number" aria-hidden="true">{number ?? '—'}</small>
+              <b className="channel-mark" aria-hidden="true"><Thumbnail src={artwork(grantId, item)} fallback={logoArtwork(item)} /><span>{mark}</span></b>
+              <span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
+            </button>
+            <Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />
+          </div>;
+        };
   return <><Heading title={title} browseToolbar><Filter label={filterLabel} value={text} change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />
     <div className="browse-actions" role="group" aria-label="Browse actions">
     <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favorites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} aria-disabled={refreshing} data-focus-id="browse-refresh" onClick={() => void refresh()}><RefreshCw /></IconButton>
@@ -1700,42 +1733,11 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
         {compact ? <VirtualCatalog key={indexKey+':'+list} index={index.value!} titles={compactTitles} list={list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
           seed={result.value} open={open} favorite={favorite} retry={retry}/>
-        : remoteWindow ? <VirtualCatalog key={pageKey+':'+list} index={index.value??{bounded:false,complete:true,items:[]}} titles={[]} list={list} kind={kind}
+        : remoteWindow ? <VirtualCatalog key={pageKey+':'+list} index={index.value??{bounded:false,complete:true,items:[]}} titles={[]} list={largeLive||list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
-          remoteQuery={query} windowLoader={favoriteWindow?(offset,token,signal)=>api.resultWindow('favorites',kind,query,offset,sort,token,signal):undefined}
+          remoteQuery={query} initialOffset={largeLive&&!query?remembered?.index??0:0} rowPitch={largeLive&&list?56:72} renderItem={largeLive?renderChannel:undefined} onWindowItems={largeLive?items=>setLiveWindow({key:pageKey,items}):undefined} windowLoader={favoriteWindow?(offset,token,signal)=>api.resultWindow('favorites',kind,query,offset,sort,token,signal):undefined}
           open={open} favorite={favorite} retry={retry}/>
-        : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selectedChannelId ?? remembered?.id ?? selected?.id} render={item => {
-          const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
-          const selected = selectedChannelId === item.id;
-          const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
-          return <div key={item.id} className={`channel-row${selected ? ' selected' : ''}`}>
-          <button aria-label={item.title} aria-description={number && `Channel ${number}`} aria-current={selected || undefined}
-              onPointerDown={() => { heldClick.current = false; window.clearTimeout(holdTimer.current); holdTimer.current = window.setTimeout(() => { heldClick.current = true; setHeldItem(item); }, HOLD_DURATION_MS); }}
-              onPointerUp={() => window.clearTimeout(holdTimer.current)} onPointerLeave={() => window.clearTimeout(holdTimer.current)}
-              onContextMenu={event => { event.preventDefault(); heldClick.current = true; setHeldItem(item); }}
-              data-focus-id={'live:' + item.id} data-navigation="preview-on-focus"
-              onFocus={() => { if (isDirectionalSelection()) selectChannel(item); }}
-              onBlur={() => { window.clearTimeout(holdTimer.current); holdTimer.current = undefined; }}
-              onKeyDown={event => {
-                if (event.key !== 'Enter') return;
-                event.preventDefault();
-                if (event.repeat) return;
-                heldClick.current = false;
-                window.clearTimeout(holdTimer.current);
-                holdTimer.current = window.setTimeout(() => { holdTimer.current = undefined; heldClick.current = true; setHeldItem(item); }, HOLD_DURATION_MS);
-              }}
-              onKeyUp={event => {
-                if (event.key !== 'Enter' || holdTimer.current === undefined) return;
-                event.preventDefault(); window.clearTimeout(holdTimer.current); holdTimer.current = undefined;
-                enterFullscreen(item, event.currentTarget);
-              }} onClick={() => { if (heldClick.current) { heldClick.current = false; return; } selectChannel(item); setPreview(item); }}>
-              <small className="channel-number" aria-hidden="true">{number ?? '—'}</small>
-              <b className="channel-mark" aria-hidden="true"><Thumbnail src={artwork(grantId, item)} fallback={logoArtwork(item)} /><span>{mark}</span></b>
-              <span>{item.title}{item.catchup && <small className="accent">⌁ Catch-up</small>}</span>
-            </button>
-            <Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />
-          </div>;
-        }} /> : list ? <WindowedRows items={items} identify={item=>itemKey(item.kind,item.id)} render={item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
+        : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selectedChannelId ?? remembered?.id ?? selected?.id} render={renderChannel} /> : list ? <WindowedRows items={items} identify={item=>itemKey(item.kind,item.id)} render={item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
           leading={<RowArtwork src={artwork(grantId, item)} kind={item.kind} />}
           open={() => open(item)} onHold={() => setHeldItem(item)} trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />} />
           : <div className="poster-grid">{items.map(item => {
@@ -1814,7 +1816,7 @@ function catchupDays() {
   });
 }
 
-function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, openDownloads, initialChannel }: Actions & { initialChannel?: ServerItem }) {
+function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, openDownloads, grantId, initialChannel }: Actions & { initialChannel?: ServerItem }) {
   const isFavorite = useFavoriteState();
   const days = useMemo(catchupDays, []);
   const [dayIndex, setDayIndex] = useViewState('catchup-day', 6);
@@ -1831,9 +1833,14 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
   const channelList = useRef<HTMLElement>(null);
   const focusedOnOpen = useRef(false);
   const capabilities = useLoad('catchup-capabilities', revisions.portals, () => api.capabilities());
-  const channelsResult = useLoad('catchup-channels', revisions.liveCatalog+(revisions.catalogScopes.live??0), async () => (await api.catchupChannels()).items);
-  const available = channelsResult.value ?? (initialChannel?.catchup ? [initialChannel] : []);
-  const channel = available.find(item => item.id === selectedId) ?? available[0];
+  const revision=revisions.liveCatalog+(revisions.catalogScopes.live??0);
+  const windowed=capabilities.value?.catchup_window===true;
+  const initialWindow=useLoad('catchup-window:'+revisions.portals+':'+revisions.parental,revision,signal=>api.catchupWindow(0,undefined,signal,selectedId||undefined),windowed);
+  const channelsResult = useLoad('catchup-channels', revision, async () => (await api.catchupChannels()).items,!!capabilities.value&&!windowed);
+  const [visibleWindow,setVisibleWindow]=useState<ServerItem[]>([]);
+  const [chosen,setChosen]=useState<ServerItem>();
+  const available = windowed?initialWindow.value?.items??[]:channelsResult.value ?? (initialChannel?.catchup ? [initialChannel] : []);
+  const channel = available.find(item => item.id === selectedId) ?? (windowed?visibleWindow.find(item=>item.id===selectedId)??(chosen?.id===selectedId?chosen:undefined):undefined) ?? available[0];
   const changedChannel = dayChannel !== (channel?.id ?? '');
   const currentDay = changedChannel ? days.length - 1 : dayIndex;
   const selectedDay = days[currentDay] ?? days[6];
@@ -1885,6 +1892,10 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
 
   const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
+  const renderChannel=(item:ServerItem)=><div className={channel?.id===item.id?'selected':''} key={item.id}>
+          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) {setSelectedId(item.id);setChosen(item);} }} onHold={() => setHeldChannel(item)}
+            trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />
+  </div>;
   return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={back} />
     <div className="catch-layout">
       <aside ref={channelList} className="panel catch-channels" data-browse-pane="categories">
@@ -1894,11 +1905,8 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         <small>Channels with advertised or verified recordings</small>
         {scanRunning && <small role="status">{slowScan ? 'Still waiting for the portal. You can change channels or leave this screen.' : 'Refreshing selected channel and date…'}</small>}
         {scanError && <small role="alert">{scanError} Previously loaded recordings are retained.</small>}
-        <Status result={channelsResult} retry={retry} />
-        <div className="catchup-channel-rows">{available.length ? <WindowedRows items={available} identify={item=>item.id} pitch={60} initialId={initialChannel?.id} render={item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
-          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }} onHold={() => setHeldChannel(item)}
-            trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />
-        </div>} /> : !channelsResult.loading && <Empty>No catch-up channels available</Empty>}</div>
+        <Status result={windowed?initialWindow:channelsResult} retry={retry} />
+        <div className="catchup-channel-rows">{windowed&&initialWindow.value ? <VirtualCatalog key={'catchup:'+revisions.portals+':'+revisions.parental} scopeName="catchup" index={{bounded:false,complete:true,items:[]}} titles={[]} list kind="live" api={api} category="" sort="channel" pinFavorites revision={revision} grantId={grantId} initialOffset={initialWindow.value.anchor??0} rowPitch={60} windowLoader={(offset,token,signal)=>api.catchupWindow(offset,token,signal)} onWindowItems={setVisibleWindow} renderItem={renderChannel} open={()=>{}} favorite={favorite} retry={retry}/> : available.length ? <WindowedRows items={available} identify={item=>item.id} pitch={60} initialId={initialChannel?.id} render={renderChannel} /> : !channelsResult.loading && !initialWindow.loading && <Empty>No catch-up channels available</Empty>}</div>
       </aside>
       <section ref={guide} className="panel guide" data-browse-pane="results" aria-busy={archive.loading}>
         {channel ? <>

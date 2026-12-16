@@ -22,7 +22,7 @@ export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
-export type CatalogWindow = {items:ServerItem[];total:number;revision:string;limit:number};
+export type CatalogWindow = {items:ServerItem[];total:number;revision:string;limit:number;offset?:number;anchor?:number|null};
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
 export type Portal = {
   id: string;
@@ -401,6 +401,9 @@ export class ServerApi {
   private async guide<T>(name: 'epg' | 'catchup', query: Record<string, string>, force: boolean, signal?: AbortSignal) {
     const path = endpoint(name, name === 'epg' ? { ...query, force: false } : query);
     return this.read<T>(path, signal, force ? endpoint(name, { ...query, force: true }) : undefined);
+  }
+  catchupWindow(offset:number,revision?:string,signal?:AbortSignal,anchor?:string){
+    return this.request<CatalogWindow>('GET',endpoint('catchup/channels',{window:true,offset,limit:100,...(revision&&{revision}),...(anchor&&{anchor})}),undefined,undefined,signal);
   }
   catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
   catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }

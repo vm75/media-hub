@@ -733,7 +733,8 @@ impl Library {
         let (sql,phrase)=self.search_sql(term,false);
         let mut stmt=self.db.prepare_cached(&sql)?;
         let parse=|r:&rusqlite::Row<'_>|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?});
-        stmt.query_map(params![profile,term,limit,offset,phrase,kind],parse)?.collect()
+        let rows=stmt.query_map(params![profile,term,limit,offset,phrase,kind],parse)?.collect();
+        rows
     }
     pub fn search_window(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<(Vec<Entry>,usize,String)>{
         let key=serde_json::json!(["search",term,kind]).to_string();
