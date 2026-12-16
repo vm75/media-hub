@@ -1191,3 +1191,10 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .catalog-virtual-list .catalog-cell > .row { height: 72px; min-height: 72px; overflow: hidden; }
 .catalog-virtual-grid .card-link small { min-height: 1em; }
 .catalog-window-retry { position: sticky; top: 0; z-index: 2; background: var(--panel); padding: 8px; }
+
+/* Loaded row lists use fixed-height slots only after crossing the virtual threshold. */
+.virtual-rich-rows { position:relative; overflow-anchor:none; }
+.virtual-rich-row { position:absolute; inset-inline:0; overflow:hidden; }
+.virtual-rich-row > :is(.row,.channel-row), .virtual-rich-row > .selected, .virtual-rich-row > .selected > .row { height:100%; min-height:0; }
+.virtual-rich-row .row-main, .virtual-rich-row .channel-row > button:first-child { overflow:hidden; }
+.virtual-rich-row .row-main strong, .virtual-rich-row .channel-row > button > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }

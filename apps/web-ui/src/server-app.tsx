@@ -7,7 +7,7 @@ import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, t
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
-import { browseSelectionDelay, captureFocus, deferBrowseRead, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
+import { browseSelectionDelay, captureFocus, deferBrowseRead, focusForDirection, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
 import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, BrowseLoadMarker, Button, Card, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand } from './ui';
@@ -1061,6 +1061,93 @@ function useCatalogPages(key: string, revision: number, limit: number, cached: (
   return state.key === key ? state : { key, revision, offset: 0, done: false, loading: true } as CatalogPages;
 }
 
+// Bound mounted rich rows independently of the number of cached or loaded items.
+// Small lists keep their original structure and navigation.
+function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
+  items:T[]; identify:(item:T)=>string; render:(item:T)=>ReactNode; pitch?:number; initialId?:string;
+}) {
+  const host=useRef<HTMLDivElement>(null);
+  const [top,setTop]=useState(0);
+  const [height,setHeight]=useState(720);
+  const pending=useRef<{id:string;control:number}|undefined>(undefined);
+  const lastFocus=useRef<string|undefined>(undefined);
+  const virtual=items.length>120;
+  const first=Math.max(0,Math.min(top,Math.max(0,items.length-1))-5);
+  const last=Math.min(items.length,first+Math.min(48,Math.ceil(height/pitch)+12));
+  const range=virtual?items.slice(first,last):items;
+  function parent(){
+    let node=host.current?.parentElement;
+    while(node) {
+      if(/(auto|scroll)/.test(getComputedStyle(node).overflowY)&&node.clientHeight>0)return node;
+      node=node.parentElement;
+    }
+    return undefined;
+  }
+  function move(index:number) {
+    const rect=host.current?.getBoundingClientRect();
+    if(!rect)return;
+    const scroll=parent();
+    const delta=rect.top+index*pitch-(scroll?.getBoundingClientRect().top??0);
+    if(scroll)scroll.scrollBy({top:delta,behavior:'instant'});else window.scrollBy({top:delta,behavior:'instant'});
+    setTop(index);
+  }
+  useLayoutEffect(()=>{
+    if(!virtual||!host.current)return;
+    let frame=0;
+    const measure=()=>{
+      cancelAnimationFrame(frame);
+      frame=requestAnimationFrame(()=>{
+        if(!host.current)return;
+        const scroll=parent();
+        setHeight(scroll?.clientHeight??window.innerHeight);
+        setTop(Math.max(0,Math.floor(((scroll?.getBoundingClientRect().top??0)-host.current.getBoundingClientRect().top)/pitch)));
+      });
+    };
+    const observer=new ResizeObserver(measure);
+    observer.observe(host.current);
+    window.addEventListener('scroll',measure,true);window.addEventListener('resize',measure);
+    measure();
+    return()=>{observer.disconnect();cancelAnimationFrame(frame);window.removeEventListener('scroll',measure,true);window.removeEventListener('resize',measure);};
+  },[virtual,pitch]);
+  useLayoutEffect(()=>{
+    if(!virtual||!initialId)return;
+    const at=items.findIndex(item=>identify(item)===initialId);
+    if(at>=0&&(at<first||at>=last))move(at);
+  // Initial selected channel only; ordinary user scrolling must not snap back.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[virtual,initialId]);
+  useLayoutEffect(()=>{
+    if(!pending.current)return;
+    const node=[...(host.current?.querySelectorAll<HTMLElement>('[data-window-id]')??[])].find(n=>n.dataset.windowId===pending.current?.id);
+    const buttons=node?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"])');
+    const target=buttons?.[Math.min(pending.current.control,buttons.length-1)];
+    if(target){pending.current=undefined;focusForDirection(target);}
+  });
+  if(!virtual)return <>{items.map(render)}</>;
+  return <div className="virtual-rich-rows" ref={host} style={{height:items.length*pitch}}
+    onFocusCapture={e=>{lastFocus.current=(e.target as HTMLElement).closest<HTMLElement>('[data-window-id]')?.dataset.windowId;}}
+    onKeyDown={e=>{
+      if(e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
+      const cell=(e.target as HTMLElement).closest<HTMLElement>('[data-window-index]');
+      if(!cell)return;
+      const index=Number(cell.dataset.windowIndex);
+      const next=e.key==='ArrowDown'?index+1:e.key==='ArrowUp'?index-1:e.key==='Home'?0:e.key==='End'?items.length-1:index;
+      if(next===index||next<0||next>=items.length)return;
+      e.preventDefault();
+      const buttons=[...cell.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"])')];
+      const control=Math.max(0,buttons.indexOf(e.target as HTMLElement));
+      pending.current={id:identify(items[next]),control};
+      const node=[...(host.current?.querySelectorAll<HTMLElement>('[data-window-id]')??[])].find(n=>n.dataset.windowId===pending.current?.id);
+      const candidates=node?.querySelectorAll<HTMLElement>('button:not(:disabled):not([tabindex="-1"])');
+      const target=candidates?.[Math.min(control,candidates.length-1)];
+      if(target){pending.current=undefined;focusForDirection(target);}
+      else move(next);
+    }}>
+    {range.map((item,i)=><div className="virtual-rich-row" data-window-id={identify(item)} data-window-index={first+i}
+      key={identify(item)} style={{top:(first+i)*pitch,height:pitch}}>{render(item)}</div>)}
+  </div>;
+}
+
 // The compact index owns logical order; only viewport cards are hydrated.
 function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, retry, seed }: {
   index: CatalogIndex; titles: CatalogTitle[]; list: boolean; kind: ServerKind; api: ServerApi; category: string;
@@ -1488,7 +1575,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
         {compact ? <VirtualCatalog key={indexKey+':'+list} index={index.value!} titles={compactTitles} list={list} kind={kind}
           api={api} category={category} sort={sort} pinFavorites={pinFavorites} revision={catalogRevision} grantId={grantId}
           seed={result.value} open={open} favorite={favorite} retry={retry}/>
-        : live ? items.map(item => {
+        : live ? <WindowedRows items={items} identify={item=>item.id} pitch={list?56:72} initialId={selected?.id} render={item => {
           const number = item.channel_number == null ? undefined : String(item.channel_number).padStart(3, '0');
           const selected = selectedChannelId === item.id;
           const mark = item.title.trim().split(/\s+/u).slice(0, 3).map(word => Array.from(word)[0]).join('').toUpperCase();
@@ -1519,9 +1606,9 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
             </button>
             <Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />
           </div>;
-        }) : list ? items.map(item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
+        }} /> : list ? <WindowedRows items={items} identify={item=>itemKey(item.kind,item.id)} render={item => <Row key={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta}
           leading={<RowArtwork src={artwork(grantId, item)} kind={item.kind} />}
-          open={() => open(item)} onHold={() => setHeldItem(item)} trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />)
+          open={() => open(item)} onHold={() => setHeldItem(item)} trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />} />
           : <div className="poster-grid">{items.map(item => {
             const movieProgress = kind === 'movie' && !item.watched && item.progress != null && item.progress > 0 && item.progress < 1 ? item.progress : undefined;
             const seriesCaption = kind === 'series'
@@ -1672,10 +1759,10 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
         {scanRunning && <small role="status">{slowScan ? 'Still waiting for the portal. You can change channels or leave this screen.' : 'Refreshing selected channel and date…'}</small>}
         {scanError && <small role="alert">{scanError} Previously loaded recordings are retained.</small>}
         <Status result={channelsResult} retry={retry} />
-        <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
+        <div className="catchup-channel-rows">{available.length ? <WindowedRows items={available} identify={item=>item.id} pitch={60} initialId={initialChannel?.id} render={item => <div className={channel?.id === item.id ? 'selected' : ''} key={item.id}>
           <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) setSelectedId(item.id); }} onHold={() => setHeldChannel(item)}
             trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />
-        </div>) : !channelsResult.loading && <Empty>No catch-up channels available</Empty>}</div>
+        </div>} /> : !channelsResult.loading && <Empty>No catch-up channels available</Empty>}</div>
       </aside>
       <section ref={guide} className="panel guide" data-browse-pane="results" aria-busy={archive.loading}>
         {channel ? <>
@@ -2122,11 +2209,15 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   const connected=status.value?.connected===true;
   const showYouTube=type==='All'||type==='YouTube';
   const listRevision = page === 'Favorites' ? revisions.favorites : page === 'Watch History' ? revisions.history : revisions.movieCatalog + revisions.liveCatalog + revisions.seriesCatalog + Object.values(revisions.catalogScopes).reduce((a,b)=>a+b,0);
-  const result = useLoad(page + ':' + query, listRevision, async (): Promise<HistoryRow[]> => {
-    if (page === 'Watch History') return api.history();
-    const rows = page === 'Favorites' ? await api.favorites() : query ? (await api.search(query)).items : [];
-    return rows.map(item => ({ item, episode: null, last_played: 0 }));
-  },type!=='YouTube');
+  const filterKind=type==='Live TV'?'live':type==='Movies'?'movie':type==='TV Shows'?'series':undefined;
+  const [localLimit,setLocalLimit]=useState(catalogPageSize);
+  useEffect(()=>setLocalLimit(catalogPageSize),[page,query,type]);
+  const local=useCatalogPages(JSON.stringify([page,query,type,revisions.parental,revisions.portals]),listRevision,localLimit,
+    ()=>false,async(offset,signal)=>page==='Favorites'?api.favorites(filterKind,offset,false,'name',signal,catalogPageSize)
+      :query?(await api.search(query,offset,catalogPageSize,filterKind,signal)).items:[],
+    type!=='YouTube'&&page!=='Watch History');
+  const history=useLoad('history',listRevision,()=>api.history(),page==='Watch History'&&type!=='YouTube');
+  const result=page==='Watch History'?history:{...local,value:local.value?.map(item=>({item,episode:null,last_played:0} as HistoryRow))};
   // Remote search is explicitly submitted, avoiding a quota-expensive
   // YouTube search for each keystroke. Local IPTV search stays incremental.
   const youtubeEnabled=connected&&showYouTube&&(!isSearch||!!remoteQuery&&remoteQuery===text.trim());
@@ -2161,7 +2252,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
     <div className="library-tabs" data-browse-toolbar="results"><Tabs options={kinds} value={type} change={setType} /></div>
     <div data-browse-pane="library">
     {showLocal&&<><Status result={result} retry={retry} />
-      <div className="rows">{rows.map(({ item, episode, catalog_id }) => {
+      <div className="rows"><WindowedRows items={rows} identify={row=>itemKey(row.item.kind,row.item.id)} render={({ item, episode, catalog_id }) => {
         const image = artwork(grantId, item, { catalogId: catalog_id });
         const fallback = logoArtwork(item);
         return <Row key={itemKey(item.kind, item.id)} focusId={itemKey(item.kind, item.id)} title={item.title} detail={media(item, grantId).meta || names[item.kind]}
@@ -2170,7 +2261,8 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
             if (item.kind === 'episode' && episode && catalog_id) play(item, { kind: 'series', id: catalog_id, season: episode[1], episode: episode[2] }, item.title);
             else open(item);
           }} trailing={item.kind !== 'episode' && (page === 'Watch History' ? <FavoriteIndicator active={item.favorite || !!item.portal_favorite} /> : <Favorite keyboard title={item.title} active={isFavorite(item)} action={() => favorite(item)} />)} />;
-      })}</div>
+      }} /></div>
+      {page!=='Watch History'&&!local.done&&!local.error&&!!local.value?.length&&<Button disabled={local.loading} onClick={()=>setLocalLimit(n=>n+catalogPageSize)}>More IPTV results</Button>}
       {!rows.length && !result.loading && !result.error && <Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
     </>}
     {showYouTube&&(connected||type==='YouTube')&&<section className={page==='Watch History'?'youtube-history youtube-list-section':'youtube-list-section'} aria-label="YouTube results">

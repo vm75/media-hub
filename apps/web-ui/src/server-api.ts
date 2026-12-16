@@ -130,8 +130,8 @@ export class ServerError extends Error {
 const endpoint = (path: string, query?: Record<string, string | number | boolean>) =>
   '/api/v1/' + path + (query ? '?' + new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)])).toString() : '');
 
-const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name') =>
-  endpoint('favorites', { sort, sync: true, offset, limit: kind ? 100 : 200, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) });
+const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name', limit = kind ? 100 : 200) =>
+  endpoint('favorites', { sort, sync: true, offset, limit, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) });
 const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true) =>
   endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) });
 export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
@@ -338,8 +338,8 @@ export class ServerApi {
     return this.call<{ items: ServerItem[] }>('POST', endpoint('catalog/items'),
       { kind, sort, pin_favorites: pinFavorites, ...(category && {category}), revision, ids }, undefined, signal);
   }
-  search(q: string, offset = 0, limit = 100) {
-    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit }));
+  search(q: string, offset = 0, limit = 100, kind?:ServerKind, signal?:AbortSignal) {
+    return this.call<{ items: ServerItem[]; limit: number }>('GET', endpoint('search', { q, offset, limit, ...(kind&&{kind}) }),undefined,undefined,signal);
   }
   details(kind: ServerKind, id: string, signal?: AbortSignal) { return this.call<{ details: string; artwork?: string | null }>('GET', endpoint('details', { kind, id }), undefined, undefined, signal); }
   epg(id: string, force = false, signal?: AbortSignal) {
@@ -353,8 +353,8 @@ export class ServerApi {
       ...(category && { category }), ...(filter && { filter }),
     }));
   }
-  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name', signal?: AbortSignal) {
-    return this.call<ServerItem[]>('GET', favoritesPath(kind, offset, force, sort), undefined, undefined, signal);
+  favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name', signal?: AbortSignal, limit?:number) {
+    return this.call<ServerItem[]>('GET', favoritesPath(kind, offset, force, sort,limit), undefined, undefined, signal);
   }
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });

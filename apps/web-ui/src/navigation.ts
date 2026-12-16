@@ -38,7 +38,7 @@ export function deferBrowseRead(run: () => void, delay: number) {
   return cancel;
 }
 
-function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
+export function focusForDirection(element: HTMLElement, behavior: ScrollBehavior = 'instant') {
   element = directionalDestination?.(element) ?? element;
   directionalOrigin = element.matches('.sidebar nav a') ? captureFocus() : undefined;
   directionalSelection = true;

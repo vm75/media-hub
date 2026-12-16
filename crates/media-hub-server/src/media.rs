@@ -398,14 +398,15 @@ pub async fn sync_series(State(app): State<Shared>, headers: HeaderMap, Json(q):
 }
 
 #[derive(Deserialize)]
-pub struct SearchQuery { q: String, limit: Option<u32>, #[serde(default)] offset: u32 }
+pub struct SearchQuery { q: String, kind:Option<String>, limit: Option<u32>, #[serde(default)] offset: u32 }
 
 pub async fn search(State(app): State<Shared>, headers: HeaderMap, Query(q): Query<SearchQuery>) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
     let limit = q.limit.unwrap_or(50);
     if !(1..=200).contains(&limit) || q.q.len()>512 {return Err(Error::invalid());}
     let locked=grant.adult_session.is_none();
-    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search(grant.profile, &q.q, limit, q.offset)))
+    let kind=q.kind.as_deref().map(api::kind).transpose()?.map(kind_name);
+    let rows = app.reads.run(move |db| db.with_parental_lock(locked,|db|db.search_kind(grant.profile, &q.q, limit, q.offset,kind)))
         .await.map_err(|_| Error::internal())?;
     let portal = app.portal(&grant);
     let artwork_base = portal.artwork_base();
@@ -433,16 +434,10 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     let kind_filter = q.kind.clone();
     let (rows, progresses, season_counts) = app.reads.run(move |db| {
         let rows = db.with_parental_lock(locked,|db|db.server_favorite_entries_sorted(grant.profile, kind_filter.as_deref(), false, limit, q.offset, sort))?;
-        let progresses = if kind_filter.as_deref() == Some("live") {
-            Default::default()
-        } else {
-            db.resume_progresses(grant.profile, kind_filter.as_deref())?
-        };
-        let season_counts = if kind_filter.as_deref().is_none_or(|k| k == "series") {
-            db.cached_season_counts(&account)?
-        } else {
-            Default::default()
-        };
+        let movie_ids=rows.iter().filter(|r|r.item.kind=="movie").map(|r|r.item.id.clone()).collect::<Vec<_>>();
+        let series_ids=rows.iter().filter(|r|r.item.kind=="series").map(series_id).collect::<Vec<_>>();
+        let progresses=db.resume_progresses_for_ids(grant.profile,"movie",&movie_ids)?;
+        let season_counts=db.cached_season_counts_for_ids(&account,&series_ids)?;
         Ok::<_, rusqlite::Error>((rows, progresses, season_counts))
     }).await.map_err(|_| Error::internal())?;
     media_hub_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));

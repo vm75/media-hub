@@ -673,6 +673,9 @@ impl Library {
     }
     /// Search all visible content types, independent of the current quick filter.
     pub fn search(&self,profile:i64,term:&str,limit:u32,offset:u32)->Result<Vec<Entry>> {
+        self.search_kind(profile,term,limit,offset,None)
+    }
+    pub fn search_kind(&self,profile:i64,term:&str,limit:u32,offset:u32,kind:Option<&str>)->Result<Vec<Entry>> {
         let portal_favorite = portal_favorite_sql();
         let favorite_join = self.favorite_join("p.id", "m.account", "m.kind", "m.id");
         let adult=self.adult_item_visible_sql();
@@ -701,15 +704,15 @@ impl Library {
             FROM {source}
             {favorite_join}
             LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id
-            WHERE p.id=?1 AND {adult} AND {matching}
+            WHERE p.id=?1 AND {adult} AND {matching} AND (?6 IS NULL OR m.kind=?6)
             AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND c.category!='*' AND NOT EXISTS(SELECT 1 FROM exclusions x WHERE x.profile=p.id AND x.kind=c.kind AND x.category=c.category))
             ORDER BY (f.id IS NOT NULL) DESC,m.title COLLATE NOCASE,m.kind,m.id LIMIT ?3 OFFSET ?4").replace("COALESCE(w.watched,0)",&series_watched_sql("p.id"));
         let mut stmt=self.db.prepare_cached(&sql)?;
         let parse=|r:&rusqlite::Row<'_>|Ok(Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?});
         if indexed {
-            stmt.query_map(params![profile,term,limit,offset,phrase],parse)?.collect()
+            stmt.query_map(params![profile,term,limit,offset,phrase,kind],parse)?.collect()
         }else{
-            stmt.query_map(params![profile,term,limit,offset],parse)?.collect()
+            stmt.query_map(params![profile,term,limit,offset,Option::<String>::None,kind],parse)?.collect()
         }
     }
     pub fn cache_metadata(&self,account:&str,kind:&str,id:&str,payload:&str)->Result<()> {
