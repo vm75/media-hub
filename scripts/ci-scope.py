@@ -14,6 +14,7 @@ WORKFLOWS = {
     "container.yml": {"container"},
     "version.yml": {"version"},
     "publish-image.yml": {"server", "android", "container", "version"},
+    "auto-release.yml": {"version"},
     "rust.yml": set(),  # Manual-only; validate its definition without running it.
     "ci.yml": SUITES,  # Shared orchestration affects every suite.
 }
@@ -50,6 +51,9 @@ def select(paths):
             matched.add("container")
         if path in {"scripts/sign-release-apk.sh", "scripts/gradle-ci.sh"}:
             matched.add("android")
+        if path == "scripts/auto-release.sh":
+            selected |= {"lint", "version"}
+            continue
         if path in {"VERSION", "scripts/version.py"}:
             matched |= {"version", "android", "container"}
         # Unknown non-documentation changes are conservative, never silently ignored.
@@ -80,6 +84,7 @@ class ScopeTests(unittest.TestCase):
         self.assertEqual(select(["unrecognized.txt"]), SUITES)
         self.assertEqual(select(["scripts/ci-scope.py"]), ALL)
         self.assertEqual(select([".github/workflows/new.yml"]), ALL)
+        self.assertEqual(select(["scripts/auto-release.sh"]), {"lint", "version"})
 
 
 if __name__ == "__main__":

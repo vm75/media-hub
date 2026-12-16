@@ -29,7 +29,7 @@ test.beforeEach(async ({ page }) => {
     let ytReauthorizationRequired = false;
     let ytChannelTracked = true, ytChannelFavorite = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
-    let watchedEpisode = false;
+    let watchedEpisode = false, watchedNextEpisode = false;
     let watchNextHidden = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
       artwork: 'https://media.example.test/movie.png' });
@@ -44,9 +44,9 @@ test.beforeEach(async ({ page }) => {
     ];
     // Read test-specific storage when serving history, not during initialization:
     // Playwright does not guarantee the order of multiple addInitScript callbacks.
-    const historyEpisode = () => ({ item: { ...series, kind: 'episode', title: 'Next test episode', id: 'episode-watch-id' },
-      episode: ['show', 'season/1', 'episode/1', null], catalog_id: 's1',
-      episode_title: localStorage.getItem('test-watch-next-preview') ? 'Episode 12. 45 min|Tuesday, December 15|A mystery unfolds.' : undefined });
+    const historyEpisode = (second = false) => ({ item: { ...series, kind: 'episode', title: second ? 'Following test episode' : 'Next test episode', id: second ? 'episode-watch-id-2' : 'episode-watch-id' },
+      episode: ['show', 'season/1', second ? 'episode/2' : 'episode/1', localStorage.getItem('test-watch-next-number')], catalog_id: 's1',
+      episode_title: localStorage.getItem('test-watch-next-preview') ?? undefined });
     w.a3Test = { requests, commands, holdRemote() { holdRemote = true; }, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
       requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
       w.mediaHubTv.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ generation, state: {
@@ -252,7 +252,8 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'history') {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
-          : view === 'next' && !watchedEpisode && !watchNextHidden ? [historyEpisode()]
+          : view === 'next' && !watchNextHidden && !watchedEpisode ? [historyEpisode()]
+          : view === 'next' && !watchNextHidden && localStorage.getItem('test-watch-next-two') && !watchedNextEpisode ? [historyEpisode(true)]
           : view === 'live' && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
@@ -307,14 +308,17 @@ test.beforeEach(async ({ page }) => {
         if (request.body.id !== 's1' || !['hide', 'restore', 'latest', 'add'].includes(request.body.action)) {
           status = 400; data = { error: { code: 'invalid' } };
         } else {
-          if (request.body.action === 'latest') watchedEpisode = true;
+          if (request.body.action === 'latest') { watchedEpisode = true; watchedNextEpisode = true; }
           else watchNextHidden = request.body.action === 'hide';
           data = { updated: true };
         }
       }
       else if (path === 'watch') {
         if (request.method === 'PUT') {
-          if (request.body.kind === 'episode') watchedEpisode = request.body.watched;
+          if (request.body.kind === 'episode') {
+            if (localStorage.getItem('test-watch-next-two') && request.body.episode === 'episode/2') watchedNextEpisode = request.body.watched;
+            else watchedEpisode = request.body.watched;
+          }
           else watchedMovie = request.body.watched;
           data = { updated: true };
         } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden, watch_next_tracked: !watchNextHidden } : movie();
@@ -802,7 +806,7 @@ for (const entry of ['movie', 'series', 'live'] as const) {
 }
 
 test('Watch Next previews cached episode date and synopsis on focus and hover', async ({page}) => {
-  await page.addInitScript(() => localStorage.setItem('test-watch-next-preview','1'));
+  await page.addInitScript(() => localStorage.setItem('test-watch-next-preview','Episode 12. 45 min|Tuesday, December 15|A mystery unfolds.'));
   await page.goto('/');
   const next = page.getByRole('region', {name:'Watch Next'});
   const card = next.getByRole('button', {name:'Next test episode'});
@@ -813,6 +817,7 @@ test('Watch Next previews cached episode date and synopsis on focus and hover', 
   await card.scrollIntoViewIfNeeded();
   await card.focus();
   await expect(bubble).toBeVisible();
+  await expect(bubble).toContainText('Episode 12. 45 min');
   await expect(bubble).toContainText('Tuesday, December 15');
   await expect(bubble).toContainText('A mystery unfolds.');
   const [cardBox,bubbleBox] = await Promise.all([card.boundingBox(),bubble.boundingBox()]);
@@ -826,6 +831,51 @@ test('Watch Next previews cached episode date and synopsis on focus and hover', 
   await expect(bubble).toHaveCount(0);
   const requests = await page.evaluate(() => (window as any).a3Test.requests);
   expect(requests.some((request: {path?: string}) => request.path?.startsWith('/api/v1/series'))).toBe(false);
+});
+
+for (const [description, number, expected] of [
+  ['Episode 12. 45 min|Tuesday, December 15', '', ['Episode 12. 45 min', 'Tuesday, December 15']],
+  ['Episode 12. 45 min||A mystery unfolds.', '', ['Episode 12. 45 min', 'A mystery unfolds.']],
+  ['Episode 12. 45 min|A mystery unfolds.', '', ['Episode 12. 45 min', 'A mystery unfolds.']],
+  ['Episode 12. 45 min||', '', ['Episode 12. 45 min']],
+  ['Episode 12. 45 min', '', ['Episode 12. 45 min']],
+  ['', '12', ['Episode 12']],
+] as const) {
+  test(`Watch Next preview displays only available fields: ${description || 'episode number fallback'}`, async ({page}) => {
+    await page.addInitScript(({description, number}) => {
+      localStorage.setItem('test-watch-next-preview', description);
+      localStorage.setItem('test-watch-next-number', number);
+    }, {description, number});
+    await page.goto('/');
+    const card = page.getByRole('region', {name:'Watch Next'}).getByRole('button', {name:'Next test episode'});
+    await card.scrollIntoViewIfNeeded();
+    await card.focus();
+    const bubble = page.getByRole('tooltip');
+    await expect(bubble).toBeVisible();
+    await expect(bubble.locator(':scope > *')).toHaveText([...expected]);
+  });
+}
+
+test('Watch Next marks the displayed episode separately from the latest', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-watch-next-two', '1'));
+  await page.goto('/');
+  const next = page.getByRole('region', {name:'Watch Next'});
+  const first = next.getByRole('button', {name:'Next test episode'});
+  await first.click({button:'right'});
+  const menu = page.getByRole('dialog', {name:'Next test episode'});
+  await expect(menu.getByRole('button', {name:'Mark current episode as watched'})).toBeFocused();
+  await expect(menu.getByRole('button', {name:'Mark latest as watched'})).toBeVisible();
+  await expect(menu.getByRole('button', {name:'Remove from Watch Next'})).toBeVisible();
+  await menu.getByRole('button', {name:'Mark current episode as watched'}).click();
+  const following = next.getByRole('button', {name:'Following test episode'});
+  await expect(following).toBeVisible();
+  await expect(first).toHaveCount(0);
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests);
+  await expect.poll(requests).toContainEqual(expect.objectContaining({method:'PUT',path:'/api/v1/watch',body:{kind:'episode',id:'s1',season:'season/1',episode:'episode/1',watched:true}}));
+  await following.click({button:'right'});
+  await page.getByRole('dialog', {name:'Following test episode'}).getByRole('button', {name:'Mark latest as watched'}).click();
+  await expect(following).toHaveCount(0);
+  await expect.poll(requests).toContainEqual(expect.objectContaining({method:'PUT',path:'/api/v1/watch-next',body:{id:'s1',action:'latest'}}));
 });
 
 test('Home shows ready shelves and long-press marks only the selected title watched', async ({ page }) => {
@@ -855,6 +905,10 @@ test('Home shows ready shelves and long-press marks only the selected title watc
     await expect(dialog).toBeVisible();
     await page.keyboard.up('Enter');
     expect((await requests()).some((request: { path?: string }) => request.path === '/api/v1/playback')).toBe(false);
+    if (label === 'Mark latest as watched') {
+      await expect(dialog.getByRole('button', { name: 'Mark current episode as watched', exact: true })).toBeFocused();
+      await dialog.getByRole('button', { name: label, exact: true }).focus();
+    }
     await expect(dialog.getByRole('button', { name: label, exact: true })).toBeFocused();
     await page.keyboard.press('Enter');
     await expect.poll(requests).toContainEqual(expect.objectContaining({ method: 'PUT', path, body }));
@@ -871,7 +925,7 @@ test('all four Home media menus share the same layout and first action focus', a
   const cases=[
     ['Recently Opened Channels','Authorized test channel', /favorites/,1],
     ['Continue Watching','Authorized test movie', /Mark as watched/,3],
-    ['Watch Next','Next test episode', /Mark latest as watched/,2],
+    ['Watch Next','Next test episode', /Mark current episode as watched/,3],
     ['Watch Next','Test YouTube upload', /Mark as watched/,2],
   ] as const;
   for(const [shelf,title,primary,count] of cases){

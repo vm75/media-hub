@@ -258,7 +258,7 @@ export function Favorite({ title, active, portal, action, keyboard = false }: { 
 
 export const HOLD_DURATION_MS = 400;
 
-export type EpisodePreview = { date: string; synopsis: string };
+export type EpisodePreview = { label: string; date: string; synopsis: string };
 
 export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite, episodePreview }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
@@ -267,8 +267,8 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
   const handlers = useHoldAction(open, onHold);
   return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
     <button className="card-link" aria-label={item.title} data-focus-id={item.id}
-      data-episode-date={episodePreview?.date} data-episode-synopsis={episodePreview?.synopsis}
-      aria-description={episodePreview ? [episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
+      data-episode-label={episodePreview?.label} data-episode-date={episodePreview?.date} data-episode-synopsis={episodePreview?.synopsis}
+      aria-description={episodePreview ? [episodePreview.label, episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}
@@ -278,7 +278,7 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
 }
 
 function previewAnchor(target: EventTarget | null): HTMLButtonElement | null {
-  return target instanceof Element ? target.closest<HTMLButtonElement>('button[data-episode-date][data-episode-synopsis]') : null;
+  return target instanceof Element ? target.closest<HTMLButtonElement>('button[data-episode-label]') : null;
 }
 
 // Portal the bubble out of the scrolling rail so it is not clipped by overflow.
@@ -315,7 +315,8 @@ function EpisodePreviewBubble({ anchor }: { anchor: HTMLButtonElement }) {
     };
   }, [anchor]);
   return createPortal(<div ref={bubble} className="episode-preview-bubble" role="tooltip">
-    {anchor.dataset.episodeDate && <strong>{anchor.dataset.episodeDate}</strong>}
+    {anchor.dataset.episodeLabel && <strong>{anchor.dataset.episodeLabel}</strong>}
+    {anchor.dataset.episodeDate && <div className="episode-preview-date">{anchor.dataset.episodeDate}</div>}
     {anchor.dataset.episodeSynopsis && <p>{anchor.dataset.episodeSynopsis}</p>}
   </div>, document.body);
 }
