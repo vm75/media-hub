@@ -38,6 +38,8 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/profiles/{id}", put(rename_profile))
         .route("/api/v1/categories", get(categories).put(category_visibility))
         .route("/api/v1/catalog", get(catalog))
+        .route("/api/v1/catalog/index", get(catalog_index))
+        .route("/api/v1/catalog/items", post(catalog_items))
         .route("/api/v1/live/adjacent", get(adjacent_live_channel))
         .route("/api/v1/catalog/counts", get(catalog_counts))
         .route("/api/v1/catalog/refresh", post(refresh))
@@ -256,7 +258,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true,
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 
@@ -487,6 +489,100 @@ async fn catalog(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         let seasons = if row.item.kind == "series" { season_counts.get(&crate::media::series_id(&row)).copied() } else { None };
         entry_with_extras(&app, row, &artwork_base, &portal, progress, seasons)
     }).collect::<Vec<_>>(), "limit": limit})))
+}
+
+#[derive(Deserialize)]
+struct IndexQuery {
+    kind:String,
+    category:Option<String>,
+    sort:Option<String>,
+    pin_favorites:Option<bool>,
+}
+#[derive(Deserialize)]
+struct CatalogItems {
+    kind:String,
+    category:Option<String>,
+    sort:Option<String>,
+    pin_favorites:Option<bool>,
+    revision:String,
+    ids:Vec<String>,
+}
+
+fn snapshot_revision(scope:&(String,u64), profile:i64, locked:bool, kind:&str, category:Option<&str>,
+    sort:BrowseOrder,pin:bool,titles:&[media_hub_library::CatalogTitle]) -> String {
+    use sha2::{Digest,Sha256};
+    let mut digest=Sha256::new();
+    digest.update(json!([scope,profile,locked,kind,category,format!("{sort:?}"),pin]).to_string());
+    for t in titles {
+        digest.update(json!([t.id,t.title,t.channel_number]).to_string());
+        digest.update(b"\n");
+    }
+    format!("{:x}",digest.finalize())
+}
+fn stale_catalog()->Error {
+    Error(StatusCode::CONFLICT,"catalog_revision_changed","The catalog has changed. Reload the current list.".into(),true)
+}
+async fn catalog_index(State(app):State<Shared>,headers:HeaderMap,Query(q):Query<IndexQuery>)->Result<Json<Value>> {
+    let grant=auth(&app,&headers).await?;
+    let kind=kind_name(kind(&q.kind)?);
+    if q.category.as_ref().is_some_and(|id|id=="*"||!identifier(id)){return Err(Error::invalid());}
+    let sort=browse_sort(q.sort.as_deref(),Some(kind))?;
+    let pin=q.pin_favorites.unwrap_or(true);
+    let locked=grant.adult_session.is_none();
+    let portal=app.portal(&grant);
+    let scope=portal.remote_scope();
+    let profile=grant.profile;
+    let category=q.category;
+    let revision_scope=scope.clone();
+    let result=app.reads.run(move |db| {
+        let snapshot=db.with_parental_lock(locked,|db|db.server_catalog_snapshot(profile,kind,category.as_deref(),sort,pin,None))?
+            .ok_or(rusqlite::Error::InvalidQuery)?;
+        let revision=snapshot_revision(&revision_scope,profile,locked,kind,category.as_deref(),sort,pin,&snapshot.titles);
+        Ok::<_,rusqlite::Error>((snapshot,revision))
+    }).await.map_err(|_|Error::internal())?;
+    if portal.remote_scope()!=scope {return Err(stale_catalog());}
+    let (snapshot,revision)=result;
+    if !snapshot.bounded {return Ok(Json(json!({"bounded":false,"complete":snapshot.complete,"items":[]})));}
+    Ok(Json(json!({"bounded":true,"complete":snapshot.complete,"revision":revision,
+        "available":snapshot.titles.len(),"items":snapshot.titles.into_iter().map(|t|
+            json!({"id":t.id,"title":t.title,"channel_number":t.channel_number})).collect::<Vec<_>>()})))
+}
+async fn catalog_items(State(app):State<Shared>,headers:HeaderMap,Json(q):Json<CatalogItems>)->Result<Json<Value>> {
+    let grant=auth(&app,&headers).await?;
+    let kind=kind_name(kind(&q.kind)?);
+    if q.ids.is_empty()||q.ids.len()>200||q.ids.iter().any(|id|!identifier(id))||
+        q.revision.len()!=64||q.category.as_ref().is_some_and(|id|id=="*"||!identifier(id)){
+        return Err(Error::invalid());
+    }
+    let sort=browse_sort(q.sort.as_deref(),Some(kind))?;
+    let pin=q.pin_favorites.unwrap_or(true);
+    let locked=grant.adult_session.is_none();
+    let portal=app.portal(&grant);
+    let scope=portal.remote_scope();
+    let profile=grant.profile;
+    let account=portal.key.clone();
+    let revision_scope=scope.clone();
+    let result=app.reads.run(move |db| {
+        let Some(snapshot)=db.with_parental_lock(locked,|db|db.server_catalog_snapshot(profile,kind,q.category.as_deref(),sort,pin,Some(&q.ids)))?
+            else {return Ok::<_,rusqlite::Error>(None)};
+        if snapshot_revision(&revision_scope,profile,locked,kind,q.category.as_deref(),sort,pin,&snapshot.titles)!=q.revision {
+            return Ok(None);
+        }
+        let rows=snapshot.rows;
+        let progresses=if kind=="movie" {db.resume_progresses_for_ids(profile,kind,&q.ids)?}else{Default::default()};
+        let season_counts=if kind=="series" {
+            db.cached_season_counts_for_ids(&account,&rows.iter().map(crate::media::series_id).collect::<Vec<_>>())?
+        }else{Default::default()};
+        Ok(Some((rows,progresses,season_counts)))
+    }).await.map_err(|_|Error::internal())?;
+    if portal.remote_scope()!=scope {return Err(stale_catalog());}
+    let (rows,progresses,seasons)=result.ok_or_else(stale_catalog)?;
+    let artwork_base=portal.artwork_base();
+    Ok(Json(json!({"items":rows.into_iter().map(|row|{
+        let progress=progresses.get(&(row.item.kind.clone(),row.item.id.clone())).copied();
+        let count=if row.item.kind=="series"{seasons.get(&crate::media::series_id(&row)).copied()}else{None};
+        entry_with_extras(&app,row,&artwork_base,&portal,progress,count)
+    }).collect::<Vec<_>>()})))
 }
 
 #[derive(Deserialize)]

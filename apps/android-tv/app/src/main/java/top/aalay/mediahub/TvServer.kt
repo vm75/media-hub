@@ -180,7 +180,7 @@ internal class TvServer(private val context: Context, private val remote: Remote
         val lane = when {
             type == "events" || type == "disconnect" || type == "list" -> eventActions
             type != "request" -> executor
-            method == "GET" && path in cachedPaths -> cachedReads
+            (method == "GET" && path in cachedPaths) || (method == "POST" && path == "/api/v1/catalog/items") -> cachedReads
             method == "GET" && path == "/api/v1/catchup" -> archiveReads
             method == "GET" && path in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series") -> metadataReads
             path.startsWith("/api/v1/youtube/") -> youtubeRequests
@@ -188,7 +188,8 @@ internal class TvServer(private val context: Context, private val remote: Remote
             path in setOf("/api/v1/catalog/refresh", "/api/v1/catalog/sync", "/api/v1/series", "/api/v1/catchup/refresh") -> upstreamWrites
             else -> executor
         }
-        val cancellable = lane === metadataReads || lane === archiveReads
+        val cancellable = lane === metadataReads || lane === archiveReads ||
+            (lane === cachedReads && path in setOf("/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/items", "/api/v1/favorites"))
         if (cancellable) synchronized(reads) {
             if (reads.size >= 32 || reads.containsKey(id)) {
                 send(reply, JSONObject().put("requestId", id).put("error", "Too many pending reads. Retry shortly."))
@@ -571,7 +572,7 @@ internal class TvServer(private val context: Context, private val remote: Remote
         fun artworkMime(response: Response): String? = response.body?.contentType()?.let { "${it.type}/${it.subtype}" }
 
         val cachedPaths = setOf("/api/v1/health", "/api/v1/portals", "/api/v1/profiles", "/api/v1/categories",
-            "/api/v1/catalog", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status",
+            "/api/v1/catalog", "/api/v1/catalog/index", "/api/v1/catalog/counts", "/api/v1/live/adjacent", "/api/v1/search", "/api/v1/history", "/api/v1/watch", "/api/v1/youtube/status",
             "/api/v1/favorites", "/api/v1/catchup/channels", "/api/v1/catchup/refresh", "/api/v1/transfers", "/api/v1/capabilities")
     }
 }
