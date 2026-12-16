@@ -74,6 +74,15 @@ pub struct CatalogSnapshot {
     pub bounded:bool,
     pub complete:bool,
 }
+#[derive(Debug)]
+pub struct CatalogCoverage{
+    pub available:u64,
+    pub complete:bool,
+    pub last_success:Option<i64>,
+    pub observed_rows:Option<u64>,
+    pub reported_rows:Option<u64>,
+    pub last_progress:Option<i64>,
+}
 pub struct CatalogCounts {
     pub all: u64,
     pub favorites: u64,
@@ -343,6 +352,34 @@ impl Library {
     pub fn prune_catalog_scans(&mut self)->Result<usize>{
         // Only expired staging rows are removed, never published snapshots.
         self.db.execute("DELETE FROM catalog_scan WHERE rowid IN(SELECT rowid FROM catalog_scan WHERE updated<unixepoch()-604800 ORDER BY updated LIMIT 64)",[])
+    }
+    pub fn catalog_coverage(&self,profile:i64,scope:&str,kind:&str,category:Option<&str>)->Result<CatalogCoverage>{
+        let tx=self.db.unchecked_transaction()?;
+        let account=self.profile_account(profile)?;
+        let counts=self.catalog_counts(profile,kind)?;
+        let (available,complete,last_success,observed_rows,reported_rows,last_progress)=if let Some(id)=category{
+            let success:Option<i64>=tx.query_row("SELECT updated FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3 AND complete=1",
+                params![account,kind,id],|r|r.get(0)).optional()?;
+            let progress:Option<(Option<u64>,Option<u64>,i64)>=tx.query_row(
+                "SELECT json_extract(checkpoint,'$.count'),json_extract(checkpoint,'$.total'),updated FROM catalog_scan
+                 WHERE account=?1 AND scope=?2 AND kind=?3 AND category=?4 AND json_valid(checkpoint)",
+                params![account,scope,kind,id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            let (observed,reported,last)=progress.map_or((None,None,None),|(o,r,t)|(o,r,Some(t)));
+            (counts.categories.get(id).copied().unwrap_or(0),success.is_some(),success,observed,reported,last)
+        }else{
+            let categories=self.cached_categories(profile,kind)?;
+            let visible:Vec<_>=categories.iter().filter(|c|!c.hidden).collect();
+            let mut complete=!visible.is_empty();
+            let mut earliest:Option<i64>=None;
+            for category in visible{
+                let success:Option<i64>=tx.query_row("SELECT updated FROM sync_state WHERE account=?1 AND kind=?2 AND category=?3 AND complete=1",
+                    params![account,kind,category.id],|r|r.get(0)).optional()?;
+                if let Some(time)=success{earliest=Some(earliest.map_or(time,|old|old.min(time)));}else{complete=false;}
+            }
+            (counts.all,complete,if complete{earliest}else{None},None,None,None)
+        };
+        tx.commit()?;
+        Ok(CatalogCoverage{available,complete,last_success,observed_rows,reported_rows,last_progress})
     }
     pub fn category_synced(&self, account: &str, kind: &str, category: &str) -> Result<bool> {
         Ok(self

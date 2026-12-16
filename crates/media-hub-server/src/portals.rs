@@ -586,6 +586,26 @@ impl Portal {
         }
     }
 
+    /// A catalog page waiting in the background queue is promoted immediately
+    /// when a browsing client joins it. Dropping the old ticket removes it.
+    pub(crate) async fn catalog_lock(&self,key:&crate::catalog_jobs::Key,background:bool)
+        ->crate::api::Result<crate::scheduler::Guard<Connection>>{
+        use crate::{api::Error,scheduler::Priority};
+        loop{
+            let changed=self.catalog_jobs.changed();
+            if self.remote_scope()!=(key.0.clone(),key.1){return Err(Error::missing());}
+            if !self.catalog_jobs.demanded(key){return Err(Error::catalog_canceled());}
+            let priority=if background&&!self.catalog_jobs.interested(key){Priority::Background}else{Priority::Read};
+            tokio::select!{
+                _=changed=>continue,
+                guard=self.state.acquire(priority)=>{
+                    if let Some(guard)=guard{return Ok(guard);}
+                    if priority!=Priority::Background{return Err(Error::busy());}
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+            }
+        }
+    }
     pub async fn lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
         self.state.acquire(crate::scheduler::Priority::Read).await.ok_or_else(crate::api::Error::busy)
     }

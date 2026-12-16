@@ -39,9 +39,9 @@ impl Job {
 }
 struct Handle{client:String,profile:i64,intent:String,job:Arc<Job>}
 #[derive(Default)]
-struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>,required:HashMap<Key,usize>,cooldowns:HashMap<Key,(u32,Instant)>,provider_cooldown:Option<((String,u64),Instant)>}
+struct Registry{jobs:HashMap<Key,Arc<Job>>,handles:HashMap<String,Handle>,order:VecDeque<String>,required:HashMap<Key,usize>,cooldowns:HashMap<Key,(u32,Instant)>,provider_cooldown:Option<((String,u64),Instant)>,last_results:HashMap<Key,(Instant,Phase)>}
 #[derive(Default)]
-pub struct Jobs(Mutex<Registry>);
+pub struct Jobs(Mutex<Registry>,tokio::sync::Notify);
 pub struct Demand<'a>{jobs:&'a Jobs,key:Key}
 impl Drop for Demand<'_>{
     fn drop(&mut self){
@@ -50,13 +50,22 @@ impl Drop for Demand<'_>{
             *count-=1;
             if *count==0{state.required.remove(&self.key);}
         }
+        drop(state);self.jobs.1.notify_waiters();
     }
 }
 impl Jobs{
     /// A maintenance or legacy caller must not be canceled by UI withdrawal.
     pub fn require(&self,key:Key)->Demand<'_>{
         *self.0.lock().unwrap().required.entry(key.clone()).or_default()+=1;
+        self.1.notify_waiters();
         Demand{jobs:self,key}
+    }
+    pub fn changed(&self)->impl std::future::Future<Output=()>+'_ {self.1.notified()}
+    pub fn status(&self,key:&Key)->Value{
+        let state=self.0.lock().unwrap();
+        if let Some(job)=state.jobs.get(key).filter(|j|j.active()){return job.status();}
+        if state.required.contains_key(key){return Phase::Running.value();}
+        state.last_results.get(key).map_or_else(||json!({"state":"idle"}),|(_,phase)|phase.value())
     }
     pub fn demanded(&self,key:&Key)->bool{
         let state=self.0.lock().unwrap();
@@ -73,6 +82,15 @@ impl Jobs{
     }
     pub fn record(&self,key:&Key,result:&Result<usize>){
         let mut state=self.0.lock().unwrap();
+        let phase=match result{
+            Ok(count)=>Phase::Completed(*count),
+            Err(error) if error.code()=="catalog_canceled"=>Phase::Canceled,
+            Err(error)=>Phase::Failed(error.message().to_owned(),error.code(),error.retryable(),error.retry_after()),
+        };
+        if state.last_results.len()>=256&&!state.last_results.contains_key(key){
+            if let Some(old)=state.last_results.iter().min_by_key(|(_, (at,_))|*at).map(|(k,_)|k.clone()){state.last_results.remove(&old);}
+        }
+        state.last_results.insert(key.clone(),(Instant::now(),phase));
         if result.is_ok(){state.cooldowns.remove(key);return;}
         let Some(error)=result.as_ref().err() else{return;};
         if let Some(seconds)=error.retry_after(){
@@ -91,7 +109,12 @@ impl Jobs{
 
     pub fn admit(&self,grant:&Grant,key:Key,intent:&str)->Result<(String,Arc<Job>,bool)>{
         let mut state=self.0.lock().unwrap();
-        state.jobs.retain(|_,job|job.active());
+        state.jobs.retain(|k,job|{
+            if k.0!=key.0||k.1!=key.1{
+                *job.phase.lock().unwrap()=Phase::Canceled;
+                false
+            }else{job.active()}
+        });
         if let Some((id,handle))=state.handles.iter().find(|(_,h)|h.client==grant.client&&h.profile==grant.profile&&h.intent==intent&&h.job.key==key&&h.job.active()){
             return Ok((id.clone(),handle.job.clone(),false));
         }
@@ -108,6 +131,7 @@ impl Jobs{
         let id:String=random.iter().map(|b|format!("{b:02x}")).collect();
         state.order.push_back(id.clone());
         state.handles.insert(id.clone(),Handle{client:grant.client.clone(),profile:grant.profile,intent:intent.to_owned(),job:job.clone()});
+        drop(state);self.1.notify_waiters();
         Ok((id,job,created))
     }
     pub fn get(&self,grant:&Grant,id:&str)->Option<Arc<Job>>{
@@ -124,6 +148,7 @@ impl Jobs{
             // checks demand before admitting another page.
             if phase.active(){*phase=Phase::Canceled;}
         }
+        drop(state);self.1.notify_waiters();
         true
     }
     pub fn interested(&self,key:&Key)->bool{

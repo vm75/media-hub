@@ -19,7 +19,7 @@ export type ServerItem = {
   seasons?: number | null;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
-export type CatalogJobStatus = {state:'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; retryable?:boolean};
+export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
 export type CatalogWindow = {items:ServerItem[];total:number;revision:string;limit:number};
@@ -111,6 +111,8 @@ export interface Transport {
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean, message?: string) {
     super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_client_token' && message ? message : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? message || 'This portal account already has an active stream.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+      code === 'portal_rate_limited' ? 'The IPTV portal is rate limiting requests. Retry after the cooldown.' :
+      code === 'catalog_revision_changed' ? 'The catalog changed. Reload the current window.' :
       code === 'portal_busy' ? 'The IPTV portal is handling another request. Retry shortly.' :
       code === 'portal_timeout' ? 'The IPTV portal did not respond in time. Retry when ready.' :
       code === 'portal_unreachable' ? 'Media Hub could not reach the IPTV portal. Check the provider connection.' :
@@ -336,6 +338,9 @@ export class ServerApi {
   catalogWindow(kind:ServerKind,category:string,q:string,offset:number,sort:BrowseOrder,pinFavorites:boolean,revision?:string,signal?:AbortSignal){
     // Windows are owned by the bounded viewport cache, not the general read cache.
     return this.request<CatalogWindow>('GET',endpoint('catalog',{kind,...(category&&{category}),q,offset,limit:100,sort,pin_favorites:pinFavorites,window:true,...(revision&&{revision})}),undefined,undefined,signal);
+  }
+  catalogStatus(kind:ServerKind,category:string,signal?:AbortSignal){
+    return this.call<CatalogJobStatus>('GET',endpoint('catalog/status',{kind,...(category&&{category})}),undefined,undefined,signal);
   }
   catalogIndex(kind: ServerKind, category: string, sort: BrowseOrder, pinFavorites: boolean, signal?: AbortSignal, window?: {offset:number;limit:number;revision?:string}) {
     return this.call<CatalogIndex>('GET', endpoint('catalog/index', { kind, sort, pin_favorites: pinFavorites, ...(category && {category}),

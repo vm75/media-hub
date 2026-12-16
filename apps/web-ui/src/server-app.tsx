@@ -346,9 +346,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   const [online, setOnline] = useState<boolean | null>(null);
   const [notice, setNotice] = useState('');
   const retry = useCallback(() => { api.invalidate(); setRevisions(bumpAllRevisions); }, [api]);
-  const refreshTopic = useCallback((topic: string, item?: ServerEvent['item']) => {
-    api.invalidate(topic, item);
-    setRevisions(current => applyEventTopics(current, new Set([topic])));
+  const refreshTopic = useCallback((topic: string, item?: ServerEvent['item'],scope?:ServerEvent['catalog_scope']) => {
+    api.invalidate(topic, item,scope??undefined);
+    const key=topic==='catalog'&&scope?'catalog:'+scope.kind+(scope.category?':'+encodeURIComponent(scope.category):''):topic;
+    setRevisions(current => applyEventTopics(current, new Set([key])));
   }, [api]);
   const playback = useMemo(() => new ServerPlayback(api, allowHttpMedia, browserPlayback,
     JSON.stringify([grant.id, profileId]), () => refreshTopic('watch')),
@@ -836,7 +837,7 @@ function useFavoriteState() {
   return (item: ServerItem) => pending.get(itemKey(item.kind, item.id)) ?? item.favorite;
 }
 
-type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string, item?: ServerEvent['item']) => void; open: (item: ServerItem) => void;
+type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string, item?: ServerEvent['item'],scope?:ServerEvent['catalog_scope']) => void; open: (item: ServerItem) => void;
   play: (item: ServerItem, selection?: Selection, episode?: string, extra?: { goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string }) => void; favorite: (item: ServerItem) => void;
   playback: ServerPlayback; back: () => boolean; notice: (message: string) => void; openDownloads: () => void };
 
@@ -1429,7 +1430,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
 
 // Keep category navigation history scoped to the server/profile browse preference key.
 const lastLiveChannels = new Map<string, { id: string; limit: number }>();
-function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback, kind, prefKey, selected, initialCategory = '', deferPreview = false, returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
+function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favorite, playback, kind, prefKey, selected, initialCategory = '', deferPreview = false, returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
   kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; deferPreview?: boolean; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
 }) {
   const isFavorite = useFavoriteState();
@@ -1496,9 +1497,12 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
   const index = useLoad(indexKey,catalogRevision,signal=>api.catalogIndex(kind,category,sort,pinFavorites,signal),
     capabilities.value?.catalog_index===true && kind!=='live' && category!=='favorites');
   const compact=kind!=='live' && category!=='favorites' && capabilities.value?.catalog_index===true && index.value?.bounded===true && !!index.value.revision;
+  const coverage=useLoad('coverage:'+indexKey,catalogRevision,signal=>api.catalogStatus(kind,category,signal),
+    capabilities.value?.catalog_status===true&&category!=='favorites');
   const [coldStatus,setColdStatus]=useState<CatalogJobStatus>();
   const [manualJob,setManualJob]=useState<{id:string;category:string}>();
-  const coldDemand=capabilities.value?.scoped_catalog_sync===true && category!=='' && category!=='favorites' && index.value?.complete===false;
+  const complete=coverage.value?.complete??index.value?.complete;
+  const coldDemand=capabilities.value?.scoped_catalog_sync===true && category!=='' && category!=='favorites' && complete===false;
   useEffect(()=>{
     setColdStatus(undefined);
     if(!coldDemand)return;
@@ -1513,6 +1517,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
         if(!active)return;
         setColdStatus(status);
         if(status.state==='queued'||status.state==='running')timer=window.setTimeout(()=>void poll(),2000);
+        else if(status.state==='completed')refreshTopic('catalog',undefined,{kind,category});
       }catch(e){if(active)setColdStatus({state:'failed',error:errorText(e)});}
     };
     timer=window.setTimeout(()=>{
@@ -1542,7 +1547,7 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
           return;
         }
         setRefreshing(false);setManualJob(undefined);
-        if(status.state==='completed'){retry();notice('');}
+        if(status.state==='completed'){refreshTopic('catalog',undefined,{kind,category:manualJob.category||undefined});notice('');}
         else if(status.state==='failed')notice(status.error??'Catalog refresh failed');
       }catch(e){if(active){setRefreshing(false);setManualJob(undefined);notice(errorText(e));}}
     };
@@ -1669,8 +1674,10 @@ function ServerBrowse({ api, grantId, revisions, retry, open, favorite, playback
       <section data-browse-pane={live ? 'channels' : 'results'} className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
         <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
         {!compact&&!remoteWindow && <Status result={result} retry={retry} />}
-        {compact && !index.value?.complete && <p role="status" className="muted">Catalog incomplete · {index.value?.available ?? 0} cached titles{coldStatus?.state==='running'?' · Loading more from portal…':coldStatus?.state==='queued'?' · Refresh queued':''}</p>}
-        {coldStatus?.state==='failed' && <p role="status" className="muted">{coldStatus.error??'Catalog refresh failed'} <Button onClick={()=>void refresh()}>Retry category</Button></p>}
+        {complete===false && <p role="status" className="muted">Catalog incomplete · {coldStatus?.available??coverage.value?.available??index.value?.available??0} cached titles
+          {coldStatus?.reported_rows!=null&&coldStatus?.observed_rows!=null?` · Scanned ${coldStatus.observed_rows} of ${coldStatus.reported_rows} portal rows`:''}
+          {coldStatus?.state==='running'?' · Loading more from portal…':coldStatus?.state==='queued'?' · Refresh queued':''}</p>}
+        {(coldStatus?.state==='failed'||coverage.value?.state==='failed') && <p role="status" className="muted">{coldStatus?.error??coverage.value?.error??'Catalog refresh failed'} <Button onClick={()=>void refresh()}>Retry category</Button></p>}
         {compact && index.error && <p role="status" className="muted">Showing cached titles. <Button onClick={retry}>Retry</Button></p>}
         {compact && !compactTitles.length && <Empty>{index.value?.complete ? 'No matching titles' : 'No matching cached titles yet'}</Empty>}
         {!compact&&!remoteWindow && !items.length && !result.loading && !result.error && <Empty>{text ? 'No matching cached titles' : category === 'favorites' ? 'No favorites found' : 'Empty catalog. Refresh categories, select one, then refresh that category.'}</Empty>}
