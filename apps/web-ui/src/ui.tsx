@@ -253,7 +253,7 @@ export function FavoriteIndicator({ active }: { active: boolean }) {
 export function Favorite({ title, active, portal, action, keyboard = false }: { title: string; active: boolean; portal?: boolean; action: () => void; keyboard?: boolean }) {
   const highlighted = active || portal;
   const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
-  return <IconButton data-tv-color="green" tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
+  return <IconButton data-tv-color="yellow" tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
 export const HOLD_DURATION_MS = 400;
@@ -268,7 +268,7 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
   const handlers = useHoldAction(open, onHold);
   return <article data-tv-color-scope onKeyDown={event => {
     if (!window.mediaHubTv || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-    const action = event.key === 'ColorF1Green' ? remoteFavorite : event.key === 'ColorF3Blue' ? remoteInfo : undefined;
+    const action = event.key === 'ColorF2Yellow' ? remoteFavorite : event.key === 'ColorF3Blue' ? remoteInfo : undefined;
     if (action) { event.preventDefault(); action(); }
   }} className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
     <button className="card-link" aria-label={item.title} data-focus-id={item.id}
@@ -276,7 +276,7 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
       aria-description={episodePreview ? [episodePreview.label, episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       {(remoteFavorite || remoteInfo) && <span className="tv-card-remote-hints" aria-hidden="true">
-        {remoteFavorite && <span className="tv-remote-green">Favorite</span>}
+        {remoteFavorite && <span className="tv-remote-yellow">Favorite</span>}
         {remoteInfo && <span className="tv-remote-blue">Info</span>}
       </span>}
       <strong>{item.title}</strong>

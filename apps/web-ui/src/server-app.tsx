@@ -936,7 +936,7 @@ function ItemCard({ item, grantId, catalogId, open, favorite, onHold, caption, p
     remoteFavorite={favorite} remoteInfo={onHold ?? (item.kind === "movie" || item.kind === "series" ? open : undefined)}
     passiveFavorite={!!favorite} onHold={onHold ?? (favorite ? () => setMenu(true) : undefined)} />
     {menu && <ActionDialog title={item.title} subtitle={item.kind === 'live' ? 'Live TV' : item.kind === 'movie' ? 'Movie' : 'TV show'} close={close} actions={[
-      { label: item.favorite ? 'Remove from favorites' : 'Add to favorites', remoteColor: "green", primary: true, run: () => { close(); favorite?.(); } },
+      { label: item.favorite ? 'Remove from favorites' : 'Add to favorites', remoteColor: "yellow", primary: true, run: () => { close(); favorite?.(); } },
     ]} />}</>;
 }
 
@@ -2418,7 +2418,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
       {kind === 'movie' ? <IconButton autoFocus data-focus-id="detail-play" className="detail-icon-action" label={current.position > 0 ? 'Resume movie' : 'Play movie'} onClick={() => play(current)}><Play fill="currentColor" /></IconButton>
         : <IconButton data-focus-id="detail-play" className="detail-icon-action" label={resumeEpisode ? `Resume ${resumeEpisode.title}` : 'Resume first episode'} disabled={(!scopeMode && !series.value?.complete) || !resumeEpisode}
           onClick={() => resumeEpisode && play(item, { kind: 'series', id: item.id, season: resumeEpisode.season, episode: resumeEpisode.id }, playerEpisodeLabel(resumeEpisode))}><Play fill="currentColor" /></IconButton>}
-      <IconButton data-tv-color="green" data-focus-id="detail-favorite" className={`favorite detail-icon-action ${highlighted ? 'is-favorite' : ''}`} label={highlighted ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={highlighted} onClick={() => favorite(current)}>
+      <IconButton data-tv-color="yellow" data-focus-id="detail-favorite" className={`favorite detail-icon-action ${highlighted ? 'is-favorite' : ''}`} label={highlighted ? `Remove ${item.title} from favorites` : `Add ${item.title} to favorites`} aria-pressed={highlighted} onClick={() => favorite(current)}>
         <Heart fill={highlighted ? 'currentColor' : 'none'} />
       </IconButton>
       {transfersEnabled && <>
@@ -2427,7 +2427,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
           : <IconButton data-tv-color="red" className="detail-icon-action" label="Download series" disabled={!series.value?.complete || !series.value.episodes.length}
               onClick={() => setDownloadSelection({kind,id:item.id})}><DownloadGlyph /></IconButton>}
       </>}
-      <IconButton data-tv-color="yellow" data-focus-id="detail-watched" className={`detail-icon-action ${(kind === 'movie' ? current.watched : allWatched) ? 'selected' : ''}`}
+      <IconButton data-tv-color="green" data-focus-id="detail-watched" className={`detail-icon-action ${(kind === 'movie' ? current.watched : allWatched) ? 'selected' : ''}`}
         label={(kind === 'movie' ? current.watched : allWatched) ? `Mark ${kind === 'movie' ? 'movie' : 'series'} unwatched` : `Mark ${kind === 'movie' ? 'movie' : 'series'} watched`}
         aria-pressed={kind === 'movie' ? current.watched : allWatched}
         aria-disabled={busy} aria-busy={busy} disabled={kind === 'series' && (!series.value?.complete || !series.value.episodes.length)}
@@ -2458,7 +2458,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
         onClick={() => setSeason(id)}>Season {seasonRank(id)}<span>{seasonEpisodes.length} {seasonEpisodes.length === 1 ? 'episode' : 'episodes'}</span></Button>)}</div>
       <div className="panel episode-list"><header><h4>{seasonNumber ? `Season ${seasonNumber} · Episodes (${episodes.length})` : 'Episodes'}</h4>
         <div className="season-actions" data-tv-color-scope>
-          {currentSeason && <IconButton data-tv-color="yellow" data-focus-id="season-watched" className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched}
+          {currentSeason && <IconButton data-tv-color="green" data-focus-id="season-watched" className={`detail-icon-action ${seasonWatched ? 'selected' : ''}`} label={seasonWatched ? 'Mark season unwatched' : 'Mark season watched'} aria-pressed={seasonWatched}
             aria-disabled={busy} aria-busy={busy} disabled={!series.value?.complete || !episodes.length}
             onClick={() => void mark({ watched: !seasonWatched, season: currentSeason }, () => api.markSeason(item.id, currentSeason, !seasonWatched))}>{seasonWatched ? <Eye /> : <EyeOff />}</IconButton>}
           {transfersEnabled && currentSeason && <IconButton data-tv-color="red" className="detail-icon-action" label="Download season" disabled={!series.value?.complete}
@@ -2490,7 +2490,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
         {virtual && <div aria-hidden="true" style={{height:first * rowHeight}} />}
         {orderedEpisodes.slice(first, end).map((episode, offset) => <div className="episode" data-tv-color-scope key={episode.watch_id ?? JSON.stringify([episode.season, episode.id])} data-episode-index={first + offset}>
           <EpisodePlay episode={episode} open={() => playEpisode(episode)} menu={() => setTarget(episode)} />
-          <IconButton data-tv-color="yellow" data-focus-id={'episode-watched:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} aria-disabled={busy} aria-busy={busy}
+          <IconButton data-tv-color="green" data-focus-id={'episode-watched:' + (episode.watch_id ?? JSON.stringify([episode.season, episode.id]))} className={`detail-icon-action ${episode.watched ? 'selected' : ''}`} label={episode.watched ? `Mark ${episode.title} unwatched` : `Mark ${episode.title} watched`} aria-pressed={episode.watched} aria-disabled={busy} aria-busy={busy}
             onClick={() => void mark({ watched: !episode.watched, season: episode.season, episode: episode.id }, () => api.markEpisode(item.id, episode.season, episode.id, !episode.watched))}>{episode.watched ? <Eye /> : <EyeOff />}</IconButton>
           {transfersEnabled && <TransferButton api={api} selection={{kind:'series',id:item.id,season:episode.season,episode:episode.id}}
             label={`Download ${episode.title}`} notice={notice} after={() => { retry(); }} />}
@@ -2513,7 +2513,7 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
       ] : [
         { label: 'Play', run: () => { closeEpisode(); playEpisode(target); } },
         { label: 'Play from beginning', run: () => void episodeAction(target, 'restart') },
-        { label: target.watched ? 'Mark unwatched' : 'Mark watched', remoteColor: 'yellow', run: () => void episodeAction(target, 'mark') },
+        { label: target.watched ? 'Mark unwatched' : 'Mark watched', remoteColor: 'green', run: () => void episodeAction(target, 'mark') },
         ...(series.value?.complete ? [{ label: 'Start watching from here', run: () => setConfirmStart(true) }] : []),
       ]} />}
     {downloadSelection && <Dialog title={downloadSelection.season ? 'Download season?' : 'Download series?'} close={() => setDownloadSelection(null)}>
@@ -3176,25 +3176,6 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
   }, [!!live, live?.full, selectionKey]);
 
   const cycleHandler = onCycle ?? live?.cycle;
-  const cycleRef = useRef(cycleHandler);
-  cycleRef.current = cycleHandler;
-  const wakeRef = useRef(wakeControls);
-  wakeRef.current = wakeControls;
-  useEffect(() => {
-    const overlay = overlayRef.current;
-    if (!overlay || (live && !live.full)) return;
-    const onPlayerCycle = (event: Event) => {
-      if (!(event instanceof CustomEvent) || (event.detail !== -1 && event.detail !== 1)) return;
-      if (!cycleRef.current) return;
-      event.preventDefault();
-      wakeRef.current();
-      if (!overlay.contains(document.activeElement)) playButton.current?.focus({ preventScroll: true });
-      cycleRef.current(event.detail);
-    };
-    overlay.addEventListener('media-hub-player-cycle', onPlayerCycle);
-    return () => overlay.removeEventListener('media-hub-player-cycle', onPlayerCycle);
-  }, [!!live, live?.full]);
-
   useEffect(() => {
     if (!isTv) return;
     function handleRemoteKey(event: KeyboardEvent) {
@@ -3295,11 +3276,11 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
         </select></label>}
       </div>}
       <div className="playback-controls" data-focus-zone>
-        {isTv && onCycle && <IconButton label="Previous episode" data-focus-id="cycle-episode:-1" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
+        {onCycle && <IconButton label="Previous episode" data-focus-id="cycle-episode:-1" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
         {live && <IconButton label="Previous channel" data-focus-id="cycle-channel:-1" onClick={() => live.cycle(-1, true)}><ChevronLeft /></IconButton>}
         <IconButton ref={playButton} data-focus-id="play-pause" label={live || standaloneLive ? (play ? 'Pause live TV' : 'Play live TV') : (play ? 'Pause' : 'Play')}
           onClick={() => send?.({ type: play ? 'pause' : 'play' })}>{play ? <Pause /> : <Play />}</IconButton>
-        {isTv && onCycle && <IconButton label="Next episode" data-focus-id="cycle-episode:1" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
+        {onCycle && <IconButton label="Next episode" data-focus-id="cycle-episode:1" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
         {live && <IconButton label="Next channel" data-focus-id="cycle-channel:1" onClick={() => live.cycle(1, true)}><ChevronRight /></IconButton>}
         {seekableMode && <>
           <Button aria-label="Back 10 seconds" disabled={!state?.seekable} onClick={() => send?.({ type: 'seekBy', value: -10000 })}><RotateCcw />10</Button>

@@ -148,9 +148,9 @@ function PlaybackOverlay({
         </label>}
       </div>}
       <div className="playback-controls">
-        {isTv && onCycle && <IconButton label="Previous episode" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
+        {onCycle && <IconButton label="Previous episode" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
         <IconButton ref={playButton} label={playLabel ?? (playing ? 'Pause' : 'Play')} onClick={onTogglePlay}>{playing ? <Pause /> : <Play />}</IconButton>
-        {isTv && onCycle && <IconButton label="Next episode" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
+        {onCycle && <IconButton label="Next episode" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
         {seekable && <>
           <Button aria-label="Back 10 seconds" onClick={() => onSeekBy?.(-10)}><RotateCcw />10</Button>
           <Button aria-label="Forward 10 seconds" onClick={() => onSeekBy?.(10)}><RotateCw />10</Button>

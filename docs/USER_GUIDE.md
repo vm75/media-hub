@@ -677,14 +677,14 @@ seekable. Previous/Next navigate cached series episodes in chronological order, 
 seasons, or change channels in Live TV. Series playback also provides on-screen
 Previous/Next episode buttons. Each physical press performs one action.
 
-Color keys use the focused item's available actions: red records or downloads, green
-toggles favorites, yellow toggles watched status, and blue opens information or reveals
+Color keys use the focused item's available actions: red records or downloads, yellow
+toggles favorites, green toggles watched status, and blue opens information or reveals
 the current playback overlay. Colored dots on supported controls and focused-card hints
 identify shortcuts. Unavailable actions, disabled controls and unrelated dialogs do not
 fall through to other items. Record and Info keys are aliases for red and blue.
-The D-pad and Back retain their usual behavior.
+In fullscreen playback, D-pad arrows navigate controls (Left/Right adjusts the focused seek bar); they never change episodes or channels. Use the on-screen Previous/Next controls or dedicated media keys instead. Back retains its usual behavior.
 
 YouTube video playback is handed off to the external YouTube app; its media-key and
 previous/next behavior is controlled by that app, not Media Hub. In Media Hub's YouTube
-browse screen, blue opens video details and yellow can mark the video watched/unwatched
+browse screen, blue opens video details and green can mark the video watched/unwatched
 from its action dialog. Remote key delivery varies by device and physical remote.

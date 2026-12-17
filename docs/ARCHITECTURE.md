@@ -181,7 +181,7 @@ The shared React UI separates directional selection from explicit activation. Th
 | Downloads | Status tabs and transfer rows | Down enters the list. Arrows move between enabled actions. See [Downloads navigation](#screen-specific-navigation). |
 | Settings | Section tabs; fixture category-management tabs | Portal/profile changes, credential and PIN reset, parental unlock, category visibility, appearance, Google authorization |
 | Common | Content tabs | Sort, list/grid, pin favorites, refresh, retry, checkbox/switch, dialog actions, submit, Back |
-| Player | None | Play/pause, mute, skips, tracks, speed, fullscreen and settings; focused seek bar adjusts with Left/Right |
+| Player | None | Play/pause, mute, skips, tracks, speed, fullscreen and settings; Previous/Next buttons or dedicated media keys change episodes/channels; D-pad only navigates controls, with Left/Right adjusting the focused seek bar |
 
 Local selectors update synchronously. Matching cached catalog pages display immediately. New catalog, catch-up archive and YouTube feed requests wait 200 ms; stale responses are ignored using the existing load-generation guards. Entering a loading results pane flushes its pending read and restores the intended focus once results exist, unless another key or pointer action cancels that intent. Live channel preview waits 350 ms after directional focus and cancels pending changes on blur. Directional sidebar entry alone does not start playback.
 

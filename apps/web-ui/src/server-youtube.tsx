@@ -267,8 +267,8 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
             <small>{query ? 'YouTube search results' : 'Channel uploads'}</small>
           </div>
           <div className="youtube-channel-actions" data-tv-color-scope data-browse-toolbar="results" role="group" aria-label="Channel actions">
-            <IconButton data-tv-color="green" className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={!!currentChannel.favorite} disabled={channelBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
-            <IconButton data-tv-color="yellow" className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={channelBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched')}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
+            <IconButton data-tv-color="yellow" className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={!!currentChannel.favorite} disabled={channelBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton data-tv-color="green" className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={channelBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched')}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
             <IconButton data-focus-id="youtube-watch-next" className={`detail-icon-action ${currentChannel.watch_next_tracked ? 'selected' : ''}`}
               label={currentChannel.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'}
               aria-pressed={!!currentChannel.watch_next_tracked} aria-disabled={channelBusy} aria-busy={channelBusy}
@@ -315,7 +315,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   }
   const markAction = {
     label: watched ? 'Mark as unwatched' : 'Mark as watched',
-    remoteColor: 'yellow' as const,
+    remoteColor: 'green' as const,
     primary: queued,
     run: () => { setBusy(true); setError(''); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); },
   };
@@ -323,7 +323,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   return <ActionDialog title={video.title} subtitle={video.channel + ' · YouTube' + (queued ? ' · Watch Next' : '')}
     note={queued ? undefined : 'Playing opens YouTube and marks the video watched.'} close={close} busy={busy} error={error}
     actions={[
-      ...(queued ? [{ label: 'Mark as watched', remoteColor: 'yellow' as const, primary: true, run: () => { setBusy(true); setError(''); void mark(true).then(() => latest.current.close(), e => setError(message(e))).finally(() => setBusy(false)); } }] : [playAction, markAction]),
+      ...(queued ? [{ label: 'Mark as watched', remoteColor: 'green' as const, primary: true, run: () => { setBusy(true); setError(''); void mark(true).then(() => latest.current.close(), e => setError(message(e))).finally(() => setBusy(false)); } }] : [playAction, markAction]),
       ...(queued && video.automatic_next && video.channel_id ? [{
         label:'Remove from Watch Next',
         run: () => { setBusy(true); setError(''); void api.changeYouTubeWatchNext(video.channel_id!,'hide').then(() => { latest.current.queueChanged?.(); latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); },

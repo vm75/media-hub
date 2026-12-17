@@ -349,14 +349,8 @@ export function useDirectionalFocus() {
             if (nextTier) {
               const remembered = nextTier[0]?.closest('.playback-controls') ? playbackOrigins.get(openOverlay) : undefined;
               (remembered && nextTier.includes(remembered) ? remembered : nextTier[0])?.focus();
-            } else if (!event.repeat && !openOverlay.querySelector('.player-options, .tv-player-options')) {
-              openOverlay.dispatchEvent(new CustomEvent('media-hub-player-cycle', { detail: vertical, cancelable: true }));
             }
             return;
-          }
-          if (!overlay && !event.repeat && !openOverlay.querySelector('.player-options, .tv-player-options')) {
-            const handled = !openOverlay.dispatchEvent(new CustomEvent('media-hub-player-cycle', { detail: vertical, cancelable: true }));
-            if (handled) { event.preventDefault(); return; }
           }
         }
         if (!overlay) {
