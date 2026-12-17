@@ -1,6 +1,6 @@
 # Repository guide
 
-Media Hub is a media player with Stalker IPTV support and production Android TV and browser clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. The Python/Textual client remains runnable as a protocol and behavior reference. See [architecture](docs/ARCHITECTURE.md), [user guide](docs/USER_GUIDE.md), [development reference](docs/DEVELOPMENT.md), [known issues](docs/KNOWN-ISSUES.md) and [TODO](docs/TODO.md).
+Media Hub is a media player with Stalker IPTV support and production Android TV and browser clients. The Rust workspace contains the UI-independent backend and server. The browser is the desktop client; develop common features in the shared React UI for both production clients. The Python/Textual client remains runnable as a protocol and behavior reference. See [architecture](docs/ARCHITECTURE.md), [user guide](docs/USER_GUIDE.md), [development reference](docs/DEVELOPMENT.md), [known issues](docs/KNOWN-ISSUES.md) and [TODO](docs/TODO.md).
 
 ## Required engineering principles
 

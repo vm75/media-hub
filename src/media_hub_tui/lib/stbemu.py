@@ -54,6 +54,8 @@ class PlaybackLink:
     video_id: str | None = None
     file_id: str | None = None
     series: str = ""
+    subtitles: tuple[dict, ...] = ()
+    raw: dict | None = None
 
 
 class PortalScripts(HTMLParser):
@@ -70,7 +72,7 @@ class PortalScripts(HTMLParser):
 
 class StbEmuMag520Portal(StalkerPortal):
     def __init__(self, portal_url: str, mac: str, config: dict):
-        missing = [label for key, label in PROFILE_FIELDS.items() if not config.get(key)]
+        missing = [label for key, label in PROFILE_FIELDS.items() if not str(config.get(key) or "").strip()]
         if missing:
             raise ValueError("STBEmu MAG520 requires " + ", ".join(missing) + ".")
         if not re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", mac):
@@ -78,7 +80,6 @@ class StbEmuMag520Portal(StalkerPortal):
         for key, pattern in {
             "sn": r"[A-Za-z0-9]{13}",
             "device_id": r"[0-9A-Fa-f]{64}",
-            "hw_version_2": r"[0-9A-Fa-f]{40}",
             "prehash": r"[0-9A-Fa-f]{40}",
         }.items():
             if not re.fullmatch(pattern, config[key]):
@@ -496,15 +497,62 @@ class StbEmuMag520Portal(StalkerPortal):
         rows = self._call("itv", "get_short_epg", optional=True, ch_id=channel_id, size="10")
         return rows if isinstance(rows, list) else []
 
-    def resolve_playback(self, item):
+    def _parse_subtitles(self, raw_subtitles) -> tuple[dict, ...]:
+        if not isinstance(raw_subtitles, list):
+            return ()
+        parsed = []
+        for idx, entry in enumerate(raw_subtitles):
+            if isinstance(entry, str):
+                raw_url, lang, label = entry.strip(), "", ""
+            elif isinstance(entry, dict):
+                raw_url = str(entry.get("file") or entry.get("url") or entry.get("src") or "").strip()
+                raw_lang = entry.get("lang")
+                if isinstance(raw_lang, list):
+                    lang = next((str(x).strip() for x in raw_lang if str(x).strip()), "")
+                else:
+                    lang = str(raw_lang or "").strip()
+                label = str(entry.get("name") or entry.get("title") or "").strip()
+            else:
+                continue
+            if not raw_url:
+                continue
+            candidate = urljoin(self.origin + "/", raw_url) if raw_url.startswith("/") else raw_url
+            try:
+                parts = urlsplit(candidate)
+            except ValueError:
+                continue
+            if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username is not None:
+                continue
+            parsed.append({
+                "url": candidate,
+                "lang": lang or "und",
+                "label": label or lang or f"sub_{idx + 1}",
+            })
+        return tuple(parsed)
+
+    def profile_subtitle_settings(self) -> dict:
+        profile = self._profile if isinstance(self._profile, dict) else {}
+        return {
+            key: profile.get(key)
+            for key in (
+                "always_enabled_subtitles",
+                "pri_subtitle_lang",
+                "sec_subtitle_lang",
+                "subtitle_size",
+                "subtitle_color",
+            )
+            if key in profile
+        }
+
+    def resolve_playback(self, item, *, download: bool = False):
         kind = item.get("item_type")
         if kind == "channel":
             channel_id = item.get("channel_id") or item.get("id")
             cmd = item.get("cmd")
             if not isinstance(cmd, str) or not cmd:
                 raise StalkerPortalError("Channel has no portal playback command.")
-            link = self._create_link("itv", cmd)
-            if channel_id is not None:
+            link = self._create_link("itv", cmd, download=download)
+            if channel_id is not None and not download:
                 self._call("itv", "set_last_id", optional=True, id=channel_id)
             return link
         if kind not in ("vod", "episode"):
@@ -553,20 +601,23 @@ class StbEmuMag520Portal(StalkerPortal):
                     continue
                 attempted.add(command)
                 try:
-                    return self._create_link("vod", command, series=series, video_id=video_id, file_id=file_id)
+                    return self._create_link(
+                        "vod", command, series=series, video_id=video_id, file_id=file_id, download=download,
+                    )
                 except StreamCreationError as error:
                     last_error = error
         if last_error is not None:
             raise last_error
         raise StreamCreationError("Portal returned no playable VOD file.")
 
-    def _create_link(self, module, cmd, series="", video_id=None, file_id=None):
+    def _create_link(self, module, cmd, series="", video_id=None, file_id=None, download: bool = False):
         result = self._call(
             module, "create_link", cmd=cmd, series=series, forced_storage="0" if module == "itv" else "",
-            disable_ad="0", download="0", force_ch_link_check="0",
+            disable_ad="0", download="1" if download else "0", force_ch_link_check="0",
         )
         if not isinstance(result, dict) or result.get("error"):
             raise StreamCreationError("Portal did not return a playback URL.")
+        subtitles = self._parse_subtitles(result.get("subtitles"))
         for command in (result.get("cmd"), result.get("url")):
             if not isinstance(command, str) or not command:
                 continue
@@ -576,7 +627,11 @@ class StbEmuMag520Portal(StalkerPortal):
             except ValueError:
                 continue
             if parts.scheme in {"http", "https"} and parts.hostname and parts.username is None:
-                return PlaybackLink(url, command, video_id, file_id, series)
+                return PlaybackLink(
+                    url, command, video_id, file_id, series,
+                    subtitles=subtitles,
+                    raw={k: v for k, v in result.items() if k != "cmd"},
+                )
         raise StreamCreationError("Portal returned an invalid playback URL.")
 
     def get_stream_link(self, item):

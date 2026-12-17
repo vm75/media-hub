@@ -21,9 +21,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install desktop build dependencies
-        if: inputs.scope == 'workspace'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libgstreamer1.0-dev
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@v2
         with:

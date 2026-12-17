@@ -1,6 +1,6 @@
 # Development reference
 
-The repository uses one Rust server and shared React UI for the production browser and Android TV clients. The GTK and Python clients are reference implementations. Follow [AGENTS.md](../AGENTS.md) for engineering rules, [Architecture](ARCHITECTURE.md) for invariants and [User Guide](USER_GUIDE.md) for deployment/configuration.
+The repository uses one Rust server and shared React UI for the production browser and Android TV clients. The Python/Textual client is a protocol and behavior reference implementation. Follow [AGENTS.md](../AGENTS.md) for engineering rules, [Architecture](ARCHITECTURE.md) for invariants and [User Guide](USER_GUIDE.md) for deployment/configuration.
 
 ## Prerequisites and local builds
 
@@ -62,17 +62,9 @@ Omit `adb pair` when using the device's direct network debugging mode, and use t
 
 The square launcher icon uses the density-specific `tv_icon.png` artwork with padding set in [`tv_launcher_icon.xml`](../apps/android-tv/app/src/main/res/drawable/tv_launcher_icon.xml). When updating the artwork, check the square icon in Google TV's **Your apps** row and the separate 320 × 180 banner on launchers that use a wide tile.
 
-## Reference clients
+## Reference client
 
-The Python/Textual reference preserves protocol behavior. Run `make run-tui` or `uv run --locked media-hub-tui`. GTK is reference-only and slated for removal; do not introduce a separate production desktop UI.
-
-```sh
-sudo apt install libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-gst-inspect-1.0 gtk4paintablesink
-cargo run --locked -p media-hub-desktop
-```
-
-Install the gtk4paintablesink plugin separately if unavailable. GTK stores a private portal.json (or keyring reference) beside library.sqlite in its GLib data directory. Use its own database, never the live server database. For diagnostics set `MEDIA_HUB_DESKTOP_DEBUG=1`. Historical reference behavior and procedures remain in [Git history](https://github.com/vm75/media-hub/blob/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs/DESKTOP.md).
+The Python/Textual reference preserves protocol behavior. Run `make run-tui` or `uv run --locked media-hub-tui`; it reads Media Hub's `.env` (`MEDIA_HUB_DOWNLOAD_DIR`, `MEDIA_HUB_CONFIG`, `MEDIA_HUB_PORTAL_JSON`) and `$XDG_DATA_HOME/media-hub/portal.json` when no standalone TUI portal config is set, and exposes `o` (Download Opts) / `Probe Tracks` on item details to test `yt-dlp`, `ffmpeg`, and `direct` downloads with or without subtitles. Do not introduce a separate production desktop UI.
 
 
 ## Mockup development
@@ -103,7 +95,7 @@ make test-performance
 make test-performance-browser
 ```
 
-`make regression` runs backend, FFmpeg integration, server build, native dotenv, remote transport/integration, shared UI, production Chromium/Firefox and Android APK/unit/lint checks. It does not require GTK or a container runtime. Run Python reference tests and mockup tests separately when affected. The script continues independent stages and reports skipped/failed stages as failures. Tests use synthetic providers/media and never production credentials.
+`make regression` runs backend, FFmpeg integration, server build, native dotenv, remote transport/integration, shared UI, production Chromium/Firefox and Android APK/unit/lint checks. It does not require a container runtime. Run Python reference tests and mockup tests separately when affected. The script continues independent stages and reports skipped/failed stages as failures. Tests use synthetic providers/media and never production credentials.
 
 Targeted commands:
 
@@ -123,7 +115,7 @@ bash scripts/container-smoke.sh docker
 bash scripts/container-smoke.sh podman
 ```
 
-The differential fixture compares actual Rust and Python request traces against the same synthetic portal, including query-key order and decoded values, not proof of exact HTTP byte parity. Check Generic and MAG520 authentication, fallback, request order, headers/cookies, pagination, series hierarchy, playback/release, favorite reconciliation, cancellation, profile isolation and migrations. Use authorized provisioned accounts for opt-in live checks only; record no credentials or raw media links. The old GTK smoke test accepts legacy IPTV_M6_* environment names; use [historical protocol commands](https://github.com/vm75/media-hub/blob/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs/verification/PROTOCOL.md) if still needed. For server live smoke, build/start a test server with a private config then run `uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media` against that config; choose authorized available media only.
+The differential fixture compares actual Rust and Python request traces against the same synthetic portal, including query-key order and decoded values, not proof of exact HTTP byte parity. Check Generic and MAG520 authentication, fallback, request order, headers/cookies, pagination, series hierarchy, playback/release, favorite reconciliation, cancellation, profile isolation and migrations. Use authorized provisioned accounts for opt-in live checks only; record no credentials or raw media links. For server live smoke, build/start a test server with a private config then run `uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media` against that config; choose authorized available media only.
 
 ### Physical and performance qualification
 
@@ -145,7 +137,7 @@ Browser diagnostics: set `sessionStorage.setItem('media-hub-trace', '1')` and re
 
 ## CI
 
-Rust CI runs on demand on Ubuntu 24.04. Choose **backend** for shared Rust service tests or **workspace** for the full Rust test suite, including GTK. The workspace scope installs GTK and GStreamer development packages. Each scope caches its build separately, and a new run cancels older runs of the same scope and ref.
+Rust CI runs on demand on Ubuntu 24.04. Choose **backend** for shared Rust service tests or **workspace** for the full Rust workspace test suite (including `media-hub-server`). Each scope caches its build separately, and a new run cancels older runs of the same scope and ref.
 
 ```sh
 gh workflow run rust.yml --ref main -f scope=backend
@@ -309,7 +301,16 @@ If Google Play publication is desired later, build a signed AAB and enroll in Pl
 
 ## IPTV packet capture and analysis
 
-Capture only traffic from your own authorized devices/accounts. Raw captures, extracted credentials and identifiable messaging stay private and out of Git. The planned sanitized reference corpus is in [TODO](TODO.md).
+Capture only traffic from your own authorized devices/accounts. Raw captures, extracted credentials and identifiable messaging stay private and out of Git.
+
+### Sanitized Stalker protocol references
+
+Anonymized, sanitized protocol references extracted from private baseline captures live under `docs/reference/stalker/`. Both documents separate observed wire behavior (headers, parameter order, response envelopes, schemas, and timing/concurrency measurements) from inferred Media Hub strategies:
+
+- [StbEmu anonymized Stalker protocol reference](reference/stalker/stbemu-protocol-reference.md) — portal shell redirect bootstrap, `prehash` authentication, bulk/favorite live channels, short EPG, VOD/series drill-down, playback teardown (`vod/del_link`, `vod/set_not_ended`), and `stb/log` telemetry.
+- [OTT Navigator anonymized Stalker protocol reference](reference/stalker/ott-navigator-protocol-reference.md) — direct API handshake/profile flow, warm handshake epochs, category-scoped VOD pagination, bulk vs per-channel EPG fallback ordering, series traversal, and concurrent request profiles.
+
+Use only these sanitized documents or synthetic fixtures for regression comparisons; keep raw PCAPs (`captures/`, `capture/`) private and out of Git.
 
 `capture-iptv.sh` captures and analyzes OTT Navigator or STBEmu traffic on a non-rooted Android TV. It uses ADB to control PCAPdroid's VPN capture API, then runs Tshark and extracts observed Stalker Portal protocol parameters. No `su`, `adb root`, device-side `tcpdump`, or manual PCAPdroid start/stop operation is required.
 

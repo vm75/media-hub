@@ -42,9 +42,9 @@ flowchart TD
 | `apps/web-ui` | Shared production UI, adapters, fixtures and regression tests. |
 | `apps/android-tv` | Kotlin host, WebView, Media3/libVLC, secure credentials and remote service. |
 | `mockup` | Visual and workflow baseline. |
-| `apps/desktop`, `src/media_hub_tui` | GTK/GStreamer and Python/Textual reference clients, not production clients. |
+| `src/media_hub_tui` | Python/Textual reference client, not a production client. |
 
-Preserve shared backend and protocol behavior; avoid a second production UI. Keep the reference clients isolated from the production database. See the protocol and storage sections below and the [engineering guide](../AGENTS.md).
+Preserve shared backend and protocol behavior; avoid a second production UI. Keep the reference client isolated from the production database. See the protocol and storage sections below and the [engineering guide](../AGENTS.md).
 
 ## Server, identity and storage
 
@@ -85,7 +85,7 @@ The portal worker admits bounded queued requests, prioritizes playback and foreg
 
 - Everything is a query over included category membership; deduplicate titles and preserve an item if any of its categories remains visible. Exclusions filter browsing, counts, search, favorites, history and derived views but never erase data. Separate local quick filter from global search. Preserve coverage indicators, numeric channel numbers, loaded season/episode counts, placeholders, asynchronous artwork caching and unambiguous iptv-org fallback.
 - Live TV, TV Shows and YouTube default to Recently played, with remembered fallback ordering for unplayed items. Movies retain their own order. A–Z/Z–A, provider channel number (Live TV) and last observed update (movies/series) are supported; missing channel numbers sort last. Pin favorites is optional, with stable ID tie-breaks. Last update differs from provider added time and first-seen time; unchanged refreshes do not change it.
-- Favorites are profile-owned; production collections were retired and migrated into favorites. New profiles start empty. Reconcile portal live/VOD favorites to the union of authorized profile favorites; YouTube favorites remain private. Legacy reference clients keep their own state.
+- Favorites are profile-owned; production collections were retired and migrated into favorites. New profiles start empty. Reconcile portal live/VOD favorites to the union of authorized profile favorites; YouTube favorites remain private. The Python reference client keeps its own state.
 - Record actual playing time, not buffering. Save checkpoints every 10 seconds and at teardown; a 30-second threshold governs recent/Continue Watching, and the library completion threshold is 90%. Dismissing Continue Watching preserves progress/history, and a qualifying replay restores it. A completed title replays from the beginning. Live history clearing closes/reset old session counters so late checkpoints cannot resurrect them; new sessions are unaffected. Adult live channels never store viewing history, even when unlocked. Allocate playback lease IDs from a persistent numeric high-water mark independently of history rows; no channel ID, title, profile or timestamps are written to history for protected live playback. Use conservative classification (flags, category membership, incomplete protected category coverage) at creation and checkpoint. Schema 30 purges positively classified adult live history for all profiles, preserving the high-water mark; live catalog classification updates purge newly identified adult entries. Filter protected items before limiting the Home shelf as defense in depth. Playback and favorites are otherwise unchanged.
 - Explicit Watch Next membership survives completion and new episodes; suppression persists until the show is explicitly restored. Next is the first unwatched episode after the furthest watched episode (or first if none), using known cached episodes without waiting for all seasons. Continue Watching temporarily takes precedence for that series. Mark current or latest known episode watched independently; marking unwatched recalculates the shelf. Bulk season/series toggles and Start watching from here require complete relevant coverage. Starting from here atomically marks earlier episodes watched, later/selected episodes unwatched, clears resume positions and re-enables tracking before playback. Display ordering never changes canonical chronology.
 - Movie actions: Play/Resume, Watched, Download, Favorite. Series Resume prefers last incomplete episode in canonical order, then next unwatched, then first episode when all watched. Series and season bulk downloads require confirmation; episode download is direct. Watch Next toggle, watched and favorite actions retain focus. Home episode information displays available episode number/title, date and synopsis on focus/hover. Live TV has preview/play, record, favorite and catch-up only where supported.
@@ -126,7 +126,7 @@ The initial architecture and feature implementation are owner-accepted as comple
 
 ## Stalker protocol and compatibility
 
-The Python clients in `src/media_hub_tui/lib/stalker.py` and `stbemu.py` are the reference for Generic MAG250 and STBEmu MAG520 behavior. The Rust implementation lives in `crates/media-hub-providers/src/stalker.rs` and exposes portal operations independently of GTK.
+The Python clients in `src/media_hub_tui/lib/stalker.py` and `stbemu.py` are the reference for Generic MAG250 and STBEmu MAG520 behavior. The Rust implementation lives in `crates/media-hub-providers/src/stalker.rs` and exposes UI-independent portal operations.
 
 - Generic authentication supports the legacy HTTP 404 handshake fallback and derives default serial and device IDs from the configured MAC. MAG520 discovers the same-origin shell and JavaScript assets, then authenticates with provisioned identifiers. A replacement profile token applies to subsequent requests. The provider retries transient reads and refreshes rejected authentication within a bounded request sequence.
 - MAG520 loads the live channel snapshot during initialization and polls the watchdog while connected. A forced catalog refresh fetches a fresh snapshot. When the snapshot is unavailable, the provider uses the ordered-list endpoint.
@@ -147,7 +147,7 @@ No native portal search or parallel metadata mode is enabled. Serial scheduling 
 
 ## Storage invariants and schema
 
-SQLite migrations are additive where possible and transactional. Keep database, configuration, encryption keys and managed media backed up together; never share a live database between server and reference clients. The authoritative schema and migration sequence are in `crates/media-hub-library`; the following records durable behavior rather than an exhaustive duplicate table listing.
+SQLite migrations are additive where possible and transactional. Keep database, configuration, encryption keys and managed media backed up together; never share a live database between the server and the Python reference client. The authoritative schema and migration sequence are in `crates/media-hub-library`; the following records durable behavior rather than an exhaustive duplicate table listing.
 
 | Area | Important tables / invariants |
 | --- | --- |

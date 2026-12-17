@@ -124,6 +124,7 @@ class BrowserScreen(Screen):
 
     BINDINGS = [
         Binding("d", "show_downloads", "Downloads"),
+        Binding("o", "show_download_options", "Download opts"),
         Binding("f", "toggle_favorite", "♥ Toggle favorite"),
         Binding("r", "reload_categories", "Refresh catalog"),
         Binding("s", "show_setup", "Settings"),
@@ -705,6 +706,10 @@ class BrowserScreen(Screen):
 
     def action_show_downloads(self) -> None:
         self.app.push_screen(DownloadsScreen())
+
+    def action_show_download_options(self) -> None:
+        from media_hub_tui.screens.download_options_screen import DownloadOptionsScreen  # noqa: PLC0415
+        self.app.push_screen(DownloadOptionsScreen())
 
     def action_show_setup(self) -> None:
         from media_hub_tui.screens.setup_screen import SetupScreen  # noqa: PLC0415

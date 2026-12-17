@@ -1,4 +1,3 @@
 [workspace]
-members = ["crates/media-hub-providers", "crates/media-hub-library", "crates/media-hub-core", "crates/media-hub-server", "apps/desktop"]
-default-members = ["crates/media-hub-providers", "crates/media-hub-library", "crates/media-hub-core", "crates/media-hub-server"]
+members = ["crates/media-hub-providers", "crates/media-hub-library", "crates/media-hub-core", "crates/media-hub-server"]
 resolver = "2"

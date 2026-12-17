@@ -10,10 +10,11 @@ from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Label, ListItem, ListView, Static
 
 from media_hub_tui.catalog_cache import catalog_rows, item_key
-from media_hub_tui.config import load_config
-from media_hub_tui.download_manager import episode_download_job
+from media_hub_tui.config import load_config, load_download_options
+from media_hub_tui.download_manager import episode_download_job, options_tag
 from media_hub_tui.lib.stalker import StalkerPortalError
 from media_hub_tui.screens.detail_screen import DetailScreen
+from media_hub_tui.screens.download_options_screen import DownloadOptionsScreen
 from media_hub_tui.screens.downloads_screen import DownloadsScreen
 
 
@@ -27,6 +28,7 @@ class SeriesScreen(Screen):
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
         Binding("d", "downloads", "Downloads"),
+        Binding("o", "configure_download", "Download opts"),
         Binding("r", "reload", "Reload list"),
     ]
 
@@ -77,6 +79,7 @@ class SeriesScreen(Screen):
                 "Download season" if self.season else "Download whole series",
                 id="download-group", variant="primary", disabled=True,
             )
+            yield Button("⚙ Download Opts", id="btn-dl-opts")
         yield Static("", id="series-status", markup=False)
         yield Footer()
 
@@ -171,7 +174,12 @@ class SeriesScreen(Screen):
         try:
             episodes = entries if self.season else [episode for season in entries for episode in self._episodes(season)]
             output_dir = Path(load_config().get("download_dir") or "./downloads").expanduser()
-            jobs = [episode_download_job(self.portal, episode, output_dir) for episode in episodes]
+            opts = load_download_options()
+            tag = options_tag(opts)
+            jobs = [
+                episode_download_job(self.portal, episode, output_dir, options=opts, variant_tag=tag)
+                for episode in episodes
+            ]
         except StalkerPortalError as error:
             self.app.call_from_thread(self._queue_jobs, [], str(error))
         except Exception:
@@ -193,6 +201,13 @@ class SeriesScreen(Screen):
 
     def _status(self, text):
         self.query_one("#series-status", Static).update(text)
+
+    @on(Button.Pressed, "#btn-dl-opts")
+    def on_dl_opts_pressed(self) -> None:
+        self.action_configure_download()
+
+    def action_configure_download(self) -> None:
+        self.app.push_screen(DownloadOptionsScreen())
 
     def action_downloads(self):
         self.app.push_screen(DownloadsScreen())

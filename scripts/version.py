@@ -9,7 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parent.parent
 VERSION = ROOT / "VERSION"
 SEMVER = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
-RUST = [*sorted(ROOT.glob("crates/media-hub-*/Cargo.toml")), ROOT / "apps/desktop/Cargo.toml"]
+RUST = [*sorted(ROOT.glob("crates/media-hub-*/Cargo.toml"))]
 GRADLE = ROOT / "apps/android-tv/app/build.gradle"
 
 def parse(value):

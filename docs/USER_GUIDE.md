@@ -45,7 +45,7 @@ docker compose pull
 docker compose build
 ```
 
-The image contains the compiled Rust server, production browser bundle, CA certificates, curl, FFmpeg and FFprobe; no GTK, build tools or credentials. It runs as UID/GID 10001, with no added privileges. HTTP is published on loopback port 8080 by default. The server config must bind 0.0.0.0:8080 inside the container. For TV and remote browsers, use your existing trusted HTTPS reverse proxy. Forward Host, WebSocket Upgrade, Range and streaming responses; redact playback-ticket paths from access logs. Do not expose plain HTTP authentication to the network. See [browser and TV connection](#connect-your-clients).
+The image contains the compiled Rust server, production browser bundle, CA certificates, curl, FFmpeg and FFprobe; no build tools or credentials. It runs as UID/GID 10001, with no added privileges. HTTP is published on loopback port 8080 by default. The server config must bind 0.0.0.0:8080 inside the container. For TV and remote browsers, use your existing trusted HTTPS reverse proxy. Forward Host, WebSocket Upgrade, Range and streaming responses; redact playback-ticket paths from access logs. Do not expose plain HTTP authentication to the network. See [browser and TV connection](#connect-your-clients).
 
 #### Standalone Compose without a checkout
 
