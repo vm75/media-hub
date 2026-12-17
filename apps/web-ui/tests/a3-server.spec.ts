@@ -649,8 +649,6 @@ test('fullscreen Live TV cycles through Favorites in the last Live TV sort order
   await expect(player.getByRole('button', { name: 'Back', exact: true })).toHaveAttribute('tabindex', '-1');
   await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
-  await expect(player.getByRole('heading')).toContainText('Authorized test channel');
-  await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(player.getByRole('heading')).toContainText('Second favorite channel');
   await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
@@ -663,7 +661,7 @@ test('fullscreen Live TV cycles through Favorites in the last Live TV sort order
   await expect(page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('player skips Back focus, disables movie cycling, and jumps episodes in shows', async ({ page }) => {
+test('player arrows navigate without cycling and episode buttons and media keys switch episodes', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('test-multi-episodes', '1'));
   await page.goto('/');
   const commands = () => page.evaluate(() => (window as any).a3Test.commands as (PlayerCommand & { generation: number })[]);
@@ -691,7 +689,7 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
 
-  // TV Show from details: Down from controls jumps to next episode, Up from seek jumps to previous episode.
+  // TV Show from details: arrows navigate controls, never change episodes.
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
   await page.getByRole('button', { name: /^Season 1\b/ }).click();
@@ -703,8 +701,14 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   await expect(backButton).toHaveAttribute('tabindex', '-1');
   await expect(pause).toBeFocused();
 
+  await page.keyboard.press('ArrowDown');
+  await expect(pause).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(seek).toBeFocused();
+  await expect(heading).toContainText('S1 E2 · Episode two');
+  expect((await commands()).filter(c => c.type === 'load')).toHaveLength(2);
   await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackPrevious'));
   await emitLoaded(2);
   await expect(heading).toContainText('S1 E1 · Episode one');
@@ -712,7 +716,9 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
 
   await expect(page.getByRole('button', { name: 'Previous episode' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Next episode' })).toBeVisible();
-  // Clamps at first episode.
+  // Previous button clamps at the first episode.
+  await page.getByRole('button', { name: 'Previous episode' }).click();
+  await pause.focus();
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
   await page.keyboard.press('ArrowUp');
@@ -725,10 +731,12 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackNext'));
   await emitLoaded(3);
   await expect(heading).toContainText('S1 E2 · Episode two');
-  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Next episode' })).toBeFocused();
+  await page.keyboard.press('Enter');
   await emitLoaded(4);
   await expect(heading).toContainText('S2 E1 · Season two premiere');
-  await page.keyboard.press('ArrowDown');
+  await page.getByRole('button', { name: 'Next episode' }).click();
   await expect(heading).toContainText('S2 E1 · Season two premiere');
   expect((await commands()).filter(c => c.type === 'load')).toHaveLength(5);
 
@@ -742,7 +750,7 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   await nextCard.focus();
   await page.keyboard.press('Enter');
   await emitLoaded(5);
-  await page.keyboard.press('ArrowDown');
+  await page.getByRole('button', { name: 'Next episode' }).click();
   await emitLoaded(6);
   await expect(heading).toContainText('Authorized test series');
   await expect(heading).toContainText('S1 E2 · Episode two');
@@ -2769,18 +2777,18 @@ test('Android hardware transport and scoped color shortcuts', async ({ page }) =
   await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
   const favorite = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
   await favorite.focus();
-  await key('ColorF1Green');
+  await key('ColorF2Yellow');
   const selectedFavorite = page.getByRole('button', { name: 'Remove Authorized test movie from favorites' });
   await expect(selectedFavorite).toBeVisible();
   await selectedFavorite.focus();
-  await key('ColorF2Yellow');
+  await key('ColorF1Green');
   await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) =>
     r.method === 'PUT' && r.path?.startsWith('/api/v1/watch') && r.body?.kind === 'movie' && r.body?.watched === true))).toBe(true);
   await expect(page.getByRole('button', { name: 'Mark movie unwatched' })).toBeVisible();
   await selectedFavorite.focus();
   await key('ColorF3Blue');
   await expect(page.getByRole('dialog', { name: 'Authorized test movie' })).toBeVisible();
-  await key('ColorF1Green'); // must not change the favorite behind the modal
+  await key('ColorF2Yellow'); // must not change the favorite behind the modal
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
 });
