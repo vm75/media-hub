@@ -32,7 +32,7 @@ test.beforeEach(async ({ page }) => {
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false, watchedNextEpisode = false;
     let watchNextHidden = false;
-    const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
+    const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: watchedMovie, favorite,
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
@@ -2770,9 +2770,14 @@ test('Android hardware transport and scoped color shortcuts', async ({ page }) =
   const favorite = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
   await favorite.focus();
   await key('ColorF1Green');
-  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
+  const selectedFavorite = page.getByRole('button', { name: 'Remove Authorized test movie from favorites' });
+  await expect(selectedFavorite).toBeVisible();
+  await selectedFavorite.focus();
   await key('ColorF2Yellow');
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) =>
+    r.method === 'PUT' && r.path?.startsWith('/api/v1/watch') && r.body?.kind === 'movie' && r.body?.watched === true))).toBe(true);
   await expect(page.getByRole('button', { name: 'Mark movie unwatched' })).toBeVisible();
+  await selectedFavorite.focus();
   await key('ColorF3Blue');
   await expect(page.getByRole('dialog', { name: 'Authorized test movie' })).toBeVisible();
   await key('ColorF1Green'); // must not change the favorite behind the modal
@@ -2783,7 +2788,12 @@ test('Android hardware transport and scoped color shortcuts', async ({ page }) =
 test('sidebar shows actual server version and refreshes it after reconnect', async ({ page }) => {
   await page.goto('/');
   const badge = page.locator('.connection');
-  await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
+  const connect = async () => {
+    await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) => r.type === 'events'))).toBe(true);
+    await page.evaluate(() => (window as any).a3Test.event('resync'));
+    await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
+  };
+  await connect();
   await expect(badge.locator('.server-version')).toHaveText('v1.2.3');
   await page.evaluate(() => {
     (window as any).a3Test.event('offline');
@@ -2795,7 +2805,7 @@ test('sidebar shows actual server version and refreshes it after reconnect', asy
   await expect(badge.locator('.server-version')).toHaveText('v1.2.4');
   await page.evaluate(() => localStorage.setItem('test-server-version', 'legacy'));
   await page.reload();
-  await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
+  await connect();
   await expect(badge.locator('.server-version')).toHaveCount(0);
 });
 
