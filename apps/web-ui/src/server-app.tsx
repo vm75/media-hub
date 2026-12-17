@@ -3276,11 +3276,11 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
         </select></label>}
       </div>}
       <div className="playback-controls" data-focus-zone>
-        {isTv && onCycle && <IconButton label="Previous episode" data-focus-id="cycle-episode:-1" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
+        {onCycle && <IconButton label="Previous episode" data-focus-id="cycle-episode:-1" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
         {live && <IconButton label="Previous channel" data-focus-id="cycle-channel:-1" onClick={() => live.cycle(-1, true)}><ChevronLeft /></IconButton>}
         <IconButton ref={playButton} data-focus-id="play-pause" label={live || standaloneLive ? (play ? 'Pause live TV' : 'Play live TV') : (play ? 'Pause' : 'Play')}
           onClick={() => send?.({ type: play ? 'pause' : 'play' })}>{play ? <Pause /> : <Play />}</IconButton>
-        {isTv && onCycle && <IconButton label="Next episode" data-focus-id="cycle-episode:1" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
+        {onCycle && <IconButton label="Next episode" data-focus-id="cycle-episode:1" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
         {live && <IconButton label="Next channel" data-focus-id="cycle-channel:1" onClick={() => live.cycle(1, true)}><ChevronRight /></IconButton>}
         {seekableMode && <>
           <Button aria-label="Back 10 seconds" disabled={!state?.seekable} onClick={() => send?.({ type: 'seekBy', value: -10000 })}><RotateCcw />10</Button>
