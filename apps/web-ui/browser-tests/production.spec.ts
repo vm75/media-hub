@@ -531,11 +531,11 @@ test('arrow browsing coalesces sidebar history and leaves explicit actions untou
   await expect(page.locator('video')).toHaveCount(0);
 });
 
-test('browser player supports Up/Down cycling for live TV and shows without focusing Back', async ({ page }) => {
+test('browser player arrows navigate without cycling and Previous/Next buttons switch media', async ({ page }) => {
   await signIn(page, 'b'.repeat(64));
   await expect(page.getByText('Server connected')).toBeVisible();
 
-  // Live TV: add a second channel in the browser API response and test Up/Down cycling (even after clicking the video).
+  // Live TV: arrows must not switch channels, even after clicking the video surface.
   await page.route('**/api/v1/catalog?*', async route => {
     const url = new URL(route.request().url());
     const response = await route.fetch();
@@ -564,11 +564,16 @@ test('browser player supports Up/Down cycling for live TV and shows without focu
   await expect(overlay.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
 
   await page.keyboard.press('ArrowDown');
+  await expect(overlay.getByRole('heading')).toContainText('News');
+  await expect(overlay.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
+  await overlay.getByRole('button', { name: 'Next channel' }).click();
   await expect(overlay.getByRole('heading')).toContainText('Sports');
-  // Clicking the video surface blurs focus to document.body; Up/Down should still cycle immediately.
+  // Clicking the video surface blurs focus; an arrow restores focus without switching.
   await overlay.locator('.video-surface').click({ force: true });
   await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
   await page.keyboard.press('ArrowUp');
+  await expect(overlay.getByRole('heading')).toContainText('Sports');
+  await overlay.getByRole('button', { name: 'Previous channel' }).click();
   await expect(overlay.getByRole('heading')).toContainText('News');
   await page.keyboard.press('Escape');
   await expect(overlay).toHaveCount(0);
@@ -592,7 +597,7 @@ test('browser player supports Up/Down cycling for live TV and shows without focu
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Movie', exact: true }).first()).toBeVisible();
 
-  // TV Show: Up from seek / Down from controls (and from video body focus) jumps between episodes.
+  // TV Show: arrows navigate controls; explicit episode buttons switch episodes.
   await page.route('**/api/v1/series?*', async route => {
     if (new URL(route.request().url()).searchParams.get('browse') === 'true') {
       await route.continue();
@@ -611,9 +616,13 @@ test('browser player supports Up/Down cycling for live TV and shows without focu
   const heading = page.locator('.overlay-header h1');
   await expect(heading).toContainText('S1 E1 · Episode 7');
   await page.keyboard.press('ArrowDown');
+  await expect(heading).toContainText('S1 E1 · Episode 7');
+  await page.getByRole('button', { name: 'Next episode' }).click();
   await expect(heading).toContainText('S1 E2 · Episode 8');
   await page.locator('.video-surface').click({ force: true });
   await page.keyboard.press('ArrowUp');
+  await expect(heading).toContainText('S1 E2 · Episode 8');
+  await page.getByRole('button', { name: 'Previous episode' }).click();
   await expect(heading).toContainText('S1 E1 · Episode 7');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Series', exact: true }).first()).toBeVisible();
