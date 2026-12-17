@@ -131,7 +131,9 @@ async fn authenticated_routes_isolate_accounts_profiles_and_redact_provider_data
         }], true)
     }).await.unwrap();
     let router = api::router(app.clone());
-    assert_eq!(request(&router, "GET", "/api/v1/health", None, None).await.0, StatusCode::OK);
+    let (status, health) = request(&router, "GET", "/api/v1/health", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(health, json!({"status":"ready","api":1,"version":env!("CARGO_PKG_VERSION")}));
     assert_eq!(request(&router, "GET", "/api/v1/catalog?kind=movie", None, None).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(request(&router, "GET", "/api/v1/portals/two/connection", Some(A), None).await.0, StatusCode::FORBIDDEN);
     let path = "/api/v1/catalog?kind=movie";

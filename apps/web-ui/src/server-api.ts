@@ -298,7 +298,7 @@ export class ServerApi {
   isAdultUnlocked() { return !!this.transport.getAdultSession?.(); }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string, token: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password, token }); }
-  health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
+  health() { return this.call<{ api: number; status: string; version?: string }>('GET', endpoint('health')); }
   portals(signal?: AbortSignal) { return this.call<Portal[]>('GET', endpoint('portals'), undefined, undefined, signal); }
   portalDetails(id: string) { return this.call<PortalDetails>('GET', endpoint('portals/' + encodeURIComponent(id))); }
   createPortal(input: PortalInput) { return this.call<Portal>('POST', endpoint('portals'), input); }

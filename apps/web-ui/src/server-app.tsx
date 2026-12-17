@@ -450,7 +450,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     setAllowHttpMedia(!!activePortal?.allow_http_media);
     const profile = profileId === undefined ? profiles.find(p => p.default) ?? profiles[0] : profiles.find(p => p.id === profileId);
     if (!portals.length || !activePortal || !profile || profiles.some(p => p.account !== portals[0].id)) throw new Error('Invalid server grant scope');
-    return { portal: activePortal, profile, profiles };
+    return { portal: activePortal, profile, profiles, serverVersion: health.version };
   });
   const resolvedProfile = info.value?.profile.id;
   useEffect(() => { if (remote && resolvedProfile !== undefined) return remote.connect(grant.id, resolvedProfile); }, [remote, grant.id, resolvedProfile]);
@@ -574,7 +574,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
           return;
         }
         connectedOnce = true;
-        if (disconnected) void api.syncCatalog().catch(() => {});
+        if (disconnected) {
+          setIdentityRevision(value => value + 1); // A restarted server may be running a different version.
+          void api.syncCatalog().catch(() => {});
+        }
         disconnected = false;
         // A reconnect or dropped event may have skipped a provider replacement.
         if (timer !== undefined) window.clearTimeout(timer);
@@ -901,7 +904,10 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
         }
         go({ page }, true, isDirectionalSelection());
       }}>{linkFeature === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{page}</span></a>)}</nav>
-      <div className="connection"><span className={online ? 'good' : 'muted'}>●</span>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div></div>
+      <div className="connection"><span className={online ? 'good' : 'muted'} aria-hidden="true">●</span><div className="connection-label">
+        <div>{online ? 'Server connected' : online === false ? 'Server offline' : 'Connecting…'}</div>
+        {online && info.value?.serverVersion && <small className="server-version">v{info.value.serverVersion}</small>}
+      </div></div></div>
     </aside>
     <main id="content" inert={checkingPortal}><div className="route-view">{notice && <p role="alert">{notice} <Button onClick={() => setNotice('')}>Dismiss</Button></p>}<ViewEntry.Provider value={entry}><FavoriteState.Provider value={pendingFavorites}><div key={entry}>{traceUi ? <Profiler id="screen" onRender={(_, phase, duration) => console.debug('media-hub render ms', phase, duration)}>{content}</Profiler> : content}</div></FavoriteState.Provider></ViewEntry.Provider></div></main>
   </div></ArtworkLoader.Provider>;

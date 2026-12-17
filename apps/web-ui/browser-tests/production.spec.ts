@@ -34,6 +34,8 @@ test('serves the real application, authenticates events and keeps the grant on t
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
   await expect(page.locator('.sidebar-brand strong')).toHaveText('Media Hub');
   await expect(page.locator('.sidebar-brand .brand-version')).toHaveText(`v${version}`);
+  await expect(page.locator('.connection .server-version')).toHaveText(`v${version}`);
+  expect(await (await request.get('/api/v1/health')).json()).toMatchObject({ version });
   await expect.poll(() => page.locator('.sidebar-brand .brand-logo').evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
   const iconUrl = await page.locator('link[rel="icon"]').getAttribute('href');
   expect(iconUrl).toMatch(/^\.?\/assets\/logo-.*\.png$/);

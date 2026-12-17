@@ -123,6 +123,8 @@ select { min-height: 36px; padding: 4px 10px; font-size: 15px; }
 .color-presets .button small { margin-left: auto; font-family: ui-monospace, monospace; }
 .color-swatch { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #fff4; flex: none; }
 .connection span { font-size: 20px; }
+.connection-label { display: grid; gap: 2px; min-width: 0; }
+.connection .server-version { color: var(--muted); font-size: 0.8em; line-height: 1.2; overflow-wrap: anywhere; }
 .mobile-menu { display: none; }
 main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--gutter) 24px; }
 .heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-height: 62px; margin-bottom: 18px; }

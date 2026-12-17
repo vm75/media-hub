@@ -271,7 +271,7 @@ fn resolve_entry_artwork(raw: &Value, base: &str) -> Option<String> {
 
 async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
     app.reads.run(|_| Ok::<_, std::convert::Infallible>(())).await.map_err(|_| Error::internal())?;
-    Ok(Json(json!({"status": "ready", "api": 1})))
+    Ok(Json(json!({"status": "ready", "api": 1, "version": env!("CARGO_PKG_VERSION")})))
 }
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {

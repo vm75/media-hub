@@ -110,7 +110,7 @@ test.beforeEach(async ({ page }) => {
       const kind = url.searchParams.get('kind');
       let data: any = {};
       let status = 200;
-      if (path === 'health') data = { api: 1, status: 'ready' };
+      if (path === 'health') data = { api: 1, status: 'ready', version: localStorage.getItem('test-server-version') === 'legacy' ? undefined : localStorage.getItem('test-server-version') ?? '1.2.3' };
       else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!localStorage.getItem('test-live-window') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
@@ -2770,4 +2770,23 @@ test('Android hardware transport and scoped color shortcuts', async ({ page }) =
   await key('ColorF1Green'); // must not change the favorite behind the modal
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
+});
+
+test('sidebar shows actual server version and refreshes it after reconnect', async ({ page }) => {
+  await page.goto('/');
+  const badge = page.locator('.connection');
+  await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
+  await expect(badge.locator('.server-version')).toHaveText('v1.2.3');
+  await page.evaluate(() => {
+    (window as any).a3Test.event('offline');
+    localStorage.setItem('test-server-version', '1.2.4');
+  });
+  await expect(badge.getByText('Server offline', { exact: true })).toBeVisible();
+  await expect(badge.locator('.server-version')).toHaveCount(0);
+  await page.evaluate(() => (window as any).a3Test.event('resync'));
+  await expect(badge.locator('.server-version')).toHaveText('v1.2.4');
+  await page.evaluate(() => localStorage.setItem('test-server-version', 'legacy'));
+  await page.reload();
+  await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
+  await expect(badge.locator('.server-version')).toHaveCount(0);
 });

@@ -273,6 +273,8 @@ Open the server's HTTPS origin in a browser; Android TV connects to the same tru
 
 On the first connection use **Use legacy client token** with the provisioned token. In Settings → Portal Management → Client password, set/reset a password (12–256 UTF-8 bytes). Subsequent sign-in uses the password, no Client ID required for an unambiguous match. Reset requires the original provisioned token (automatically supplied for token-authenticated connections); it revokes that client's password sessions. Keep the token private for recovery. Browser password sessions survive restart via HttpOnly cookies; removing the saved connection while online revokes its session. Android credentials are protected by Keystore. Use the sidebar profile menu and Settings → Profile Management to switch, add or rename authorized profiles.
 
+The sidebar connection badge shows the running server version when connected and reported by the server. The version beside the Media Hub logo is the client version; these can differ after an independent server or Android app upgrade. Older servers that do not report a version omit the subtitle.
+
 ### Install Android TV
 
 Download the signed APK matching the TV ABI from [GitHub Releases](https://github.com/vm75/media-hub/releases). Verify its SHA-256 checksum. Android API 26+ and Chromium 105+ WebView are required. To install with ADB, enable developer options and wireless debugging, pair using the pairing port, then connect using the separate debugging port:
