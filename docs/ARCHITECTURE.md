@@ -1,6 +1,6 @@
 # Architecture
 
-Media Hub is a deployed Stalker IPTV and YouTube media application. The initial feature implementation is complete; the server and signed Android TV releases are in production use. The project is now maintained through incremental changes. Deployment and publication do not imply every hardware, security or recovery scenario has been qualified; see [known issues](KNOWN-ISSUES.md).
+Media Hub is a deployed Stalker IPTV and YouTube media application. The initial feature implementation is complete; the server and signed Android TV releases are in production use. The project is now maintained through incremental changes. Deployment and publication do not imply every hardware, security or recovery scenario has been qualified; see [qualification](DEVELOPMENT.md#physical-and-performance-qualification) and [known issues](KNOWN-ISSUES.md).
 
 ## System overview
 
@@ -122,7 +122,7 @@ Local assistants use an authenticated MCP Streamable HTTP endpoint with scoped b
 
 The production server builds natively with Cargo or runs in one Docker/Podman Compose deployment using persistent data and media volumes and shared environment configuration. GitHub CI validates relevant PR changes; version increases on main trigger tagging and publication to Docker Hub/GHCR and signed Android APK releases. See [user guide](USER_GUIDE.md) and [development reference](DEVELOPMENT.md).
 
-The initial architecture and feature implementation are owner-accepted as complete. Published releases and deployed clients establish delivery; ongoing qualification covers real authorized media, device lifecycle, long-running memory/latency, recovery, security, migration, backups and provider concurrency. See [known issues](KNOWN-ISSUES.md). Historical design and test evidence is available at the [pre-consolidation revision](https://github.com/vm75/media-hub/tree/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs); do not mark untested scenarios as passed.
+The initial architecture and feature implementation are owner-accepted as complete. Published releases and deployed clients establish delivery; ongoing qualification covers real authorized media, device lifecycle, long-running memory/latency, recovery, security, migration, backups and provider concurrency. See [qualification](DEVELOPMENT.md#physical-and-performance-qualification) and [known issues](KNOWN-ISSUES.md). Historical design and test evidence is available at the [pre-consolidation revision](https://github.com/vm75/media-hub/tree/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs); do not mark untested scenarios as passed.
 
 ## Stalker protocol and compatibility
 

@@ -23,8 +23,8 @@ Update affected documentation in the same change. Preserve reusable decisions, c
 | --- | --- |
 | Component boundaries, behavior, protocol, schema, navigation | [Architecture](docs/ARCHITECTURE.md) |
 | Installation, configuration, operation, recovery | [User guide](docs/USER_GUIDE.md) |
-| Build, tests, CI, versioning, release, capture tools | [Development reference](docs/DEVELOPMENT.md) |
-| Defects and pending qualification | [Known issues](docs/KNOWN-ISSUES.md) |
+| Build, tests, qualification, CI, versioning, release, capture tools | [Development reference](docs/DEVELOPMENT.md) |
+| Specific unresolved defects | [Known issues](docs/KNOWN-ISSUES.md) |
 | Planned or optional work | [TODO](docs/TODO.md) |
 
 Keep links and examples accurate; leave unaffected documents alone. Historical evidence belongs in Git history/PRs. Do not reintroduce milestone or aspiration files.

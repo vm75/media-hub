@@ -119,10 +119,14 @@ The differential fixture compares actual Rust and Python request traces against 
 
 ### Physical and performance qualification
 
+These are release/operational checks, not a list of known defects. The owner accepted the implemented performance improvements; synthetic and prior device checks do not establish all real-world results. Re-run relevant checks when affected by a change, and track specific reproducible failures in [Known issues](KNOWN-ISSUES.md).
+
 - On actual TV, verify remote/focus, Home, both browsing directions, Back/scroll restore, modals, login startup, profile isolation, playback, tracks, subtitle/aspect/fullscreen, app background/return and restart. In browsers also verify keyboard, pointer, Back/Forward and codecs. Check saved downloads/recordings, catch-up, YouTube handoff, password/PIN reset and permission enforcement.
-- Warm cached titles/guides and repeat navigation while a synthetic upstream stalls. Check local search and mutations, partial episode/catalog coverage, rapid input, playback priority and cancellation/lease cleanup. Use large title/episode fixtures and long labels; test real provider concurrency only when authorized.
+- Warm cached titles/guides and repeat navigation while a synthetic upstream stalls. Check local search and mutations, partial episode/catalog coverage, rapid input, concurrent refresh/playback, stale-cache recovery, playback priority and cancellation/lease cleanup. Use large title/episode fixtures and long labels, then qualify large real catalogs and episodes. Test provider concurrency only when authorized; verify single-stream enforcement and expired-credential handling. Measure Live TV tune-to-first-picture in Chrome, Firefox and Android TV, separating upstream and local latency.
 - Targets (not measured guarantees): cached API p95 <100 ms, warm screen p95 <200 ms, directional response <50 ms; no unexpected focus loss or background-induced playback lock timeouts. Idle remote process PSS target ≤50 MiB. Separate provider/lock/SQLite/serialization and network/display timing. Count cache hits/misses; don't treat synthetic timings as real-TV measurements.
-- For remote control, use disposable enrollment with one agent per assistant, explicit device/profile grants and locked-parental visibility. Test discover/search/play/control/status, stale scope, denied grants, duplicate commands, timeout, network restart, force-stop, permission and revocation. Verify observed playback, not ACK. The documented 81-minute idle soak is not a 24-hour qualification; use a disposable enrollment before physical logout tests.
+- For remote control, use disposable enrollment with one agent per assistant, explicit device/profile grants and locked-parental visibility. Test discover/search/play/control/status, stale scope, denied grants, duplicate commands, timeout, network restart, force-stop, permission and revocation. Verify observed playback, not ACK. Synthetic revocation passed; physical logout and local revocation cleanup remain unverified. The owner declined logout to preserve enrollment: revisit only with disposable enrollment or explicit owner approval. An 81-minute idle soak completed without monitor errors or process restarts; a 24-hour soak is optional follow-up, not a release prerequisite.
+- Operational verification: offline recovery, expired credentials, server/client restart, migration, backup/restore, persistent storage, reverse-proxy streaming, production OAuth lifetime and signed APK in-place upgrade on target hardware. Verify relevant authorization, profile/parental isolation, relay boundaries and secret redaction for affected releases.
+- Run existing mockup parity, navigation, dialog layout, password login, browser history and artwork-placeholder regressions when affected; verify new Android hardware media/color key delivery on a physical remote.
 
 ```sh
 MEDIA_HUB_TRACE=1 MEDIA_HUB_CONFIG="$HOME/.config/media-hub/server.json" make run-server 2> /tmp/media-hub.trace
@@ -132,7 +136,7 @@ adb shell dumpsys procstats --hours 24
 adb shell dumpsys power
 ```
 
-Browser diagnostics: set `sessionStorage.setItem('media-hub-trace', '1')` and reload; remove the setting and reload when done. Keep traces private, redact credentials/IDs/media URLs, and distinguish animation-frame time from physical display latency. Check [Known issues](KNOWN-ISSUES.md) for unverified scenarios.
+Browser diagnostics: set `sessionStorage.setItem('media-hub-trace', '1')` and reload; remove the setting and reload when done. Keep traces private, redact credentials/IDs/media URLs, and distinguish animation-frame time from physical display latency. Check [Known issues](KNOWN-ISSUES.md) for specific unresolved defects.
 
 
 ## CI
@@ -199,7 +203,7 @@ The release job builds and loads one linux/amd64 image, exercises that exact ima
 
 ## Release versioning and publication
 
-The initial release and deployment phase is complete (owner reports Docker and Android releases deployed; [v0.2.3](https://github.com/vm75/media-hub/releases/tag/v0.2.3) is published). Continue incremental releases. Outstanding real-device, recovery, performance and security qualification is maintained in [known issues](KNOWN-ISSUES.md); publication does not certify every check.
+The initial release and deployment phase is complete (owner reports Docker and Android releases deployed; [v0.2.3](https://github.com/vm75/media-hub/releases/tag/v0.2.3) is published). Continue incremental releases. Outstanding real-device, recovery, performance and security qualification is described in [physical and performance qualification](#physical-and-performance-qualification); publication does not certify every check.
 
 The shared project version lives in root VERSION (initially 0.1.0, the existing version). Use stable Semantic Versioning MAJOR.MINOR.PATCH: patch for fixes, minor for compatible features, major for incompatible releases; during 0.x the API is not yet stable. Pre-release/build-metadata tags are deliberately not published by this stable-release workflow.
 

@@ -1,6 +1,6 @@
 # TODO
 
-The initial product is implemented and deployed. New work is incremental and unscheduled unless prioritized by the owner. Observed defects and remaining release qualification are tracked separately in [known issues](KNOWN-ISSUES.md).
+The initial product is implemented and deployed. New work is incremental and unscheduled unless prioritized by the owner. Observed defects are tracked in [known issues](KNOWN-ISSUES.md); release qualification is covered in the [development reference](DEVELOPMENT.md#physical-and-performance-qualification).
 
 ## Optional aspirations (not committed)
 
