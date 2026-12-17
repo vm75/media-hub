@@ -387,6 +387,11 @@ export class ServerApi {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
+  async historyPage(offset: number, kind?: ServerKind) {
+    const result = await this.call<{items: HistoryRow[]; next_offset: number | null} | HistoryRow[]>('GET', endpoint('history', {view: 'recent', offset, ...(kind ? {kind} : {})}));
+    // Older servers return the legacy fixed-size array.
+    return Array.isArray(result) ? {items: result, next_offset: null} : result;
+  }
   clearLiveHistory(id: string) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'clear_live_history', id }); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   refreshWatchNext() {

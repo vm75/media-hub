@@ -38,6 +38,11 @@ pub(super) fn purge_adult_live_history(db:&Connection,account:Option<&str>)->Res
         WHERE p.id=h.profile AND (?1 IS NULL OR p.account=?1) AND m.kind='live'
           AND m.id=h.media_id AND {protected})");
     db.execute(&format!("DELETE FROM watch_sessions AS h WHERE h.kind='live' AND {matching}"),[account])?;
+    // Migration 30 invokes this before the summary table exists.
+    let summarized:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_recency')",[],|r|r.get(0))?;
+    if summarized {
+        db.execute(&format!("DELETE FROM watch_recency AS h WHERE h.kind='live' AND {matching}"),[account])?;
+    }
     let matching=matching.replace("h.media_id","h.id");
     db.execute(&format!("DELETE FROM watch AS h WHERE h.kind='live' AND {matching}"),[account])?;
     Ok(())

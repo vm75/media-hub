@@ -1128,11 +1128,22 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
 }
 
 #[derive(Deserialize)]
-struct HistoryQuery { view: Option<String> }
+struct HistoryQuery { view: Option<String>, offset: Option<u32>, kind: Option<String> }
 
 async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
+    let paged = query.offset.is_some();
+    let offset = query.offset.unwrap_or(0);
+    let kind = match query.kind.as_deref() {
+        None => None,
+        Some("movie") => Some("movie"),
+        Some("series") => Some("episode"),
+        Some("live") => Some("live"),
+        _ => return Err(Error::invalid()),
+    };
+    if (paged || kind.is_some()) && !matches!(query.view.as_deref(),None|Some("recent")) { return Err(Error::invalid()); }
     let view = match query.view.as_deref() {
+        None | Some("recent") if kind==Some("live") => PersonalView::LiveHistory,
         None | Some("recent") => PersonalView::Recent,
         Some("live") => PersonalView::LiveHistory,
         Some("resume") => PersonalView::Resume,
@@ -1144,16 +1155,11 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
     diagnostics::log(format_args!("history read view={}", query.view.as_deref().filter(|v| matches!(*v,"recent"|"live"|"resume"|"next")).unwrap_or("recent")));
     let locked=grant.adult_session.is_none();
     let rows = app.history_reads.clone().run(move |db| db.with_parental_lock(locked,|db|{
-        let progresses = if matches!(view, PersonalView::LiveHistory) {
-            Default::default()
-        } else {
-            db.resume_progresses(grant.catalog_profile(), None)?
-        };
         let mut rows = Vec::new();
         let watch_next = matches!(view, PersonalView::ContinueSeries);
         let mut seen_series = std::collections::HashSet::new();
-        let candidate_limit = if watch_next { u32::MAX } else { 50 };
-        for mut row in db.personal_items(grant.catalog_profile(), view, candidate_limit)? {
+        let candidate_limit = if watch_next { u32::MAX } else if paged { 51 } else { 50 };
+        for mut row in db.personal_items_page(grant.catalog_profile(), view, candidate_limit, offset, kind)? {
             let mut known_catalog_id = None;
             let mut episode_title = None;
             if matches!(view, PersonalView::ContinueSeries) {
@@ -1174,14 +1180,21 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
                 (None, Some(e)) => db.series_catalog_id(grant.catalog_profile(), &e.0)?,
                 (None, None) => None,
             };
-            let progress = progresses.get(&(row.entry.item.kind.clone(), row.entry.item.id.clone())).copied();
+            let progress = if row.entry.item.kind=="live" { None } else {
+                db.resume_progress(grant.catalog_profile(), &row.entry.item.kind, &row.entry.item.id)?.filter(|p|*p>0.0)
+            };
             rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, &portal, progress, None), "episode": row.episode,
                 "catalog_id": catalog_id, "episode_title": episode_title, "last_played": row.last_played}));
-            if rows.len() == 50 { break; }
+            if rows.len() == (if paged { 51 } else { 50 }) { break; }
         }
         Ok::<_, rusqlite::Error>(rows)
     })).await.map_err(|_| Error::internal())?;
-    Ok(Json(json!(rows)))
+    if paged {
+        let mut rows=rows;
+        let more=rows.len()>50;
+        rows.truncate(50);
+        Ok(Json(json!({"items":rows,"next_offset":if more {offset.checked_add(50)} else {None}})))
+    } else { Ok(Json(json!(rows))) }
 }
 
 async fn events(State(app): State<Shared>, headers: HeaderMap, ws: WebSocketUpgrade) -> Result<Response> {

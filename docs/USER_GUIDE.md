@@ -304,6 +304,8 @@ Versions without this button, including v0.1.1, need a one-time manual installat
 
 ## Everyday use
 
+Watch History displays IPTV results in pages of 50. Media Hub preserves viewing state and recency but retains detailed closed playback sessions for 30 days. This does not remove watched flags or resume progress.
+
 - Use categories and Everything to browse, the pencil to manage category visibility, and the filter to narrow cached results. Sort and pin favorites from the toolbar; settings are retained per profile/device. Use long-press OK or right-click for media actions. Directional focus selects sidebar/categories/seasons; explicit actions require activation.
 - Home shows Continue Watching, Watch Next and recent channels. Long-press/right-click a recently opened channel and remove it to clear only its history; viewing again adds it back. Adult live channels never create viewing history, even when adult access is unlocked. The server removes existing history for positively identified adult channels during upgrade and subsequent classification updates; normal channel history is retained. Use the sidebar profile menu to switch. Favorites are profile-specific and reconcile their union to the portal.
 - Settings → Portal Management → Parental PIN sets/resets the global four-digit PIN with the provisioned token; Settings → Profile Management → Adult channel access unlocks/locks the active profile. Adult live channels are filtered while locked; unlock expires on profile switch, logout or restart. Category exclusions remain independent.

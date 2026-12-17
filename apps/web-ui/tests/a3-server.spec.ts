@@ -262,6 +262,14 @@ test.beforeEach(async ({ page }) => {
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
         if (request.profileId === 2) data = [];
+        if (url.searchParams.has('offset') && localStorage.getItem('test-history-pages')) {
+          const offset = Number(url.searchParams.get('offset'));
+          const total = kind === 'live' ? 2 : kind === 'series' ? 0 : 120;
+          data = {items: Array.from({length: Math.max(0, Math.min(50,total-offset))}, (_, i) => ({
+            item: {...(kind === 'live' ? channel : movie()), id: 'history-'+(offset+i), title: 'History '+(offset+i)},
+            episode:null,last_played:1000-offset-i
+          })),next_offset:offset+50<total?offset+50:null};
+        }
         if (view === 'next') { setTimeout(() => reply({ status, data }), 700); return; }
       }
       else if (path === 'categories') {
@@ -2789,4 +2797,25 @@ test('sidebar shows actual server version and refreshes it after reconnect', asy
   await page.reload();
   await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
   await expect(badge.locator('.server-version')).toHaveCount(0);
+});
+
+test('watch history requests one server-side page and filters on the server', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-history-pages','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Watch History',exact:true}).click();
+  const rows=page.locator('[data-browse-pane="library"] .row-main');
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toContainText('History 0');
+  await page.getByRole('button',{name:'Next page',exact:true}).click();
+  await expect(rows.first()).toContainText('History 50');
+  await expect(rows).toHaveCount(50);
+  await page.getByRole('button',{name:'Next page',exact:true}).click();
+  await expect(rows.first()).toContainText('History 100');
+  await expect(rows).toHaveCount(20);
+  await expect(page.getByRole('button',{name:'Next page',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Previous page',exact:true}).click();
+  await expect(rows.first()).toContainText('History 50');
+  await page.getByRole('button',{name:'Live TV',exact:true}).click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('History 0');
 });

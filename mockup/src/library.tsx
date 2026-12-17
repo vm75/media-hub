@@ -317,6 +317,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
   const [text, setText] = useState(route[1] ?? '');
   const [type, setType] = useState('All');
   const [showAll, setShowAll] = useState(false);
+  const [historyOffset,setHistoryOffset]=useState(0);
   const search = mode === 'Search';
   const history = mode === 'Watch History';
   const kinds = mode === 'Favorites' ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
@@ -334,13 +335,13 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
     ? `${({ expanse: 'S2 E4', stranger: 'S3 E2' } as Record<string, string>)[item.id] ?? (item.kind === 'Movies' ? 'Movie' : item.kind)} · ${Math.round((profile.progress[item.id] ?? 0) * 100)}% · Watched ${['2h', '1d', '2d', '3d'][Math.min(index, 3)]} ago`
     : item.kind === 'Live TV' ? (search ? `Live TV · ${item.category}` : 'Live TV') : `${item.kind === 'Movies' ? 'Movie' : item.kind} · ${item.meta}${search && item.seconds && item.kind === 'Movies' ? ` · ${Math.floor(item.seconds / 3600)}h ${Math.floor(item.seconds / 60) % 60}m` : ''}`;
   const filtered = localItems.filter(item => type === 'All' || item.kind === type);
-  const display = search && seeded && type === 'All' && !showAll ? filtered.slice(0, 4) : filtered;
+  const display = history ? filtered.slice(historyOffset,historyOffset+50) : search && seeded && type === 'All' && !showAll ? filtered.slice(0, 4) : filtered;
   return <div className="list-page"><Heading title={mode} />
     {search && <div className="library-search" data-browse-toolbar="results">
       <Filter label="Search all media..." value={text} change={value => { setText(value); setShowAll(false); }} />
     </div>}
     <div className="library-tabs" data-browse-toolbar="results">
-      <Tabs options={counts} value={type} change={setType} />
+      <Tabs options={counts} value={type} change={value=>{setType(value);setHistoryOffset(0);}} />
     </div>
     <div data-browse-pane="library">
     {(!history || type !== 'YouTube') && <div className="rows">{display.length ? display.map((item, index) => {
@@ -362,7 +363,12 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
           : <Empty>No YouTube watch history found</Empty>}
       </> : <Empty>Connect YouTube in Settings for this profile.</Empty>}
     </section>}
-    {display.length < filtered.length && <div className="show-more search-more"><Button onClick={() => setShowAll(true)}>Show all {filtered.length} results</Button></div>}
+    {history&&(historyOffset>0||filtered.length>50)&&<div role="group" aria-label="History page" className="browse-actions">
+      <Button disabled={historyOffset===0} onClick={()=>setHistoryOffset(Math.max(0,historyOffset-50))}>Previous page</Button>
+      <span role="status">Page {Math.floor(historyOffset/50)+1}</span>
+      <Button disabled={historyOffset+50>=filtered.length} onClick={()=>setHistoryOffset(historyOffset+50)}>Next page</Button>
+    </div>}
+    {!history&&display.length < filtered.length && <div className="show-more search-more"><Button onClick={() => setShowAll(true)}>Show all {filtered.length} results</Button></div>}
     </div>
   </div>;
 }

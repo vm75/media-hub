@@ -2551,8 +2551,10 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
     ()=>false,async(offset,signal)=>page==='Favorites'?api.favorites(filterKind,offset,false,'name',signal,catalogPageSize)
       :query?(await api.search(query,offset,catalogPageSize,filterKind,signal)).items:[],
     type!=='YouTube'&&page!=='Watch History'&&!sparseResults);
-  const history=useLoad('history',listRevision,()=>api.history(),page==='Watch History'&&type!=='YouTube');
-  const result=page==='Watch History'?history:{...local,value:local.value?.map(item=>({item,episode:null,last_played:0} as HistoryRow))};
+  const [historyPage,setHistoryPage]=useViewState('history-page',{type:'All',offset:0});
+  const historyOffset=historyPage.type===type?historyPage.offset:0;
+  const history=useLoad('history:'+type+':'+historyOffset,listRevision,()=>api.historyPage(historyOffset,filterKind),page==='Watch History'&&type!=='YouTube');
+  const result=page==='Watch History'?{...history,value:history.value?.items}:{...local,value:local.value?.map(item=>({item,episode:null,last_played:0} as HistoryRow))};
   // Remote search is explicitly submitted, avoiding a quota-expensive
   // YouTube search for each keystroke. Local IPTV search stays incremental.
   const youtubeEnabled=connected&&showYouTube&&(!isSearch||!!remoteQuery&&remoteQuery===text.trim());
@@ -2592,7 +2594,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
       <Filter label="Search all media..." value={text} change={setText} />
       {connected&&showYouTube&&<Button type="submit" disabled={!text.trim()||new TextEncoder().encode(text.trim()).length>200}>Search YouTube</Button>}
     </form></div>}
-    <div className="library-tabs" data-browse-toolbar="results"><Tabs options={kinds} value={type} change={setType} /></div>
+    <div className="library-tabs" data-browse-toolbar="results"><Tabs options={kinds} value={type} change={value=>{setType(value);setHistoryPage({type:value,offset:0});}} /></div>
     <div data-browse-pane="library">
     {showLocal&&<>{sparseResults?<div className="rows"><VirtualCatalog
       key={JSON.stringify([page,type,query,revisions.parental,revisions.portals])}
@@ -2603,6 +2605,11 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
       renderItem={item=>renderLocal({item,episode:null,last_played:0})} open={open} favorite={favorite} retry={retry}/></div>:<>
       <Status result={result} retry={retry}/>
       <div className="rows"><WindowedRows items={rows} identify={row=>itemKey(row.item.kind,row.item.id)} render={renderLocal}/></div>
+      {page==='Watch History'&&(historyOffset>0||history.value?.next_offset!=null||history.loading&&historyPage.offset>0)&&<div role="group" aria-label="History page" className="browse-actions">
+        <Button disabled={history.loading||historyOffset===0} onClick={()=>setHistoryPage({type,offset:Math.max(0,historyOffset-50)})}>Previous page</Button>
+        <span role="status">Page {Math.floor(historyOffset/50)+1}</span>
+        <Button disabled={history.loading||history.value?.next_offset==null} onClick={()=>setHistoryPage({type,offset:history.value?.next_offset??historyOffset})}>Next page</Button>
+      </div>}
       {page!=='Watch History'&&!local.done&&!local.error&&!!local.value?.length&&<Button disabled={local.loading} onClick={()=>setLocalLimit(n=>n+catalogPageSize)}>More IPTV results</Button>}
       {!rows.length&&!result.loading&&!result.error&&<Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
       </>}</>}
@@ -2613,11 +2620,11 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
           <Status result={youtube} retry={()=>void youtube.fetchPage()}/>
           {actionError&&<p role="alert">{actionError}</p>}
           {page==='Watch History'&&<p className="muted">Videos marked watched in Media Hub. External YouTube history is not imported.</p>}
-          <div className="rows">{youtube.items.map(row=><Row key={'youtube:'+row.id} title={row.title}
+          <div className="rows"><WindowedRows items={youtube.items} identify={row=>'youtube:'+row.id} render={row=><Row key={'youtube:'+row.id} focusId={'youtube:'+row.id} title={row.title}
             detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(page==='Watch History'&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
             leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
             open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
-            trailing={row.kind === 'channel' && page !== 'Watch History' ? <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/> : undefined}/>)}</div>
+            trailing={row.kind === 'channel' && page !== 'Watch History' ? <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/> : undefined}/>}/></div>
           {!youtube.items.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {page==='Favorites'?'favorites':page==='Watch History'?'watch history':'matches'} found</Empty>}
           {youtube.next&&<Button disabled={youtube.loading} onClick={()=>void youtube.fetchPage(true)}>More YouTube results</Button>}
         </>}
