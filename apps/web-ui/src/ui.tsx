@@ -253,23 +253,32 @@ export function FavoriteIndicator({ active }: { active: boolean }) {
 export function Favorite({ title, active, portal, action, keyboard = false }: { title: string; active: boolean; portal?: boolean; action: () => void; keyboard?: boolean }) {
   const highlighted = active || portal;
   const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
-  return <IconButton tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
+  return <IconButton data-tv-color="green" tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
 export const HOLD_DURATION_MS = 400;
 
 export type EpisodePreview = { label: string; date: string; synopsis: string };
 
-export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite, episodePreview }: {
+export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite, episodePreview, remoteFavorite, remoteInfo }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
   progress?: number; caption?: string | null; watched?: boolean; onHold?: () => void; passiveFavorite?: boolean; episodePreview?: EpisodePreview;
+  remoteFavorite?: () => void; remoteInfo?: () => void;
 }) {
   const handlers = useHoldAction(open, onHold);
-  return <article className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
+  return <article data-tv-color-scope onKeyDown={event => {
+    if (!window.mediaHubTv || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+    const action = event.key === 'ColorF1Green' ? remoteFavorite : event.key === 'ColorF3Blue' ? remoteInfo : undefined;
+    if (action) { event.preventDefault(); action(); }
+  }} className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
     <button className="card-link" aria-label={item.title} data-focus-id={item.id}
       data-episode-label={episodePreview?.label} data-episode-date={episodePreview?.date} data-episode-synopsis={episodePreview?.synopsis}
       aria-description={episodePreview ? [episodePreview.label, episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
+      {(remoteFavorite || remoteInfo) && <span className="tv-card-remote-hints" aria-hidden="true">
+        {remoteFavorite && <span className="tv-remote-green">Favorite</span>}
+        {remoteInfo && <span className="tv-remote-blue">Info</span>}
+      </span>}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}
     </button>
@@ -431,10 +440,13 @@ export function useHoldAction(open?: (event: MouseEvent<HTMLButtonElement>) => v
   return { ...holdHandlers, onClick: activate };
 }
 
-export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId }: { selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
+export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId, remoteInfo }: { remoteInfo?: () => void; selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
   const handlers = useHoldAction(open, onHold);
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row">{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...handlers} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row" data-tv-color-scope onKeyDown={event => {
+    if (window.mediaHubTv && remoteInfo && event.key === 'ColorF3Blue' && !event.defaultPrevented && !event.repeat &&
+        !event.altKey && !event.ctrlKey && !event.metaKey) { event.preventDefault(); remoteInfo(); }
+  }}>{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...handlers} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
 export function Dialog({ title, children, close, className = '', initialFocus }: {
@@ -451,12 +463,12 @@ export function Dialog({ title, children, close, className = '', initialFocus }:
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [initialFocus]);
-  return <dialog ref={dialog} className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
+  return <dialog ref={dialog} data-tv-color-scope className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
     <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
   </dialog>;
 }
 
-export type DialogAction = { label: string; run: () => void; disabled?: boolean; primary?: boolean };
+export type DialogAction = { label: string; run: () => void; disabled?: boolean; primary?: boolean; remoteColor?: "red" | "green" | "yellow" | "blue" };
 
 /** Common media action menu. Each action occupies its own row for consistent
  * remote/keyboard traversal, regardless of title length or action count. */
@@ -472,7 +484,7 @@ export function ActionDialog({ title, subtitle, actions, close, error, busy, not
     {note && <p className="media-action-note">{note}</p>}
     {error && <p className="media-action-error" role="alert">{error}</p>}
     <footer>{actions.map((action, i) => <Button key={i} ref={i === first ? initialFocus : undefined}
-      primary={action.primary} disabled={busy || action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
+      data-tv-color={action.remoteColor} primary={action.primary} disabled={busy || action.disabled} onClick={action.run}>{action.label}</Button>)}</footer>
   </Dialog>;
 }
 

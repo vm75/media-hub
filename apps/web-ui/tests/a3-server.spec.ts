@@ -697,11 +697,13 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
 
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
-  await page.keyboard.press('ArrowUp');
+  await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackPrevious'));
   await emitLoaded(2);
   await expect(heading).toContainText('S1 E1 · Episode one');
   await expect(pause).toBeFocused();
 
+  await expect(page.getByRole('button', { name: 'Previous episode' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Next episode' })).toBeVisible();
   // Clamps at first episode.
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
@@ -712,7 +714,7 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   // Jumps across seasons and clamps at last episode.
   await page.keyboard.press('ArrowDown');
   await expect(pause).toBeFocused();
-  await page.keyboard.press('ArrowDown');
+  await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackNext'));
   await emitLoaded(3);
   await expect(heading).toContainText('S1 E2 · Episode two');
   await page.keyboard.press('ArrowDown');
@@ -2735,4 +2737,37 @@ test('resync keeps the current title only for the same provider generation', asy
   await expect(page.locator('[data-focus-id="nav:Home"]')).toHaveAttribute('aria-current','page');
   await expect(play).toHaveCount(0);
   expect(await page.evaluate(() => window.mediaHubBack?.())).toBe(false);
+});
+
+test('Android hardware transport and scoped color shortcuts', async ({ page }) => {
+  await page.goto('/');
+  const key = (value: string) => page.evaluate(value => window.mediaHubRemoteKey?.(value), value);
+  const commands = () => page.evaluate(() => (window as any).a3Test.commands as (PlayerCommand & { generation: number })[]);
+  await page.getByRole('button', { name: /Authorized test movie/ }).click();
+  await expect.poll(async () => (await commands()).some(c => c.type === 'load')).toBe(true);
+  const generation = (await commands()).find(c => c.type === 'load')!.generation;
+  await page.evaluate(id => (window as any).a3Test.emit(id, {}), generation);
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await key('MediaRewind');
+  await key('MediaFastForward');
+  await key('MediaPause');
+  await key('MediaPlay');
+  await key('MediaPlayPause');
+  for (const command of [{ type: 'seekBy', value: -10000 }, { type: 'seekBy', value: 10000 }, { type: 'pause' }, { type: 'play' }]) {
+    await expect.poll(commands).toContainEqual(expect.objectContaining({ generation, ...command }));
+  }
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
+  const favorite = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
+  await favorite.focus();
+  await key('ColorF1Green');
+  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
+  await key('ColorF2Yellow');
+  await expect(page.getByRole('button', { name: 'Mark movie unwatched' })).toBeVisible();
+  await key('ColorF3Blue');
+  await expect(page.getByRole('dialog', { name: 'Authorized test movie' })).toBeVisible();
+  await key('ColorF1Green'); // must not change the favorite behind the modal
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
 });

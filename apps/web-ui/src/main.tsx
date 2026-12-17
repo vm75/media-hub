@@ -16,6 +16,7 @@ import { Button, DownloadGlyph, IconButton, MaterialIcon, SidebarBrand } from '.
 import { Pair, YouTube } from './youtube';
 import './styles.css';
 import './tv.css';
+import './tv-remote-keys';
 
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],

@@ -664,3 +664,23 @@ The timestamp advances only after a complete validated list. A failed page
 retains previously known episodes; it never authorizes a deletion. If you
 must revalidate an already refreshed scope, use the UI refresh action rather
 than clearing tables.
+
+### Android TV remote media keys
+
+While playing in Media Hub, Play, Pause and Play/Pause control the current stream.
+Rewind/Fast-forward (including media skip keys) seek by ten seconds when the stream is
+seekable. Previous/Next navigate cached series episodes in chronological order, across
+seasons, or change channels in Live TV. Series playback also provides on-screen
+Previous/Next episode buttons. Each physical press performs one action.
+
+Color keys use the focused item's available actions: red records or downloads, green
+toggles favorites, yellow toggles watched status, and blue opens information or reveals
+the current playback overlay. Colored dots on supported controls and focused-card hints
+identify shortcuts. Unavailable actions, disabled controls and unrelated dialogs do not
+fall through to other items. Record and Info keys are aliases for red and blue.
+The D-pad and Back retain their usual behavior.
+
+YouTube video playback is handed off to the external YouTube app; its media-key and
+previous/next behavior is controlled by that app, not Media Hub. In Media Hub's YouTube
+browse screen, blue opens video details and yellow can mark the video watched/unwatched
+from its action dialog. Remote key delivery varies by device and physical remote.

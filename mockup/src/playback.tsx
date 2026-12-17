@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Settings, Volume2, VolumeX } from 'lucide-react';
-import { channels, clock, getMedia, recorded, times, type Media } from './catalog';
+import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Settings, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { channels, clock, episodes, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { isDirectionalSelection } from './navigation';
 import { useSession } from './session';
@@ -51,6 +51,7 @@ interface OverlayProps {
   isFullscreen?: boolean;
   isTv: boolean;
   autoFocusPlay?: boolean;
+  onCycle?: (direction: -1 | 1) => void;
 }
 
 function PlaybackOverlay({
@@ -58,7 +59,7 @@ function PlaybackOverlay({
   playing, playLabel, onTogglePlay, muted, onToggleMute, onBack,
   seekable, position = 0, duration = 0, onSeekTo, onSeekBy,
   captions, onToggleCaptions, speed, onChangeSpeed,
-  onFullscreen, isFullscreen, isTv, autoFocusPlay,
+  onFullscreen, isFullscreen, isTv, autoFocusPlay, onCycle,
 }: OverlayProps) {
   const [options, setOptions] = useState(false);
   const [audioTrack, setAudioTrack] = useState('auto');
@@ -147,7 +148,9 @@ function PlaybackOverlay({
         </label>}
       </div>}
       <div className="playback-controls">
+        {isTv && onCycle && <IconButton label="Previous episode" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
         <IconButton ref={playButton} label={playLabel ?? (playing ? 'Pause' : 'Play')} onClick={onTogglePlay}>{playing ? <Pause /> : <Play />}</IconButton>
+        {isTv && onCycle && <IconButton label="Next episode" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
         {seekable && <>
           <Button aria-label="Back 10 seconds" onClick={() => onSeekBy?.(-10)}><RotateCcw />10</Button>
           <Button aria-label="Forward 10 seconds" onClick={() => onSeekBy?.(10)}><RotateCw />10</Button>
@@ -387,6 +390,17 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
         onFullscreen={() => toggleBrowserFullscreen(frame.current)}
         isTv={isTv}
         autoFocusPlay
+        onCycle={episode ? direction => {
+          const match = /S(\d+)\s*E(\d+)/i.exec(episode);
+          if (!match) return;
+          const count = Number.parseInt(item.meta) || 1;
+          const length = (season: number) => item.id === 'stranger' && season === 3 ? episodes.length : season % 2 ? 8 : 9;
+          let season = Number(match[1]), next = Number(match[2]) + direction;
+          if (next < 1) { if (season <= 1) return; next = length(--season); }
+          else if (next > length(season)) { if (season >= count) return; season++; next = 1; }
+          const label = item.id === 'stranger' && season === 3 ? episodes[next - 1] : 'Episode ' + next;
+          go(`video/${item.id}/${encodeURIComponent(`S${season} E${next} · ${label}`)}`, true);
+        } : undefined}
       />
     </div>;
   }

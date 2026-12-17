@@ -165,6 +165,20 @@ class TvActivity : ComponentActivity() {
         })
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val view = web
+        val key = tvRemoteKey(event.keyCode)
+        if (view != null && view.hasFocus() && key != null) {
+            // One action per physical press; repeated toggles or downloads are unsafe.
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !event.isCanceled) {
+                resetExitPrompt()
+                view.evaluateJavascript("window.mediaHubRemoteKey?.(" + JSONObject.quote(key) + ")", null)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun receiveWebMessage(view: WebView, raw: String?, reply: JavaScriptReplyProxy) {
         if (raw == null || raw.length > 8192) return
         val command = try {
