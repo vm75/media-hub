@@ -1,6 +1,6 @@
 # Repository guide
 
-Media Hub is a media player with Stalker IPTV support and production Android TV and browser clients. The Rust workspace contains a UI-independent backend and a GTK/GStreamer reference client. The browser is the desktop client; develop common features in the shared React UI for both production clients. The Python/Textual client remains runnable as a protocol and behavior reference. See [architecture](docs/ARCHITECTURE.md), [user guide](docs/USER_GUIDE.md), [development reference](docs/DEVELOPMENT.md), [known issues](docs/KNOWN-ISSUES.md) and [TODO](docs/TODO.md).
+Media Hub is a media player with Stalker IPTV support and production Android TV and browser clients. The Rust workspace contains the UI-independent backend and server. The browser is the desktop client; develop common features in the shared React UI for both production clients. The Python/Textual client remains runnable as a protocol and behavior reference. See [architecture](docs/ARCHITECTURE.md), [user guide](docs/USER_GUIDE.md), [development reference](docs/DEVELOPMENT.md), [known issues](docs/KNOWN-ISSUES.md) and [TODO](docs/TODO.md).
 
 ## Required engineering principles
 
@@ -23,8 +23,8 @@ Update affected documentation in the same change. Preserve reusable decisions, c
 | --- | --- |
 | Component boundaries, behavior, protocol, schema, navigation | [Architecture](docs/ARCHITECTURE.md) |
 | Installation, configuration, operation, recovery | [User guide](docs/USER_GUIDE.md) |
-| Build, tests, CI, versioning, release, capture tools | [Development reference](docs/DEVELOPMENT.md) |
-| Defects and pending qualification | [Known issues](docs/KNOWN-ISSUES.md) |
+| Build, tests, qualification, CI, versioning, release, capture tools | [Development reference](docs/DEVELOPMENT.md) |
+| Specific unresolved defects | [Known issues](docs/KNOWN-ISSUES.md) |
 | Planned or optional work | [TODO](docs/TODO.md) |
 
 Keep links and examples accurate; leave unaffected documents alone. Historical evidence belongs in Git history/PRs. Do not reintroduce milestone or aspiration files.

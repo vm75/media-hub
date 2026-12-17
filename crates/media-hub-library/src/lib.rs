@@ -139,8 +139,8 @@ impl BrowseOrder {
             _ => return Err(rusqlite::Error::InvalidQuery),
         };
         Ok((format!("played AS MATERIALIZED (
-            SELECT {key} AS media_key, MAX(s.id) AS last_session FROM watch_sessions s {source}
-            WHERE s.profile={profile} AND s.kind='{session_kind}' AND (s.played>0 OR s.finished=1)
+            SELECT {key} AS media_key, MAX(s.last_session) AS last_session FROM watch_recency s {source}
+            WHERE s.profile={profile} AND s.kind='{session_kind}'
             GROUP BY {key}),"),
             format!("LEFT JOIN played ON played.media_key={target}"), "played.last_session"))
     }

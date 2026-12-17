@@ -50,8 +50,6 @@ def select(paths):
                     ".containerignore", ".env.example", "scripts/container-smoke.sh",
                     "scripts/container-ci-images.env", "scripts/mirror-base-images.sh"}:
             matched.add("container")
-        if path == "apps/desktop/Cargo.toml":
-            matched.add("server")
         if path in {"scripts/sign-release-apk.sh", "scripts/gradle-ci.sh"}:
             matched.add("android")
         if path == "scripts/auto-release.sh":
@@ -90,7 +88,7 @@ class ScopeTests(unittest.TestCase):
                      "scripts/container-ci-images.env", "scripts/mirror-base-images.sh"]:
             self.assertEqual(select([path]), {"container", "version"})
         self.assertEqual(select(["VERSION", "Cargo.lock", "apps/web-ui/package-lock.json",
-                                 "apps/android-tv/app/build.gradle", "apps/desktop/Cargo.toml"]),
+                                 "apps/android-tv/app/build.gradle"]),
                          {"server", "android", "browser", "version"})
 
     def test_conservative_fallback(self):

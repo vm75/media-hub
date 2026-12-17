@@ -45,7 +45,7 @@ docker compose pull
 docker compose build
 ```
 
-The image contains the compiled Rust server, production browser bundle, CA certificates, curl, FFmpeg and FFprobe; no GTK, build tools or credentials. It runs as UID/GID 10001, with no added privileges. HTTP is published on loopback port 8080 by default. The server config must bind 0.0.0.0:8080 inside the container. For TV and remote browsers, use your existing trusted HTTPS reverse proxy. Forward Host, WebSocket Upgrade, Range and streaming responses; redact playback-ticket paths from access logs. Do not expose plain HTTP authentication to the network. See [browser and TV connection](#connect-your-clients).
+The image contains the compiled Rust server, production browser bundle, CA certificates, curl, FFmpeg and FFprobe; no build tools or credentials. It runs as UID/GID 10001, with no added privileges. HTTP is published on loopback port 8080 by default. The server config must bind 0.0.0.0:8080 inside the container. For TV and remote browsers, use your existing trusted HTTPS reverse proxy. Forward Host, WebSocket Upgrade, Range and streaming responses; redact playback-ticket paths from access logs. Do not expose plain HTTP authentication to the network. See [browser and TV connection](#connect-your-clients).
 
 #### Standalone Compose without a checkout
 
@@ -273,6 +273,8 @@ Open the server's HTTPS origin in a browser; Android TV connects to the same tru
 
 On the first connection use **Use legacy client token** with the provisioned token. In Settings → Portal Management → Client password, set/reset a password (12–256 UTF-8 bytes). Subsequent sign-in uses the password, no Client ID required for an unambiguous match. Reset requires the original provisioned token (automatically supplied for token-authenticated connections); it revokes that client's password sessions. Keep the token private for recovery. Browser password sessions survive restart via HttpOnly cookies; removing the saved connection while online revokes its session. Android credentials are protected by Keystore. Use the sidebar profile menu and Settings → Profile Management to switch, add or rename authorized profiles.
 
+The sidebar connection badge shows the running server version when connected and reported by the server. The version beside the Media Hub logo is the client version; these can differ after an independent server or Android app upgrade. Older servers that do not report a version omit the subtitle.
+
 ### Install Android TV
 
 Download the signed APK matching the TV ABI from [GitHub Releases](https://github.com/vm75/media-hub/releases). Verify its SHA-256 checksum. Android API 26+ and Chromium 105+ WebView are required. To install with ADB, enable developer options and wireless debugging, pair using the pairing port, then connect using the separate debugging port:
@@ -301,6 +303,8 @@ The updater selects the release asset matching the device’s highest-priority s
 Versions without this button, including v0.1.1, need a one-time manual installation of the first release that includes it. Use the same signing key to retain app data.
 
 ## Everyday use
+
+Watch History displays IPTV results in pages of 50. Media Hub preserves viewing state and recency but retains detailed closed playback sessions for 30 days. This does not remove watched flags or resume progress.
 
 - Use categories and Everything to browse, the pencil to manage category visibility, and the filter to narrow cached results. Sort and pin favorites from the toolbar; settings are retained per profile/device. Use long-press OK or right-click for media actions. Directional focus selects sidebar/categories/seasons; explicit actions require activation.
 - Home shows Continue Watching, Watch Next and recent channels. Long-press/right-click a recently opened channel and remove it to clear only its history; viewing again adds it back. Adult live channels never create viewing history, even when adult access is unlocked. The server removes existing history for positively identified adult channels during upgrade and subsequent classification updates; normal channel history is retained. Use the sidebar profile menu to switch. Favorites are profile-specific and reconcile their union to the portal.
@@ -664,3 +668,23 @@ The timestamp advances only after a complete validated list. A failed page
 retains previously known episodes; it never authorizes a deletion. If you
 must revalidate an already refreshed scope, use the UI refresh action rather
 than clearing tables.
+
+### Android TV remote media keys
+
+While playing in Media Hub, Play, Pause and Play/Pause control the current stream.
+Rewind/Fast-forward (including media skip keys) seek by ten seconds when the stream is
+seekable. Previous/Next navigate cached series episodes in chronological order, across
+seasons, or change channels in Live TV. Series playback also provides on-screen
+Previous/Next episode buttons. Each physical press performs one action.
+
+Color keys use the focused item's available actions: red records or downloads, green
+toggles favorites, yellow toggles watched status, and blue opens information or reveals
+the current playback overlay. Colored dots on supported controls and focused-card hints
+identify shortcuts. Unavailable actions, disabled controls and unrelated dialogs do not
+fall through to other items. Record and Info keys are aliases for red and blue.
+The D-pad and Back retain their usual behavior.
+
+YouTube video playback is handed off to the external YouTube app; its media-key and
+previous/next behavior is controlled by that app, not Media Hub. In Media Hub's YouTube
+browse screen, blue opens video details and yellow can mark the video watched/unwatched
+from its action dialog. Remote key delivery varies by device and physical remote.

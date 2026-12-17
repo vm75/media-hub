@@ -1,14 +1,6 @@
 # TODO
 
-The initial product is implemented and deployed. New work is incremental and unscheduled unless prioritized by the owner. Observed defects and remaining release qualification are tracked separately in [known issues](KNOWN-ISSUES.md).
-
-## Engineering cleanup
-
-- Remove the GTK/GStreamer reference application (`apps/desktop`), including its workspace member, dependencies, build commands, CI and documentation. Preserve the Rust backend and Python protocol reference; confirm no shared functionality or user data depends on GTK before removal.
-
-## Protocol reference captures
-
-- Anonymize the existing STBEmu and OTT Navigator PCAP captures and retain sanitized request/response messages as protocol reference fixtures. Keep raw PCAPs private and out of Git. Remove credentials, tokens, cookies, MAC/device/account identifiers, IPs/hostnames, signed media URLs and any personal content. Use consistent synthetic identifiers so message relationships remain intact. Preserve message sequence, methods, parameter names/order, response shapes, status/error codes, and session/playback lifecycle. Document client versions and capture scenarios where known. Review the sanitized output for secrets before committing; use only sanitized or synthetic messages for future regression comparisons.
+The initial product is implemented and deployed. New work is incremental and unscheduled unless prioritized by the owner. Observed defects are tracked in [known issues](KNOWN-ISSUES.md); release qualification is covered in the [development reference](DEVELOPMENT.md#physical-and-performance-qualification).
 
 ## Optional aspirations (not committed)
 

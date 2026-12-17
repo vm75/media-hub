@@ -89,7 +89,7 @@ impl Library {
         let tx=self.db.transaction()?;
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM profiles WHERE account=?1 AND id=?2)",params![account,id],|r|r.get::<_,bool>(0))?{return Err(rusqlite::Error::InvalidQuery);}
         tx.execute("DELETE FROM collection_items WHERE collection IN(SELECT id FROM collections WHERE profile=?1)",[id])?;
-        for table in ["collections","watch_sessions","watch","favorites","exclusions","profile_preferences"] {
+        for table in ["collections","watch_sessions","watch_recency","watch","favorites","exclusions","profile_preferences"] {
             tx.execute(&format!("DELETE FROM {table} WHERE profile=?1"),[id])?;
         }
         tx.execute("DELETE FROM profiles WHERE id=?1",[id])?;
@@ -215,9 +215,11 @@ impl Library {
     /// Retain session IDs and close old history records so late checkpoints cannot restore them
     /// or be applied to another session if SQLite reuses a deleted row ID.
     pub fn clear_live_history(&self, profile:i64, id:&str)->Result<()> {
-        self.db.execute("UPDATE watch_sessions SET played=0,finished=0,position=0,duration=0,ended=COALESCE(ended,unixepoch())
+        let tx=self.db.unchecked_transaction()?;
+        tx.execute("UPDATE watch_sessions SET played=0,finished=0,position=0,duration=0,ended=COALESCE(ended,unixepoch())
             WHERE profile=?1 AND kind='live' AND media_id=?2",params![profile,id])?;
-        Ok(())
+        tx.execute("DELETE FROM watch_recency WHERE profile=?1 AND kind='live' AND media_id=?2",params![profile,id])?;
+        tx.commit()
     }
 
     pub fn dismiss_resume(&self,profile:i64,kind:&str,id:&str)->Result<()> {
@@ -279,6 +281,14 @@ impl Library {
         }
         let (position,duration,played)=(position.max(0),duration.max(0),played.max(0));
         tx.execute("UPDATE watch_sessions SET position=?2,duration=?3,played=MAX(played,?4),finished=MAX(finished,?5),ended=CASE WHEN ?6 THEN unixepoch() ELSE NULL END WHERE id=?1",params![session,position,duration,played,finished,end])?;
+        // Fold each checkpoint into a durable per-title summary; pruning raw
+        // sessions must not erase recency, watched state or resume eligibility.
+        tx.execute("INSERT INTO watch_recency(profile,kind,media_id,last,latest,last_session)
+            SELECT profile,kind,media_id,CASE WHEN played>=30 OR finished=1 THEN started END,started,id
+            FROM watch_sessions WHERE id=?1 AND (played>0 OR finished=1)
+            ON CONFLICT(profile,kind,media_id) DO UPDATE SET
+                last=CASE WHEN excluded.last IS NULL THEN watch_recency.last ELSE MAX(COALESCE(watch_recency.last,excluded.last),excluded.last) END,
+                latest=MAX(watch_recency.latest,excluded.latest),last_session=MAX(watch_recency.last_session,excluded.last_session)",[session])?;
         if kind!="live" && (played>0 || finished) {
             if delivery && (played>=30 || finished) {
                 tx.execute("UPDATE watch_delivery SET eligible=1 WHERE session=?1",[session])?;
@@ -539,8 +549,7 @@ impl Library {
         )
         SELECT m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{watched},COALESCE(w.position,0),
             m.series,m.season,m.episode,m.number,
-            COALESCE((SELECT MAX(s.started) FROM watch_sessions s WHERE s.profile=?1 AND s.kind=m.kind AND s.media_id=m.id
-                AND (s.played>=30 OR s.finished=1)),w.last_played,0),{portal_favorites},
+            COALESCE((SELECT s.last FROM watch_recency s WHERE s.profile=?1 AND s.kind=m.kind AND s.media_id=m.id),w.last_played,0),{portal_favorites},
             CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END
         FROM items m LEFT JOIN watch w ON w.profile=?1 AND w.kind=m.kind AND w.id=m.id
         LEFT JOIN favorites f ON f.profile=?1 AND f.kind=m.kind AND f.id=m.id
@@ -556,7 +565,20 @@ impl Library {
         rows.collect()
     }
 
+    /// Remove only expired, closed raw sessions, never the durable watch state.
+    /// Late receipts for expired sessions are rejected by the session join.
+    pub fn prune_watch_sessions(&self)->Result<usize>{
+        let tx=self.db.unchecked_transaction()?;
+        tx.execute("UPDATE watch_delivery SET session=NULL,receipt=NULL WHERE session IN
+            (SELECT id FROM watch_sessions WHERE ended<unixepoch()-2592000)",[])?;
+        let removed=tx.execute("DELETE FROM watch_sessions WHERE ended<unixepoch()-2592000",[])?;
+        tx.commit()?;
+        Ok(removed)
+    }
     pub fn personal_items(&self,profile:i64,view:PersonalView,limit:u32)->Result<Vec<PersonalItem>>{
+        self.personal_items_page(profile,view,limit,0,None)
+    }
+    pub fn personal_items_page(&self,profile:i64,view:PersonalView,limit:u32,offset:u32,kind:Option<&str>)->Result<Vec<PersonalItem>>{
         if let PersonalView::Collection(collection) = view {
             return self.collection_items(profile,collection,limit);
         }
@@ -628,7 +650,7 @@ impl Library {
             WHERE {SERIES_ROW} {episode_visibility}
             GROUP BY e.account,e.series,e.season,e.id,i.watch_id,e.title,n.number") };
         let source=format!("WITH recent AS (
-          SELECT kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END) AS last,MAX(CASE WHEN played>0 OR finished=1 THEN started END) AS latest FROM watch_sessions WHERE profile=?1 GROUP BY kind,media_id),
+          SELECT kind,media_id,last,latest FROM watch_recency WHERE profile=?1),
           {candidates_cte}
           visible AS NOT MATERIALIZED (
           SELECT m.* FROM {catalog_source} WHERE {visibility} {visible_filter}),
@@ -651,9 +673,9 @@ impl Library {
             PersonalView::Collection(_)=>unreachable!("collection uses its indexed query"),
             PersonalView::ContinueSeries=>(continue_condition.as_str(),"m.title COLLATE NOCASE",0),
         };
-        let sql=format!("{source} WHERE {condition} AND ?3>=0 ORDER BY {order},m.kind,m.id LIMIT ?2");
+        let sql=format!("{source} WHERE {condition} AND ?3>=0 AND (?5 IS NULL OR m.kind=?5) ORDER BY {order},m.kind,m.id LIMIT ?2 OFFSET ?4");
         let mut s=self.db.prepare_cached(&sql)?;
-        let rows=s.query_map(params![profile,limit,collection],|r|{
+        let rows=s.query_map(params![profile,limit,collection,offset,kind],|r|{
             let series:Option<String>=r.get(9)?;
             let episode=if let Some(series)=series{Some((series,r.get(10)?,r.get(11)?,r.get(12)?))}else{None};
             Ok(PersonalItem{entry:Entry{channel_number:None,item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(14)?},episode,last_played:r.get(13)?})
@@ -1276,5 +1298,55 @@ mod profile_restore_tests {
         assert_ne!(other.id, first);
         assert_eq!(db.profile_account(other.id).unwrap(), "second");
         assert_eq!(db.resolve_profile("second", None, " ").unwrap().name, "Default");
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    #[test]
+    fn pruning_keeps_recency_progress_and_active_sessions() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("account","Default").unwrap();
+        db.category("account","live","general","General").unwrap();
+        db.merge_category("account","live","general",&[Item{id:"channel".into(),kind:"live".into(),title:"Channel".into(),parent:None,raw:"{}".into(),added:None}],true).unwrap();
+        let old=db.begin_session(p,"movie","one","One").unwrap();
+        db.checkpoint_session(old,45,100,45,false,true).unwrap();
+        let live=db.begin_session(p,"live","channel","Channel").unwrap();
+        db.checkpoint_session(live,0,0,40,false,true).unwrap();
+        let active=db.begin_session(p,"movie","two","Two").unwrap();
+        db.db.execute("UPDATE watch_sessions SET ended=unixepoch()-2678400 WHERE id IN (?1,?2)",params![old,live]).unwrap();
+        assert_eq!(db.prune_watch_sessions().unwrap(),2);
+        assert_eq!(db.watch_state(p,"movie","one").unwrap(),Some((45,false)));
+        assert_eq!(db.db.query_row("SELECT COUNT(*) FROM watch_recency WHERE profile=?1 AND last IS NOT NULL",[p],|r|r.get::<_,i64>(0)).unwrap(),2);
+        assert_eq!(db.db.query_row("SELECT COUNT(*) FROM watch_sessions WHERE id=?1",[active],|r|r.get::<_,i64>(0)).unwrap(),1);
+        db.clear_live_history(p,"channel").unwrap();
+        assert_eq!(db.db.query_row("SELECT COUNT(*) FROM watch_recency WHERE profile=?1 AND kind='live'",[p],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert!(db.begin_session(p,"movie","one","One").unwrap()>active);
+    }
+
+    #[test]
+    fn history_pages_filter_before_limiting_and_preserve_profile_scope() {
+        let mut db=Library::memory().unwrap();
+        let p=db.profile("account","Default").unwrap();
+        let other=db.profile("account","Other").unwrap();
+        db.category("account","movie","general","General").unwrap();
+        let movies:Vec<Item>=(0..120).map(|n|Item{id:format!("{n:03}"),kind:"movie".into(),title:format!("Movie {n}"),parent:None,raw:"{}".into(),added:None}).collect();
+        db.merge_category("account","movie","general",&movies,true).unwrap();
+        for movie in &movies {
+            let id=db.begin_session(p,"movie",&movie.id,&movie.title).unwrap();
+            db.checkpoint_session(id,40,100,40,false,true).unwrap();
+        }
+        let mut ids=std::collections::HashSet::new();
+        for (offset,count) in [(0,50),(50,50),(100,20)] {
+            let rows=db.personal_items_page(p,PersonalView::Recent,50,offset,Some("movie")).unwrap();
+            assert_eq!(rows.len(),count);
+            for row in rows { assert!(ids.insert(row.entry.item.id)); }
+        }
+        assert_eq!(ids.len(),120);
+        assert!(db.personal_items_page(other,PersonalView::Recent,50,0,Some("movie")).unwrap().is_empty());
+        assert!(db.personal_items_page(p,PersonalView::Recent,50,0,Some("episode")).unwrap().is_empty());
+        db.exclude(p,"movie","general",true).unwrap();
+        assert!(db.personal_items_page(p,PersonalView::Recent,50,0,Some("movie")).unwrap().is_empty());
     }
 }

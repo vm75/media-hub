@@ -1,4 +1,4 @@
-.PHONY: test-python test-p0 test-remote run-tui run-gtk run-mock run-server test regression apk-dev apk-install apk-release apk-emulator apk-emulator-install
+.PHONY: test-python test-p0 test-remote run-tui run-mock run-server test regression apk-dev apk-install apk-release apk-emulator apk-emulator-install
 
 DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
 APK_INSTALL_SERIAL := $(or $(strip $(DEVICE_ID)),$(strip $(DEVICE_SERIAL)))
@@ -9,9 +9,6 @@ EMULATOR_ADB := adb $(if $(strip $(DEVICE_SERIAL)),-s "$(DEVICE_SERIAL)",-e)
 
 run-tui:
 	uv run --locked media-hub-tui
-
-run-gtk:
-	cargo run --locked -p media-hub-desktop
 
 run-mock:
 	cd mockup && npm run build && npm run dev

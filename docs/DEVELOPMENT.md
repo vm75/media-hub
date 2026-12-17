@@ -1,6 +1,6 @@
 # Development reference
 
-The repository uses one Rust server and shared React UI for the production browser and Android TV clients. The GTK and Python clients are reference implementations. Follow [AGENTS.md](../AGENTS.md) for engineering rules, [Architecture](ARCHITECTURE.md) for invariants and [User Guide](USER_GUIDE.md) for deployment/configuration.
+The repository uses one Rust server and shared React UI for the production browser and Android TV clients. The Python/Textual client is a protocol and behavior reference implementation. Follow [AGENTS.md](../AGENTS.md) for engineering rules, [Architecture](ARCHITECTURE.md) for invariants and [User Guide](USER_GUIDE.md) for deployment/configuration.
 
 ## Prerequisites and local builds
 
@@ -62,17 +62,9 @@ Omit `adb pair` when using the device's direct network debugging mode, and use t
 
 The square launcher icon uses the density-specific `tv_icon.png` artwork with padding set in [`tv_launcher_icon.xml`](../apps/android-tv/app/src/main/res/drawable/tv_launcher_icon.xml). When updating the artwork, check the square icon in Google TV's **Your apps** row and the separate 320 × 180 banner on launchers that use a wide tile.
 
-## Reference clients
+## Reference client
 
-The Python/Textual reference preserves protocol behavior. Run `make run-tui` or `uv run --locked media-hub-tui`. GTK is reference-only and slated for removal; do not introduce a separate production desktop UI.
-
-```sh
-sudo apt install libgtk-4-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
-gst-inspect-1.0 gtk4paintablesink
-cargo run --locked -p media-hub-desktop
-```
-
-Install the gtk4paintablesink plugin separately if unavailable. GTK stores a private portal.json (or keyring reference) beside library.sqlite in its GLib data directory. Use its own database, never the live server database. For diagnostics set `MEDIA_HUB_DESKTOP_DEBUG=1`. Historical reference behavior and procedures remain in [Git history](https://github.com/vm75/media-hub/blob/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs/DESKTOP.md).
+The Python/Textual reference preserves protocol behavior. Run `make run-tui` or `uv run --locked media-hub-tui`; it reads Media Hub's `.env` (`MEDIA_HUB_DOWNLOAD_DIR`, `MEDIA_HUB_CONFIG`, `MEDIA_HUB_PORTAL_JSON`) and `$XDG_DATA_HOME/media-hub/portal.json` when no standalone TUI portal config is set, and exposes `o` (Download Opts) / `Probe Tracks` on item details to test `yt-dlp`, `ffmpeg`, and `direct` downloads with or without subtitles. Do not introduce a separate production desktop UI.
 
 
 ## Mockup development
@@ -103,7 +95,7 @@ make test-performance
 make test-performance-browser
 ```
 
-`make regression` runs backend, FFmpeg integration, server build, native dotenv, remote transport/integration, shared UI, production Chromium/Firefox and Android APK/unit/lint checks. It does not require GTK or a container runtime. Run Python reference tests and mockup tests separately when affected. The script continues independent stages and reports skipped/failed stages as failures. Tests use synthetic providers/media and never production credentials.
+`make regression` runs backend, FFmpeg integration, server build, native dotenv, remote transport/integration, shared UI, production Chromium/Firefox and Android APK/unit/lint checks. It does not require a container runtime. Run Python reference tests and mockup tests separately when affected. The script continues independent stages and reports skipped/failed stages as failures. Tests use synthetic providers/media and never production credentials.
 
 Targeted commands:
 
@@ -123,14 +115,18 @@ bash scripts/container-smoke.sh docker
 bash scripts/container-smoke.sh podman
 ```
 
-The differential fixture compares actual Rust and Python request traces against the same synthetic portal, including query-key order and decoded values, not proof of exact HTTP byte parity. Check Generic and MAG520 authentication, fallback, request order, headers/cookies, pagination, series hierarchy, playback/release, favorite reconciliation, cancellation, profile isolation and migrations. Use authorized provisioned accounts for opt-in live checks only; record no credentials or raw media links. The old GTK smoke test accepts legacy IPTV_M6_* environment names; use [historical protocol commands](https://github.com/vm75/media-hub/blob/bf8db24beba8207ef8f9b3d10d35f1c231100078/docs/verification/PROTOCOL.md) if still needed. For server live smoke, build/start a test server with a private config then run `uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media` against that config; choose authorized available media only.
+The differential fixture compares actual Rust and Python request traces against the same synthetic portal, including query-key order and decoded values, not proof of exact HTTP byte parity. Check Generic and MAG520 authentication, fallback, request order, headers/cookies, pagination, series hierarchy, playback/release, favorite reconciliation, cancellation, profile isolation and migrations. Use authorized provisioned accounts for opt-in live checks only; record no credentials or raw media links. For server live smoke, build/start a test server with a private config then run `uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media` against that config; choose authorized available media only.
 
 ### Physical and performance qualification
 
+These are release/operational checks, not a list of known defects. The owner accepted the implemented performance improvements; synthetic and prior device checks do not establish all real-world results. Re-run relevant checks when affected by a change, and track specific reproducible failures in [Known issues](KNOWN-ISSUES.md).
+
 - On actual TV, verify remote/focus, Home, both browsing directions, Back/scroll restore, modals, login startup, profile isolation, playback, tracks, subtitle/aspect/fullscreen, app background/return and restart. In browsers also verify keyboard, pointer, Back/Forward and codecs. Check saved downloads/recordings, catch-up, YouTube handoff, password/PIN reset and permission enforcement.
-- Warm cached titles/guides and repeat navigation while a synthetic upstream stalls. Check local search and mutations, partial episode/catalog coverage, rapid input, playback priority and cancellation/lease cleanup. Use large title/episode fixtures and long labels; test real provider concurrency only when authorized.
+- Warm cached titles/guides and repeat navigation while a synthetic upstream stalls. Check local search and mutations, partial episode/catalog coverage, rapid input, concurrent refresh/playback, stale-cache recovery, playback priority and cancellation/lease cleanup. Use large title/episode fixtures and long labels, then qualify large real catalogs and episodes. Test provider concurrency only when authorized; verify single-stream enforcement and expired-credential handling. Measure Live TV tune-to-first-picture in Chrome, Firefox and Android TV, separating upstream and local latency.
 - Targets (not measured guarantees): cached API p95 <100 ms, warm screen p95 <200 ms, directional response <50 ms; no unexpected focus loss or background-induced playback lock timeouts. Idle remote process PSS target ≤50 MiB. Separate provider/lock/SQLite/serialization and network/display timing. Count cache hits/misses; don't treat synthetic timings as real-TV measurements.
-- For remote control, use disposable enrollment with one agent per assistant, explicit device/profile grants and locked-parental visibility. Test discover/search/play/control/status, stale scope, denied grants, duplicate commands, timeout, network restart, force-stop, permission and revocation. Verify observed playback, not ACK. The documented 81-minute idle soak is not a 24-hour qualification; use a disposable enrollment before physical logout tests.
+- For remote control, use disposable enrollment with one agent per assistant, explicit device/profile grants and locked-parental visibility. Test discover/search/play/control/status, stale scope, denied grants, duplicate commands, timeout, network restart, force-stop, permission and revocation. Verify observed playback, not ACK. Synthetic revocation passed; physical logout and local revocation cleanup remain unverified. The owner declined logout to preserve enrollment: revisit only with disposable enrollment or explicit owner approval. An 81-minute idle soak completed without monitor errors or process restarts; a 24-hour soak is optional follow-up, not a release prerequisite.
+- Operational verification: offline recovery, expired credentials, server/client restart, migration, backup/restore, persistent storage, reverse-proxy streaming, production OAuth lifetime and signed APK in-place upgrade on target hardware. Verify relevant authorization, profile/parental isolation, relay boundaries and secret redaction for affected releases.
+- Run existing mockup parity, navigation, dialog layout, password login, browser history and artwork-placeholder regressions when affected; verify new Android hardware media/color key delivery on a physical remote.
 
 ```sh
 MEDIA_HUB_TRACE=1 MEDIA_HUB_CONFIG="$HOME/.config/media-hub/server.json" make run-server 2> /tmp/media-hub.trace
@@ -140,12 +136,12 @@ adb shell dumpsys procstats --hours 24
 adb shell dumpsys power
 ```
 
-Browser diagnostics: set `sessionStorage.setItem('media-hub-trace', '1')` and reload; remove the setting and reload when done. Keep traces private, redact credentials/IDs/media URLs, and distinguish animation-frame time from physical display latency. Check [Known issues](KNOWN-ISSUES.md) for unverified scenarios.
+Browser diagnostics: set `sessionStorage.setItem('media-hub-trace', '1')` and reload; remove the setting and reload when done. Keep traces private, redact credentials/IDs/media URLs, and distinguish animation-frame time from physical display latency. Check [Known issues](KNOWN-ISSUES.md) for specific unresolved defects.
 
 
 ## CI
 
-Rust CI runs on demand on Ubuntu 24.04. Choose **backend** for shared Rust service tests or **workspace** for the full Rust test suite, including GTK. The workspace scope installs GTK and GStreamer development packages. Each scope caches its build separately, and a new run cancels older runs of the same scope and ref.
+Rust CI runs on demand on Ubuntu 24.04. Choose **backend** for shared Rust service tests or **workspace** for the full Rust workspace test suite (including `media-hub-server`). Each scope caches its build separately, and a new run cancels older runs of the same scope and ref.
 
 ```sh
 gh workflow run rust.yml --ref main -f scope=backend
@@ -207,7 +203,7 @@ The release job builds and loads one linux/amd64 image, exercises that exact ima
 
 ## Release versioning and publication
 
-The initial release and deployment phase is complete (owner reports Docker and Android releases deployed; [v0.2.3](https://github.com/vm75/media-hub/releases/tag/v0.2.3) is published). Continue incremental releases. Outstanding real-device, recovery, performance and security qualification is maintained in [known issues](KNOWN-ISSUES.md); publication does not certify every check.
+The initial release and deployment phase is complete (owner reports Docker and Android releases deployed; [v0.2.3](https://github.com/vm75/media-hub/releases/tag/v0.2.3) is published). Continue incremental releases. Outstanding real-device, recovery, performance and security qualification is described in [physical and performance qualification](#physical-and-performance-qualification); publication does not certify every check.
 
 The shared project version lives in root VERSION (initially 0.1.0, the existing version). Use stable Semantic Versioning MAJOR.MINOR.PATCH: patch for fixes, minor for compatible features, major for incompatible releases; during 0.x the API is not yet stable. Pre-release/build-metadata tags are deliberately not published by this stable-release workflow.
 
@@ -309,7 +305,16 @@ If Google Play publication is desired later, build a signed AAB and enroll in Pl
 
 ## IPTV packet capture and analysis
 
-Capture only traffic from your own authorized devices/accounts. Raw captures, extracted credentials and identifiable messaging stay private and out of Git. The planned sanitized reference corpus is in [TODO](TODO.md).
+Capture only traffic from your own authorized devices/accounts. Raw captures, extracted credentials and identifiable messaging stay private and out of Git.
+
+### Sanitized Stalker protocol references
+
+Anonymized, sanitized protocol references extracted from private baseline captures live under `docs/reference/stalker/`. Both documents separate observed wire behavior (headers, parameter order, response envelopes, schemas, and timing/concurrency measurements) from inferred Media Hub strategies:
+
+- [StbEmu anonymized Stalker protocol reference](reference/stalker/stbemu-protocol-reference.md) — portal shell redirect bootstrap, `prehash` authentication, bulk/favorite live channels, short EPG, VOD/series drill-down, playback teardown (`vod/del_link`, `vod/set_not_ended`), and `stb/log` telemetry.
+- [OTT Navigator anonymized Stalker protocol reference](reference/stalker/ott-navigator-protocol-reference.md) — direct API handshake/profile flow, warm handshake epochs, category-scoped VOD pagination, bulk vs per-channel EPG fallback ordering, series traversal, and concurrent request profiles.
+
+Use only these sanitized documents or synthetic fixtures for regression comparisons; keep raw PCAPs (`captures/`, `capture/`) private and out of Git.
 
 `capture-iptv.sh` captures and analyzes OTT Navigator or STBEmu traffic on a non-rooted Android TV. It uses ADB to control PCAPdroid's VPN capture API, then runs Tshark and extracts observed Stalker Portal protocol parameters. No `su`, `adb root`, device-side `tcpdump`, or manual PCAPdroid start/stop operation is required.
 

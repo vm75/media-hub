@@ -298,7 +298,7 @@ export class ServerApi {
   isAdultUnlocked() { return !!this.transport.getAdultSession?.(); }
   passwordStatus() { return this.call<{ configured: boolean; can_reset: boolean }>('GET', endpoint('password')); }
   setPassword(password: string, token: string) { return this.call<{ configured: boolean; can_reset: boolean }>('PUT', endpoint('password'), { password, token }); }
-  health() { return this.call<{ api: number; status: string }>('GET', endpoint('health')); }
+  health() { return this.call<{ api: number; status: string; version?: string }>('GET', endpoint('health')); }
   portals(signal?: AbortSignal) { return this.call<Portal[]>('GET', endpoint('portals'), undefined, undefined, signal); }
   portalDetails(id: string) { return this.call<PortalDetails>('GET', endpoint('portals/' + encodeURIComponent(id))); }
   createPortal(input: PortalInput) { return this.call<Portal>('POST', endpoint('portals'), input); }
@@ -387,6 +387,11 @@ export class ServerApi {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
+  async historyPage(offset: number, kind?: ServerKind) {
+    const result = await this.call<{items: HistoryRow[]; next_offset: number | null} | HistoryRow[]>('GET', endpoint('history', {view: 'recent', offset, ...(kind ? {kind} : {})}));
+    // Older servers return the legacy fixed-size array.
+    return Array.isArray(result) ? {items: result, next_offset: null} : result;
+  }
   clearLiveHistory(id: string) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'clear_live_history', id }); }
   watch(kind: ServerKind, id: string) { return this.call<ServerItem>('GET', endpoint('watch', { kind, id })); }
   refreshWatchNext() {

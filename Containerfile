@@ -14,7 +14,6 @@ FROM ${MEDIA_HUB_RUST_IMAGE} AS rust-build
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
-COPY apps/desktop/ apps/desktop/
 RUN cargo build --locked --release -p media-hub-server
 
 FROM ${MEDIA_HUB_DEBIAN_IMAGE}

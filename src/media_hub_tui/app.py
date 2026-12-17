@@ -39,10 +39,10 @@ class StalkerApp(App):
         self._download_worker: Thread | None = None
 
     def enqueue_downloads(self, jobs: list[DownloadJob]) -> int:
-        active = {(job.output_dir, job.title) for job in self.downloads if job.status != "error"}
+        active = {(job.output_dir, job.dedup_key()) for job in self.downloads if job.status != "error"}
         count = 0
         for job in jobs:
-            key = (job.output_dir, job.title)
+            key = (job.output_dir, job.dedup_key())
             if key in active:
                 continue
             active.add(key)

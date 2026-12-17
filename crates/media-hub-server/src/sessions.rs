@@ -418,11 +418,16 @@ pub async fn close_all(app:&App) {
 pub async fn reap(app:Shared) {
     let mut shutdown=app.shutdown.subscribe();
     let mut ticks=tokio::time::interval(Duration::from_secs(15));
+    let mut retention=tokio::time::interval(Duration::from_secs(86400));
     loop {
         if *shutdown.borrow(){break;}
         tokio::select! {
             _=shutdown.changed()=>break,
             _=ticks.tick()=>prune(&app, true).await,
+            _=retention.tick()=>{
+                // The summary was backfilled before the first retention pass.
+                let _=app.store.run(|db|db.prune_watch_sessions()).await;
+            },
         }
     }
 }

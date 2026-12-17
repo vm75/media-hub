@@ -266,9 +266,9 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
           <div className="youtube-feed-label"><h3>{currentChannel.title}{currentChannel.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
             <small>{query ? 'YouTube search results' : 'Channel uploads'}</small>
           </div>
-          <div className="youtube-channel-actions" data-browse-toolbar="results" role="group" aria-label="Channel actions">
-            <IconButton className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={!!currentChannel.favorite} disabled={channelBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
-            <IconButton className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={channelBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched')}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
+          <div className="youtube-channel-actions" data-tv-color-scope data-browse-toolbar="results" role="group" aria-label="Channel actions">
+            <IconButton data-tv-color="green" className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={!!currentChannel.favorite} disabled={channelBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton data-tv-color="yellow" className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={channelBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched')}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
             <IconButton data-focus-id="youtube-watch-next" className={`detail-icon-action ${currentChannel.watch_next_tracked ? 'selected' : ''}`}
               label={currentChannel.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'}
               aria-pressed={!!currentChannel.watch_next_tracked} aria-disabled={channelBusy} aria-busy={channelBusy}
@@ -280,11 +280,11 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
         {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={v.id} title={v.title} detail={v.channel + (v.watched ? ' · Watched' : '')}
           leading={<RowArtwork src={v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined} kind="video" />}
-          open={() => openVideo(v)} onHold={() => setSelected(v)} />)}</div>
+          open={() => openVideo(v)} remoteInfo={() => setSelected(v)} onHold={() => setSelected(v)} />)}</div>
         : <div className="poster-grid video-grid">{filtered.map(v => <Card key={v.id} item={{
           id: 'youtube:' + v.id, title: v.title, category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: v.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: v.artwork }) : v.artwork) : undefined,
-        }} open={() => openVideo(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
+        }} open={() => openVideo(v)} remoteInfo={() => setSelected(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && !videos.error && <BrowseLoadMarker shown={videos.items.length} batchSize={videos.pageSize ?? 50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
       </section></div>}
     {selected && connected && <VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
@@ -315,6 +315,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   }
   const markAction = {
     label: watched ? 'Mark as unwatched' : 'Mark as watched',
+    remoteColor: 'yellow' as const,
     primary: queued,
     run: () => { setBusy(true); setError(''); void mark(!watched).catch(e => setError(message(e))).finally(() => setBusy(false)); },
   };
@@ -322,7 +323,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   return <ActionDialog title={video.title} subtitle={video.channel + ' · YouTube' + (queued ? ' · Watch Next' : '')}
     note={queued ? undefined : 'Playing opens YouTube and marks the video watched.'} close={close} busy={busy} error={error}
     actions={[
-      ...(queued ? [{ label: 'Mark as watched', primary: true, run: () => { setBusy(true); setError(''); void mark(true).then(() => latest.current.close(), e => setError(message(e))).finally(() => setBusy(false)); } }] : [playAction, markAction]),
+      ...(queued ? [{ label: 'Mark as watched', remoteColor: 'yellow' as const, primary: true, run: () => { setBusy(true); setError(''); void mark(true).then(() => latest.current.close(), e => setError(message(e))).finally(() => setBusy(false)); } }] : [playAction, markAction]),
       ...(queued && video.automatic_next && video.channel_id ? [{
         label:'Remove from Watch Next',
         run: () => { setBusy(true); setError(''); void api.changeYouTubeWatchNext(video.channel_id!,'hide').then(() => { latest.current.queueChanged?.(); latest.current.close(); },e => setError(message(e))).finally(() => setBusy(false)); },

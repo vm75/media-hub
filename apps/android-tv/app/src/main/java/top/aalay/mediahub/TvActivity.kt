@@ -332,6 +332,16 @@ class TvActivity : ComponentActivity() {
 private class RemoteWebView(context: android.content.Context, private val resetExitPrompt: () -> Unit) : WebView(context) {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN && event.keyCode != KeyEvent.KEYCODE_BACK) resetExitPrompt()
+        // Handle media/color keys in the focused view, without overriding
+        // the restricted AndroidX ComponentActivity.dispatchKeyEvent method.
+        val key = tvRemoteKey(event.keyCode)
+        if (key != null && hasFocus()) {
+            // One action per physical press; repeated toggles or downloads are unsafe.
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && !event.isCanceled) {
+                evaluateJavascript("window.mediaHubRemoteKey?.(" + JSONObject.quote(key) + ")", null)
+            }
+            return true
+        }
         // The focused WebView is the only owner of directional input and activation.
         val center = event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER
         val enter = event.keyCode == KeyEvent.KEYCODE_ENTER || event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER

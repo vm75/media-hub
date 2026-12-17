@@ -32,7 +32,7 @@ test.beforeEach(async ({ page }) => {
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false, watchedNextEpisode = false;
     let watchNextHidden = false;
-    const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: false, favorite,
+    const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: watchedMovie, favorite,
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
@@ -110,7 +110,7 @@ test.beforeEach(async ({ page }) => {
       const kind = url.searchParams.get('kind');
       let data: any = {};
       let status = 200;
-      if (path === 'health') data = { api: 1, status: 'ready' };
+      if (path === 'health') data = { api: 1, status: 'ready', version: localStorage.getItem('test-server-version') === 'legacy' ? undefined : localStorage.getItem('test-server-version') ?? '1.2.3' };
       else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!localStorage.getItem('test-live-window') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
@@ -262,6 +262,14 @@ test.beforeEach(async ({ page }) => {
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
         if (request.profileId === 2) data = [];
+        if (url.searchParams.has('offset') && localStorage.getItem('test-history-pages')) {
+          const offset = Number(url.searchParams.get('offset'));
+          const total = kind === 'live' ? 2 : kind === 'series' ? 0 : 120;
+          data = {items: Array.from({length: Math.max(0, Math.min(50,total-offset))}, (_, i) => ({
+            item: {...(kind === 'live' ? channel : movie()), id: 'history-'+(offset+i), title: 'History '+(offset+i)},
+            episode:null,last_played:1000-offset-i
+          })),next_offset:offset+50<total?offset+50:null};
+        }
         if (view === 'next') { setTimeout(() => reply({ status, data }), 700); return; }
       }
       else if (path === 'categories') {
@@ -697,11 +705,13 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
 
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
-  await page.keyboard.press('ArrowUp');
+  await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackPrevious'));
   await emitLoaded(2);
   await expect(heading).toContainText('S1 E1 · Episode one');
   await expect(pause).toBeFocused();
 
+  await expect(page.getByRole('button', { name: 'Previous episode' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Next episode' })).toBeVisible();
   // Clamps at first episode.
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
@@ -712,7 +722,7 @@ test('player skips Back focus, disables movie cycling, and jumps episodes in sho
   // Jumps across seasons and clamps at last episode.
   await page.keyboard.press('ArrowDown');
   await expect(pause).toBeFocused();
-  await page.keyboard.press('ArrowDown');
+  await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackNext'));
   await emitLoaded(3);
   await expect(heading).toContainText('S1 E2 · Episode two');
   await page.keyboard.press('ArrowDown');
@@ -2735,4 +2745,87 @@ test('resync keeps the current title only for the same provider generation', asy
   await expect(page.locator('[data-focus-id="nav:Home"]')).toHaveAttribute('aria-current','page');
   await expect(play).toHaveCount(0);
   expect(await page.evaluate(() => window.mediaHubBack?.())).toBe(false);
+});
+
+test('Android hardware transport and scoped color shortcuts', async ({ page }) => {
+  await page.goto('/');
+  const key = (value: string) => page.evaluate(value => window.mediaHubRemoteKey?.(value), value);
+  const commands = () => page.evaluate(() => (window as any).a3Test.commands as (PlayerCommand & { generation: number })[]);
+  await page.getByRole('button', { name: /Authorized test movie/ }).click();
+  await expect.poll(async () => (await commands()).some(c => c.type === 'load')).toBe(true);
+  const generation = (await commands()).find(c => c.type === 'load')!.generation;
+  await page.evaluate(id => (window as any).a3Test.emit(id, {}), generation);
+  await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible();
+  await key('MediaRewind');
+  await key('MediaFastForward');
+  await key('MediaPause');
+  await key('MediaPlay');
+  await key('MediaPlayPause');
+  for (const command of [{ type: 'seekBy', value: -10000 }, { type: 'seekBy', value: 10000 }, { type: 'pause' }, { type: 'play' }]) {
+    await expect.poll(commands).toContainEqual(expect.objectContaining({ generation, ...command }));
+  }
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
+  const favorite = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
+  await favorite.focus();
+  await key('ColorF1Green');
+  const selectedFavorite = page.getByRole('button', { name: 'Remove Authorized test movie from favorites' });
+  await expect(selectedFavorite).toBeVisible();
+  await selectedFavorite.focus();
+  await key('ColorF2Yellow');
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) =>
+    r.method === 'PUT' && r.path?.startsWith('/api/v1/watch') && r.body?.kind === 'movie' && r.body?.watched === true))).toBe(true);
+  await expect(page.getByRole('button', { name: 'Mark movie unwatched' })).toBeVisible();
+  await selectedFavorite.focus();
+  await key('ColorF3Blue');
+  await expect(page.getByRole('dialog', { name: 'Authorized test movie' })).toBeVisible();
+  await key('ColorF1Green'); // must not change the favorite behind the modal
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
+});
+
+test('sidebar shows actual server version and refreshes it after reconnect', async ({ page }) => {
+  await page.goto('/');
+  const badge = page.locator('.connection');
+  const connect = async () => {
+    await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.some((r: any) => r.type === 'events'))).toBe(true);
+    await page.evaluate(() => (window as any).a3Test.event('resync'));
+    await expect(badge.getByText('Server connected', { exact: true })).toBeVisible();
+  };
+  await connect();
+  await expect(badge.locator('.server-version')).toHaveText('v1.2.3');
+  await page.evaluate(() => {
+    (window as any).a3Test.event('offline');
+    localStorage.setItem('test-server-version', '1.2.4');
+  });
+  await expect(badge.getByText('Server offline', { exact: true })).toBeVisible();
+  await expect(badge.locator('.server-version')).toHaveCount(0);
+  await page.evaluate(() => (window as any).a3Test.event('resync'));
+  await expect(badge.locator('.server-version')).toHaveText('v1.2.4');
+  await page.evaluate(() => localStorage.setItem('test-server-version', 'legacy'));
+  await page.reload();
+  await connect();
+  await expect(badge.locator('.server-version')).toHaveCount(0);
+});
+
+test('watch history requests one server-side page and filters on the server', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-history-pages','1'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Watch History',exact:true}).click();
+  const rows=page.locator('[data-browse-pane="library"] .row-main');
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toContainText('History 0');
+  await page.getByRole('button',{name:'Next page',exact:true}).click();
+  await expect(rows.first()).toContainText('History 50');
+  await expect(rows).toHaveCount(50);
+  await page.getByRole('button',{name:'Next page',exact:true}).click();
+  await expect(rows.first()).toContainText('History 100');
+  await expect(rows).toHaveCount(20);
+  await expect(page.getByRole('button',{name:'Next page',exact:true})).toBeDisabled();
+  await page.getByRole('button',{name:'Previous page',exact:true}).click();
+  await expect(rows.first()).toContainText('History 50');
+  await page.getByRole('button',{name:'Live TV',exact:true}).click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('History 0');
 });

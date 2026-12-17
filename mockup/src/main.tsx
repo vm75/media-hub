@@ -11,6 +11,7 @@ import { toggle, useStore, type Profile } from './store';
 import { Button, DownloadGlyph, IconButton, MaterialIcon } from './ui';
 import { Pair, YouTube } from './youtube';
 import logoUrl from './logo.png';
+import { version } from '../package.json';
 import './styles.css';
 
 if (new URLSearchParams(window.location.search).get('layout') === 'tv') document.documentElement.classList.add('tv');
@@ -76,7 +77,7 @@ function Sidebar({ active }: { active: string }) {
         <Button onClick={() => visit('settings/Profile Management')}><Users />Manage profiles</Button></dialog>}
     </div><nav aria-label="Main navigation">{links.map(([id, label, Icon]) =>
       <a key={id} data-navigation="select-on-focus" data-nav-child={id === 'catchup' ? 'live' : undefined} data-feature={id === 'catchup' ? 'live' : id} href={`#${id}`} aria-current={active === id ? 'page' : undefined} onClick={event => { event.preventDefault(); visit(id); }}>{id === 'downloads' ? <DownloadGlyph /> : <Icon />}<span>{label}</span></a>)}
-    </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} />{state.portal >= 0 ? 'Portal connected' : 'Portal disconnected'}</div></div>
+    </nav><div className="connection"><MaterialIcon name="circle" className={`status-dot ${state.portal >= 0 ? 'good' : 'muted'}`} /><div className="connection-label"><div>{state.portal >= 0 ? 'Server connected' : 'Server offline'}</div>{state.portal >= 0 && <small className="server-version">v{version}</small>}</div></div></div>
   </aside>;
 }
 

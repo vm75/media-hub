@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import ScrollableContainer, Vertical
+from textual.containers import ScrollableContainer
 from textual.screen import Screen
 from textual.widgets import Footer, Header, Label, ProgressBar, Static
+
+from media_hub_tui.screens.download_options_screen import DownloadOptionsScreen
 
 
 class DownloadJobWidget(Static):
@@ -34,6 +36,7 @@ class DownloadJobWidget(Static):
 
     def compose(self) -> ComposeResult:
         yield Label(self.job.title, markup=False)
+        yield Static(self.job.summary_label(), id="meta-label", markup=False)
         yield ProgressBar(total=100, show_eta=False, id="pb")
         yield Static("queued", id="status-label", markup=False)
 
@@ -41,7 +44,7 @@ class DownloadJobWidget(Static):
         self.refresh_job()
 
     def refresh_job(self) -> None:
-        state = (self.job.status, self.job.progress, self.job.error_msg)
+        state = (self.job.status, self.job.progress, self.job.error_msg, self.job.result_note)
         if not self.is_mounted or state == self._last_state:
             return
         self._last_state = state
@@ -53,6 +56,8 @@ class DownloadJobWidget(Static):
         msg = f"{icon} {self.job.status}"
         if self.job.status == "downloading":
             msg += f"  {self.job.progress:.1f}%"
+        if self.job.result_note:
+            msg += f"  ({self.job.result_note})"
         if self.job.error_msg:
             msg += f"  — {self.job.error_msg}"
         status.update(msg)
@@ -63,6 +68,7 @@ class DownloadsScreen(Screen):
 
     BINDINGS = [
         Binding("escape", "app.pop_screen", "Back"),
+        Binding("o", "configure_download", "Download opts"),
         Binding("r", "refresh_downloads", "Refresh"),
     ]
 
@@ -102,6 +108,9 @@ class DownloadsScreen(Screen):
 
     def action_refresh_downloads(self) -> None:
         self.refresh_downloads()
+
+    def action_configure_download(self) -> None:
+        self.app.push_screen(DownloadOptionsScreen())
 
     def refresh_downloads(self) -> None:
         container = self.query_one("#dl-container", ScrollableContainer)

@@ -122,6 +122,9 @@ select { min-height: 36px; padding: 4px 10px; font-size: 15px; }
 .color-presets .button small { margin-left: auto; font-family: ui-monospace, monospace; }
 .color-swatch { width: 16px; height: 16px; border-radius: 50%; border: 1px solid #fff4; flex: none; }
 .connection span { font-size: 20px; }
+.connection:has(.server-version) { padding-block: 5px; }
+.connection-label { display: grid; gap: 1px; min-width: 0; line-height: 1.15; }
+.connection .server-version { color: var(--muted); font-size: 0.8em; line-height: 1.1; overflow-wrap: anywhere; }
 .mobile-menu { display: none; }
 main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--gutter) 24px; }
 .heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-height: 62px; margin-bottom: 18px; }
@@ -894,3 +897,14 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
   .remote-settings .remote-name-controls > .button { min-width: 0; min-height: 46px; margin: 0; }
   .remote-settings .remote-setting-row > .button { min-height: 46px; margin: 0; align-self: flex-start; }
 }
+
+/* Android remote hints in the TV layout. */
+:where(.tv button[data-tv-color]) { position: relative; }
+.tv button[data-tv-color]::after {
+  content: ''; position: absolute; inset: 3px 3px auto auto; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--remote-key); pointer-events: none;
+}
+.tv [data-tv-color="red"] { --remote-key: #ef5350; }
+.tv [data-tv-color="green"] { --remote-key: #66bb6a; }
+.tv [data-tv-color="yellow"] { --remote-key: #fdd835; }
+.tv [data-tv-color="blue"] { --remote-key: #42a5f5; }

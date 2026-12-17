@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 30 { return Err(rusqlite::Error::InvalidQuery); }
+    if version > 31 { return Err(rusqlite::Error::InvalidQuery); }
     if version == 0 {
         let tx = db.unchecked_transaction()?;
         tx.execute_batch(include_str!("../schema.sql"))?;
@@ -300,6 +300,27 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             ON CONFLICT(singleton) DO UPDATE SET last_id=MAX(playback_session_sequence.last_id,excluded.last_id);")?;
         super::parental::purge_adult_live_history(&tx,None)?;
         tx.execute_batch("PRAGMA user_version=30;")?;
+        tx.commit()?;
+    }
+    if version<31 {
+        let tx=db.unchecked_transaction()?;
+        // Preserve both the history threshold and sub-threshold browse recency.
+        // IDs, rather than wall-clock seconds, break browse recency ties.
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS watch_recency(
+            profile INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+            kind TEXT NOT NULL, media_id TEXT NOT NULL, last INTEGER, latest INTEGER NOT NULL,
+            last_session INTEGER NOT NULL, PRIMARY KEY(profile,kind,media_id));
+            CREATE INDEX IF NOT EXISTS watch_recency_recent ON watch_recency(profile,kind,last DESC,media_id);
+            CREATE INDEX IF NOT EXISTS watch_sessions_ended ON watch_sessions(ended) WHERE ended IS NOT NULL;
+            INSERT INTO watch_recency(profile,kind,media_id,last,latest,last_session)
+                SELECT profile,kind,media_id,MAX(CASE WHEN played>=30 OR finished=1 THEN started END),MAX(started),MAX(id)
+                FROM watch_sessions WHERE played>0 OR finished=1 GROUP BY profile,kind,media_id
+                ON CONFLICT(profile,kind,media_id) DO UPDATE SET
+                    last=CASE WHEN excluded.last IS NULL THEN watch_recency.last ELSE MAX(COALESCE(watch_recency.last,excluded.last),excluded.last) END,
+                    latest=MAX(watch_recency.latest,excluded.latest),
+                    last_session=MAX(watch_recency.last_session,excluded.last_session);
+            PRAGMA user_version=31;")?;
+        super::parental::purge_adult_live_history(&tx,None)?;
         tx.commit()?;
     }
     Ok(())
@@ -654,7 +675,7 @@ mod migration_tests {
         migrate(&db).unwrap();
         let lib=Library { db, server_favorites:false, adult_locked:false, window_digests:None,compact_projections:None,catchup_projections:None,search_projections:None };
         assert_eq!(lib.watch_state(1,"movie","1").unwrap(),Some((120,false)));
-        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),30);
+        assert_eq!(lib.db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),31);
     }
     #[test]
     fn v29_upgrade_purges_adult_history_and_preserves_lease_high_water_mark() {
@@ -677,6 +698,22 @@ mod migration_tests {
         db.execute_batch("UPDATE playback_session_sequence SET last_id=50; PRAGMA user_version=29;").unwrap();
         migrate(&db).unwrap();
         assert_eq!(db.query_row("SELECT last_id FROM playback_session_sequence",[],|r|r.get::<_,i64>(0)).unwrap(),50);
+    }
+
+    #[test]
+    fn v30_history_migration_preserves_qualified_and_short_recency() {
+        let db=Connection::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.execute_batch("INSERT INTO profiles(account,name) VALUES('account','Default');
+            INSERT INTO watch_sessions(id,profile,kind,media_id,title,started,ended,played) VALUES
+              (10,1,'movie','one','One',100,110,40),(11,1,'movie','one','One',200,210,10),
+              (12,1,'movie','two','Two',300,310,0);
+            DROP TABLE watch_recency;
+            PRAGMA user_version=30;").unwrap();
+        migrate(&db).unwrap();
+        let row:(i64,i64,i64)=db.query_row("SELECT last,latest,last_session FROM watch_recency WHERE media_id='one'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+        assert_eq!(row,(100,200,11));
+        assert_eq!(db.query_row("SELECT COUNT(*) FROM watch_recency",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     }
 
     #[test]
