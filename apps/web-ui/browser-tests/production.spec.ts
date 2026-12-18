@@ -136,7 +136,7 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   expect(saved.ok()).toBe(true);
   expect(saved.request().postDataJSON().position).toBeGreaterThan(25);
   const history = await request.get('/api/v1/history?view=resume', { headers: { Authorization: 'Bearer ' + 'b'.repeat(64) } });
-  expect(await history.json()).toContainEqual(expect.objectContaining({ item: expect.objectContaining({ kind: 'episode' }) }));
+  expect(await history.json()).toContainEqual(expect.objectContaining({ item: expect.objectContaining({ kind: 'episode', artwork: expect.stringMatching(/\/poster\.png$/) }) }));
   const episodeReleased = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
   await page.goBack();
   expect((await episodeReleased).ok()).toBe(true);

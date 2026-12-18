@@ -1731,3 +1731,43 @@ async fn interrupted_scan_resumes_and_failed_warm_refresh_keeps_snapshot(){
     assert_eq!(before,after,"failed final page must not replace the committed snapshot");
     app.stop().await;worker.abort();
 }
+
+#[tokio::test]
+async fn continue_watching_and_history_episodes_return_parent_series_artwork() {
+    let portal_url = "https://portal.example.invalid/stalker_portal/server/load.php";
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config(portal_url), None).unwrap();
+    let account = app.portals["one"].key.clone();
+    let profile = app.authenticate(A).unwrap().profile;
+    app.store.run(move |db| {
+        db.category(&account, "series", "5", "Series")?;
+        db.merge_category(&account, "series", "5", &[Item {
+            id: "catalog-show".into(), kind: "series".into(), parent: None, title: "Show".into(),
+            raw: json!({"id":"catalog-show","movie_id":"series-1","screenshot_uri":"/show.png","cmd":"secret-cmd"}).to_string(),
+            added: None,
+        }], true)?;
+        let watch_id = json!(["series-1", "1", "1"]).to_string();
+        db.merge_series(&account, "series-1", &[media_hub_library::EpisodeRecord {
+            watch_id: watch_id.clone(), season: "1".into(), id: "1".into(),
+            title: "Episode 1".into(), season_order: 0, episode_order: 0,
+        }], true)?;
+        let (session, _) = db.begin_playback(profile, "episode", &watch_id, "Episode 1", None)?;
+        db.save_playback(session, profile, None, (45, 100, 45, false), true)?;
+        Ok::<_, rusqlite::Error>(())
+    }).await.unwrap();
+
+    let router = api::router(app.clone());
+    for path in ["/api/v1/history?view=resume", "/api/v1/history"] {
+        let (status, body) = request(&router, "GET", path, Some(A), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let row = &body.as_array().unwrap()[0];
+        assert_eq!(row["catalog_id"], "catalog-show");
+        assert_eq!(row["item"]["kind"], "episode");
+        assert_eq!(row["item"]["artwork"], "https://portal.example.invalid/show.png");
+        assert!(!row.to_string().contains("secret-cmd"));
+    }
+    let (status, paged) = request(&router, "GET", "/api/v1/history?view=recent&offset=0&kind=series", Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paged["items"][0]["item"]["artwork"], "https://portal.example.invalid/show.png");
+    app.stop().await;
+}

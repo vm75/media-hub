@@ -662,7 +662,9 @@ impl Library {
             };
             format!("
             UNION ALL
-            SELECT e.account,'episode',i.watch_id,e.series,MIN(m.title)||' · '||e.title,'{{}}',NULL,e.series,e.season,e.id,n.number
+            SELECT e.account,'episode',i.watch_id,e.series,MIN(m.title)||' · '||e.title,
+                COALESCE(MIN(CASE WHEN m.kind='series' AND m.id=e.series THEN m.raw END),MIN(CASE WHEN m.kind='series' THEN m.raw END),MIN(m.raw)),
+                NULL,e.series,e.season,e.id,n.number
             FROM {from}
             LEFT JOIN series_nodes n ON n.account=e.account AND n.series=e.series AND n.season=e.season AND n.id=e.id
             WHERE {SERIES_ROW} {episode_visibility}
@@ -1387,5 +1389,35 @@ mod retention_tests {
         assert!(db.personal_items_page(p,PersonalView::Recent,50,0,Some("episode")).unwrap().is_empty());
         db.exclude(p,"movie","general",true).unwrap();
         assert!(db.personal_items_page(p,PersonalView::Recent,50,0,Some("movie")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn episode_history_and_resume_carry_parent_series_raw() {
+        let mut db = Library::memory().unwrap();
+        let p = db.profile("account", "Default").unwrap();
+        db.category("account", "series", "5", "Series").unwrap();
+        let direct_raw = serde_json::json!({"id":"direct","screenshot_uri":"/direct.png"}).to_string();
+        let aliased_raw = serde_json::json!({"id":"catalog-aliased","movie_id":"aliased","screenshot_uri":"/aliased.png"}).to_string();
+        db.merge_category("account", "series", "5", &[
+            Item { id: "direct".into(), kind: "series".into(), parent: None, title: "Direct".into(), raw: direct_raw.clone(), added: None },
+            Item { id: "catalog-aliased".into(), kind: "series".into(), parent: None, title: "Aliased".into(), raw: aliased_raw.clone(), added: None },
+        ], true).unwrap();
+        for (series, watch_id) in [("direct", r#"["direct","1","1"]"#), ("aliased", r#"["aliased","1","1"]"#)] {
+            db.merge_series("account", series, &[EpisodeRecord {
+                season: "1".into(), id: "1".into(), watch_id: watch_id.into(),
+                title: "Ep 1".into(), season_order: 0, episode_order: 0,
+            }], true).unwrap();
+            let session = db.begin_session(p, "episode", watch_id, "Ep 1").unwrap();
+            db.checkpoint_session(session, 45, 100, 45, false, true).unwrap();
+        }
+        for view in [PersonalView::Resume, PersonalView::Recent] {
+            let rows = db.personal_items_page(p, view, 50, 0, None).unwrap();
+            assert_eq!(rows.len(), 2);
+            let raw_by_series: std::collections::HashMap<_, _> = rows.into_iter()
+                .map(|row| (row.episode.unwrap().0, row.entry.item.raw))
+                .collect();
+            assert_eq!(raw_by_series.get("direct").map(String::as_str), Some(direct_raw.as_str()));
+            assert_eq!(raw_by_series.get("aliased").map(String::as_str), Some(aliased_raw.as_str()));
+        }
     }
 }
