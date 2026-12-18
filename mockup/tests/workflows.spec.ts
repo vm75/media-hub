@@ -670,6 +670,8 @@ test('reverse navigation follows the most recent season or episode branch', asyn
     await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('button', { name: 'Refresh season', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
     await expect(sort).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect(info).toBeFocused();
