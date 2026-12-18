@@ -1070,7 +1070,7 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
           if (row.item.kind === 'episode' && row.episode) {
             const [, season, episode] = row.episode;
             if (!row.catalog_id) { notice('Series is not available in the visible catalog'); return; }
-            play(row.item, { kind: 'series', id: row.catalog_id, season, episode }, row.item.title);
+            play(row.item, { kind: 'series', id: row.catalog_id, season, episode });
           } else if (row.item.kind === 'live' || (view === 'resume' && row.item.kind === 'movie')) play(row.item);
           else open(row.item);
         }} />)
@@ -2035,7 +2035,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
             const range = `${formatTime(program.start)} – ${formatTime(program.end)}`;
             const selection = { kind: 'catchup', id: channel.id, date: selectedDay.date, program: program.id } as const;
             return <div className="catchup-program" data-tv-color-scope key={program.id}>
-              <button className="program" aria-label={`Watch ${program.title}`} title={`Watch ${program.title}`} onClick={() => play(channel, selection, channel.title, {
+              <button className="program" aria-label={`Watch ${program.title}`} title={`Watch ${program.title}`} onClick={() => play(channel, selection, undefined, {
                 goLiveItem: channel,
                 footerTitle: program.title,
                 subtitle: `⌁ CATCH-UP · ${selectedDay.short} · ${range}`,
@@ -2586,7 +2586,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
     return <Row key={itemKey(item.kind,item.id)} focusId={itemKey(item.kind,item.id)} title={item.title}
       detail={media(item,grantId).meta||names[item.kind]}
       leading={<RowArtwork src={image} fallback={logoArtwork(item)} kind={item.kind}/>}
-      open={()=>{if(item.kind==='episode'&&episode&&catalog_id)play(item,{kind:'series',id:catalog_id,season:episode[1],episode:episode[2]},item.title);else open(item);}}
+      open={()=>{if(item.kind==='episode'&&episode&&catalog_id)play(item,{kind:'series',id:catalog_id,season:episode[1],episode:episode[2]});else open(item);}}
       trailing={item.kind!=='episode'&&(page==='Watch History'?<FavoriteIndicator active={item.favorite||!!item.portal_favorite}/>:<Favorite keyboard title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>)}/>;
   };
   return <div className="list-page"><Heading title={page} />
@@ -3241,7 +3241,7 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
     onPointerMove={wakeControls} onPointerDown={wakeControls} onKeyDown={wakeControls} onFocus={wakeControls}>
     <header className="overlay-header">
       <div>
-        <h1><IconButton label="Back" tabIndex={-1} onClick={handleBack}><ChevronLeft /></IconButton>{title}{episode && <span>{episode}</span>}</h1>
+        <h1><IconButton label="Back" tabIndex={-1} onClick={handleBack}><ChevronLeft /></IconButton>{title}{episode && episode.trim() !== title.trim() && <span>{episode}</span>}</h1>
         {live ? <div className="overlay-subtitle"><p className="muted">{live.currentProgram ?? 'Now playing · Live programming'}</p></div>
           : subtitle && <div className="overlay-subtitle"><small className="accent">{subtitle}</small></div>}
       </div>
