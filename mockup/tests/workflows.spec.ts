@@ -57,6 +57,7 @@ test('Home fits three independent shelves at reference size', async ({ page }) =
 
 test('browse, hide categories, search, favorite and switch profile', async ({ page }) => {
   await page.goto('/#movies');
+  await page.getByRole('button', { name: 'Filter movies', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Filter movies' }).fill('dune');
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Edit categories' }).click();
@@ -130,7 +131,7 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await page.goto('/#live/sky');
   const toolbar = page.getByRole('group', { name: 'Browse actions' });
   const sort = toolbar.getByRole('button', { name: /^Sort:/ });
-  const pin = toolbar.getByRole('checkbox', { name: 'Pin favorites' });
+  const pin = toolbar.getByRole('button', { name: 'Pin favorites', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Sort titles' });
   const channelRows = page.locator('.channel-list .channel-row > button:not(.favorite)');
   await sort.focus();
@@ -145,7 +146,8 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await expect(channelRows.nth(0)).toContainText('Sky Sports Main Event HD');
   await expect(channelRows.nth(1)).toContainText('BBC One HD');
   await expect(channelRows.nth(2)).toContainText('Dune Extra');
-  await pin.uncheck();
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
   await expect(channelRows.nth(0)).toContainText('Dune Extra');
   await expect(channelRows).toHaveCount(15);
   await channelRows.last().scrollIntoViewIfNeeded();
@@ -158,7 +160,7 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   const titles = page.locator('.poster-grid .card-link strong');
   await expect(titles.nth(0)).toHaveText('Dune: Part Two');
   await expect(titles.nth(2)).toHaveText('All Pass');
-  await pin.uncheck();
+  await pin.click();
   await expect(titles.nth(0)).toHaveText('All Pass');
 });
 
@@ -223,6 +225,94 @@ test('YouTube connection, subscriptions and simulated phone queue', async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await page.getByRole('button', { name: 'Disconnect phone' }).click();
   await expect(page.getByRole('heading', { name: 'Up next' })).toHaveCount(0);
+});
+
+test('mobile header titles, menu order, single-row toolbars, catch-up dates and compact tabs', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  await page.goto('/#home');
+  const titlePositions = await page.evaluate(() => {
+    const brand = document.querySelector('.sidebar-brand > strong')!.getBoundingClientRect();
+    const title = document.querySelector('.sidebar-brand .mobile-page-title')!.getBoundingClientRect();
+    const menu = document.querySelector('.sidebar-brand .mobile-menu')!.getBoundingClientRect();
+    return { brandRight: brand.right, titleLeft: title.left, titleRight: title.right, menuLeft: menu.left };
+  });
+  expect(titlePositions.brandRight).toBeLessThanOrEqual(titlePositions.titleLeft + 1);
+  expect(titlePositions.titleRight).toBeLessThanOrEqual(titlePositions.menuLeft + 1);
+  await expect(page.locator('h1')).toHaveText('Home');
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  const navCoords = await page.evaluate(() => {
+    const links = Array.from(document.querySelectorAll('.sidebar nav a'));
+    const byText = (name: string) => links.find(el => el.textContent?.includes(name))!.getBoundingClientRect();
+    return { live: byText('Live TV'), catchup: byText('Catch-up'), movies: byText('Movies'), search: byText('Search') };
+  });
+  expect(Math.abs(navCoords.catchup.left - navCoords.live.left)).toBeLessThanOrEqual(4);
+  expect(navCoords.catchup.top).toBeGreaterThan(navCoords.live.top);
+  expect(navCoords.catchup.top).toBeLessThan(navCoords.movies.top);
+  expect(navCoords.search.left).toBeGreaterThan(navCoords.live.right);
+  await page.getByRole('button', { name: 'Close navigation' }).click();
+
+  for (const [route, filterName] of [['live', 'Filter channels'], ['movies', 'Filter movies'], ['series', 'Filter TV shows']] as const) {
+    await page.goto('/#' + route);
+    const singleRow = await page.locator('.browse-actions > button').evaluateAll(buttons => {
+      const tops = buttons.map(button => button.getBoundingClientRect().top);
+      return Math.max(...tops) - Math.min(...tops) < 6;
+    });
+    expect(singleRow, route).toBe(true);
+    await expect(page.getByRole('searchbox', { name: filterName })).toHaveCount(0);
+    await page.getByRole('button', { name: filterName, exact: true }).click();
+    const box = page.getByRole('searchbox', { name: filterName });
+    await expect(box).toBeFocused();
+    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+    await expect(box).toHaveCount(0);
+  }
+
+  await page.setViewportSize({ width: 360, height: 844 });
+  await page.goto('/#catchup/sky');
+  await expect(page.locator('.mobile-page-title')).toHaveText('Catch-up');
+  const datesSingleRow = await page.locator('.dates').evaluate(container => {
+    const items = Array.from(container.querySelectorAll('button')).map(el => el.getBoundingClientRect());
+    const tops = items.map(rect => rect.top);
+    return container.scrollWidth <= container.clientWidth + 1 && Math.max(...tops) - Math.min(...tops) < 6 && items.length < 9;
+  });
+  expect(datesSingleRow).toBe(true);
+  await page.getByRole('button', { name: 'Previous day' }).click();
+  await expect(page.locator('.dates [aria-pressed="true"]')).toBeVisible();
+
+  await page.setViewportSize({ width: 490, height: 895 });
+  await expect(page.locator('.mobile-page-title')).toHaveText('Live TV / Catch-up');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#movies/oppenheimer');
+  await expect(page.locator('h1')).toHaveText('Movies');
+  await expect(page.getByRole('heading', { name: 'Oppenheimer', exact: true })).toHaveCount(1);
+
+  await page.goto('/#series/stranger');
+  await expect(page.locator('h1')).toHaveText('TV Shows');
+  await expect(page.getByRole('heading', { name: 'Stranger Things', exact: true })).toHaveCount(1);
+  const actionsOneRow = await page.locator('.detail-actions .icon-button').evaluateAll(buttons => {
+    const tops = buttons.map(button => button.getBoundingClientRect().top);
+    return buttons.length === 5 && Math.max(...tops) - Math.min(...tops) < 6;
+  });
+  expect(actionsOneRow).toBe(true);
+  const seasonActionsOneRow = await page.locator('.season-actions > button').evaluateAll(buttons => {
+    const tops = buttons.map(button => button.getBoundingClientRect().top);
+    return Math.max(...tops) - Math.min(...tops) < 6;
+  });
+  expect(seasonActionsOneRow).toBe(true);
+
+  for (const listRoute of ['favorites', 'history']) {
+    await page.goto('/#' + listRoute);
+    const tabsHeight = await page.locator('.tabs-responsive').evaluate(el => el.getBoundingClientRect().height);
+    expect(tabsHeight).toBeLessThanOrEqual(48);
+  }
+
+  await page.goto('/#downloads');
+  const compactTop = await page.locator('.downloads-mobile-top').boundingBox();
+  expect(compactTop).not.toBeNull();
+  expect(compactTop!.height).toBeLessThan(120);
+  await expect(page.locator('.downloads-page p.muted')).toHaveCount(0);
 });
 
 test('mobile layouts and TV directional focus', async ({ page }) => {
@@ -444,6 +534,23 @@ test('mockup restores category channel selection and distinguishes active focus'
   await expect(channels.locator('button[aria-current="true"]')).toHaveText(label);
 });
 
+test('catalog title menus expose movie and series tools', async ({ page }) => {
+  await page.goto('/#movies');
+  await page.locator('.poster-grid .card-link').first().click({ button: 'right' });
+  const menu = page.getByRole('dialog');
+  await expect(menu.getByRole('button', { name: 'Download movie' })).toBeEnabled();
+  await expect(menu.getByRole('button', { name: /Mark movie/ })).toBeEnabled();
+  await menu.getByRole('button', { name: 'Title information' }).click();
+  await expect(menu.locator('.title-info-meta')).toContainText('Movie');
+  await page.keyboard.press('Escape');
+  await page.goto('/#series');
+  await page.getByRole('button', { name: 'List view', exact: true }).click();
+  await page.locator('.row-main').first().click({ button: 'right' });
+  await expect(menu.getByRole('button', { name: /Watch Next/ })).toBeEnabled();
+  await expect(menu.getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
+  await expect(menu.getByRole('button', { name: /Mark series/ })).toBeEnabled();
+});
+
 test('series navigation includes the season toolbar in both directions', async ({ page }) => {
   for (const layout of ['', '?layout=tv']) {
     await page.goto('/' + layout + '#series/stranger');
@@ -460,12 +567,14 @@ test('series navigation includes the season toolbar in both directions', async (
     await page.keyboard.press('ArrowRight');
     await expect(seasonMenu.nth(1)).toBeFocused();
     await page.keyboard.press('ArrowRight');
-    await expect(seasonMenu.nth(2)).toBeFocused();
-    await expect(seasonMenu.nth(2)).toHaveText('Oldest first');
+    await expect(page.getByRole('button', { name: 'Refresh season', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(seasonMenu.nth(3)).toBeFocused();
+    await expect(seasonMenu.nth(3)).toHaveText('Oldest first');
     await expect(page.locator('.season-list > button').first()).toContainText('Season 4');
     await expect(episodes.first()).toContainText('9.');
     await page.keyboard.press('Enter');
-    await expect(seasonMenu.nth(2)).toHaveText('Newest first');
+    await expect(seasonMenu.nth(3)).toHaveText('Newest first');
     await expect(page.locator('.season-list > button').first()).toContainText('Season 1');
     await expect(episodes.first()).toContainText('1.');
     const moreInfo = page.locator('.detail-hero .synopsis-toggle');
@@ -486,7 +595,7 @@ test('series navigation includes the season toolbar in both directions', async (
     await page.keyboard.press('Enter');
     await expect(moreInfo).toHaveText('Show more');
     await page.keyboard.press('ArrowDown');
-    await expect(seasonMenu.nth(2)).toBeFocused();
+    await expect(seasonMenu.nth(3)).toBeFocused();
     await page.keyboard.press('ArrowDown');
     // Retrace to the previously focused episode even after reversing order.
     await expect(episodes.filter({ hasText: originalFirst! })).toBeFocused();
@@ -561,6 +670,8 @@ test('reverse navigation follows the most recent season or episode branch', asyn
     await expect(page.locator('.season-actions button:enabled').first()).toBeFocused();
     await page.keyboard.press('ArrowRight');
     await page.keyboard.press('ArrowRight');
+    await expect(page.getByRole('button', { name: 'Refresh season', exact: true })).toBeFocused();
+    await page.keyboard.press('ArrowRight');
     await expect(sort).toBeFocused();
     await page.keyboard.press('ArrowUp');
     await expect(info).toBeFocused();
@@ -586,10 +697,17 @@ test('browse header returns to the original content on every media screen', asyn
       await page.keyboard.press('ArrowUp');
       const header = page.locator('.heading [data-browse-toolbar]');
       const sort = header.getByRole('button', { name: /^Sort:/ });
-      const search = header.getByRole('searchbox');
       await expect(sort).toBeFocused();
+      if (!layout && route !== 'youtube') {
+        await header.locator('.browse-actions > button:last-child').click();
+      }
+      const search = header.getByRole('searchbox');
       await expect(search).toBeVisible();
-      await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+      if (!layout && route !== 'youtube') {
+        await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('aria-label', 'Close search');
+      } else {
+        await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+      }
       expect(await search.evaluate(el => {
         const tools = el.closest('.tools')!;
         const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
@@ -599,6 +717,9 @@ test('browse header returns to the original content on every media screen', asyn
           ((rect.left >= group.right - 2 && rect.left - group.right <= 10) ||
             (rect.top >= group.bottom - 2 && Math.abs(group.right - bounds.right) <= 2));
       })).toBe(true);
+      if (!layout && route !== 'youtube') {
+        await sort.focus();
+      }
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('ArrowRight');
       await expect(sort).toBeFocused();
@@ -626,8 +747,9 @@ test('YouTube channel icons and Watch Next popup match the shared UI', async ({ 
   const card = page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'The science of light' });
   await card.click({ button: 'right' });
   const dialog = page.getByRole('dialog', { name: 'The science of light' });
-  await expect(dialog.locator('footer button')).toHaveCount(2);
+  await expect(dialog.locator('footer button')).toHaveCount(3);
   await expect(dialog.getByRole('button', { name: 'Mark latest watched' })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Go to video', exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: 'Remove from Watch Next' }).click();
   await expect(card).toHaveCount(0);
   await page.goto('/?layout=tv#youtube/Veritasium');
@@ -672,6 +794,24 @@ test('category dialog uses a full inset focus ring and immediate save in both la
     await expect(checkbox).toBeChecked({ checked: !before });
     await editor.getByRole('button', { name: 'Done', exact: true }).click();
   }
+});
+
+test('YouTube subscription menus apply watch from this video by publication order', async ({page}) => {
+  await page.goto('/#youtube');
+  const feed = page.locator('.youtube-feed');
+  const channel = page.locator('.subscriptions button').filter({hasText:'Veritasium'});
+  const menu = page.getByRole('dialog');
+  await channel.click({button:'right'});
+  await expect(menu.getByRole('button', {name:'Add channel to favorites'})).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await channel.click();
+  await feed.locator('.card-link').filter({hasText:'An unexpected discovery'}).click({button:'right'});
+  await menu.getByRole('button', {name:'Watch from this video'}).click();
+  await expect(feed.locator('.card-link').filter({hasText:'The science of light'})).not.toContainText('Watched');
+  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).not.toContainText('Watched');
+  await expect(feed.locator('.card-link').filter({hasText:'Understanding infinity'})).toContainText('Watched');
+  await page.goto('/#home');
+  await expect(page.getByRole('region', {name:'Watch Next'}).getByRole('button', {name:/An unexpected discovery/})).toBeVisible();
 });
 
 test('YouTube aggregate views show one latest upload per channel and no video favorites', async ({page}) => {
@@ -732,8 +872,30 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
 
   await page.goto('/#home');
+  await page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link', { hasText: 'Dune' }).click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Dune' }).getByRole('button', { name: 'Go to movie', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Dune', exact: true }).first()).toBeVisible();
+
+  await page.goto('/#home');
+  await page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'Westworld' }).click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Westworld' }).getByRole('button', { name: 'Go to episode', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Season 2 / })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-episode-id="westworld-s2e4"] button').first()).toBeFocused();
+
+  await page.goto('/#home');
+  await page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'A new way to see calculus' }).click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'A new way to see calculus' }).getByRole('button', { name: 'Go to video', exact: true }).click();
+  await expect(page.locator('.youtube-feed [data-focus-id="calculus"]')).toBeFocused();
+
+  await page.goto('/#home');
   const continueShelf = page.getByRole('region', { name: 'Continue Watching' });
   const breakingCard = continueShelf.locator('.card-link', { hasText: 'Breaking Bad' });
+  await breakingCard.click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Breaking Bad' }).getByRole('button', { name: 'Go to episode', exact: true }).click();
+  await expect(page.getByRole('button', { name: /Season 4 / })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-episode-id="breaking-s4e6"] button').first()).toBeFocused();
+
+  await page.goto('/#home');
   await breakingCard.click({ button: 'right' });
   await page.getByRole('button', { name: 'Remove from Continue Watching' }).click();
   await expect(breakingCard).toHaveCount(0);
@@ -745,19 +907,20 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   const ep3 = page.getByRole('button', {name: /The Case of the Missing Lifeguard/}).first();
   await ep3.click({ button: 'right' });
   const epDialog = page.getByRole('dialog', { name: 'The Case of the Missing Lifeguard' });
-  await epDialog.getByRole('button', { name: 'Start watching from here' }).click();
-  const confirm = page.getByRole('dialog', { name: 'Start watching from here?' });
-  await expect(confirm.getByText(/All earlier episodes will be marked watched/)).toBeVisible();
-  await confirm.getByRole('button', { name: 'Start watching' }).click();
-  await expect(page).toHaveURL(/#video\/stranger\//);
+  await expect(epDialog.getByRole('button', { name: 'Play from beginning' })).toHaveCount(0);
+  await epDialog.getByRole('button', { name: 'Watch from this episode' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page).toHaveURL(/#series\/stranger$/);
 
-  await page.goto('/#series/stranger');
-  await page.getByRole('button', {name: /^Season 3 /}).click();
   const episodes = page.locator('.episode-list .episode');
   await expect(episodes.nth(0).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
   await expect(episodes.nth(1).getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
   await expect(episodes.nth(2).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
   await expect(episodes.nth(3).getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^Season 2 / }).click();
+  await expect(episodes.first().getByRole('button', { name: /Mark .* unwatched/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^Season 4 / }).click();
+  await expect(episodes.first().getByRole('button', { name: /Mark .* watched/ })).toHaveAttribute('aria-pressed', 'false');
   await page.goto('/#home');
   await expect(page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', { hasText: 'Stranger Things' })).toBeVisible();
 });

@@ -75,9 +75,10 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   })).status()).toBe(404);
   await page.getByRole('button', { name: /^Sort:/ }).click();
   await page.getByRole('button', { name: 'Last update (newest first)' }).click();
-  await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
-  const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
-  const search = page.locator('.heading .tools').getByRole('searchbox');
+  const pin = page.getByRole('button', { name: 'Pin favorites', exact: true });
+  await pin.click();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
+  const searchTrigger = page.getByRole('button', { name: 'Filter movies', exact: true });
   const sort = page.getByRole('button', { name: /^Sort:/ });
   await movie.focus();
   await page.keyboard.press('ArrowUp');
@@ -85,8 +86,13 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await page.keyboard.press('ArrowRight');
   await expect(pin).toBeFocused();
   await page.keyboard.press('ArrowRight');
+  await expect(searchTrigger).toBeFocused();
+  await searchTrigger.click();
+  const search = page.locator('.heading .tools').getByRole('searchbox');
   await expect(search).toBeFocused();
   await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('button', { name: 'Close search', exact: true })).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
   await expect(search).toBeFocused();
   await page.keyboard.press('ArrowLeft');
   await expect(pin).toBeFocused();
@@ -143,11 +149,18 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   await expect.poll(() => resume.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
   await expect(next).toHaveCount(0);
   await resume.click({ button: 'right' });
+  const resumeDialog = page.getByRole('dialog');
+  await expect(resumeDialog.getByRole('button', { name: 'Go to episode', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Remove from Continue Watching' }).click();
   await expect(resume).toHaveCount(0);
   await expect(next).toBeVisible();
   await next.scrollIntoViewIfNeeded();
   await expect.poll(() => next.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+  await next.click({ button: 'right' });
+  await page.getByRole('dialog').getByRole('button', { name: 'Go to episode', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Series', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Season 1/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: /^Episode 7\b/ })).toBeFocused();
 });
 
 test('browser Back and Forward restore routes and catalog state without adding entries', async ({page}) => {
@@ -157,7 +170,7 @@ test('browser Back and Forward restore routes and catalog state without adding e
   const startLength = await page.evaluate(()=>history.length);
   await page.getByRole('link',{name:'Movies',exact:true}).click();
   await expect(page).toHaveURL(/#movies$/);
-  await page.getByRole('checkbox',{name:'Pin favorites'}).uncheck();
+  await page.getByRole('button', { name: 'Pin favorites', exact: true }).click();
   const movie=page.getByRole('button',{name:'Movie',exact:true});
   await movie.focus();
   await page.keyboard.press('Enter');
@@ -167,7 +180,7 @@ test('browser Back and Forward restore routes and catalog state without adding e
   await expect(page).toHaveURL(/#movies$/);
   await expect(movie).toBeVisible();
   await expect(movie).toBeFocused();
-  await expect(page.getByRole('checkbox',{name:'Pin favorites'})).not.toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favorites', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await page.goForward();
   await expect(page.getByRole('heading',{name:'Movie',exact:true}).first()).toBeVisible();
   await page.goBack();
@@ -297,6 +310,110 @@ test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
+test('mobile browser screens keep top bar titles, menu order, single-row toolbars and compact tabs', async ({ page }) => {
+  const catchupChannel = { id: 'ch-catchup', kind: 'live', title: 'Catch-up News HD', parent: null, added: null, favorite: false, watched: false, position: 0, catchup: true };
+  await page.route('**/api/v1/catchup/channels*', route => route.fulfill({ json: { revision: 'rev1', total: 1, offset: 0, items: [catchupChannel] } }));
+  await page.route('**/api/v1/catchup?*', route => route.fulfill({ json: { items: [{ id: 'p1', title: 'Evening Report', start: 1700000000, end: 1700003600 }] } }));
+  await page.route('**/api/v1/capabilities*', async route => {
+    const res = await route.fetch();
+    const data = await res.json();
+    await route.fulfill({ response: res, json: { ...data, transfers: true } });
+  });
+  await page.route('**/api/v1/transfers*', route => route.fulfill({ json: { items: [] } }));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Home');
+  const homeHeader = await page.evaluate(() => {
+    const brand = document.querySelector('.sidebar-brand .brand-title')!.getBoundingClientRect();
+    const title = document.querySelector('.sidebar-brand .mobile-page-title')!.getBoundingClientRect();
+    const menu = document.querySelector('.sidebar-brand .mobile-menu')!.getBoundingClientRect();
+    return { brandRight: brand.right, titleLeft: title.left, titleRight: title.right, menuLeft: menu.left };
+  });
+  expect(homeHeader.brandRight).toBeLessThanOrEqual(homeHeader.titleLeft + 1);
+  expect(homeHeader.titleRight).toBeLessThanOrEqual(homeHeader.menuLeft + 1);
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  const navOrder = await page.evaluate(() => {
+    const links = Array.from(document.querySelectorAll('.sidebar nav a'));
+    const byName = (label: string) => links.find(el => el.textContent?.trim() === label)!.getBoundingClientRect();
+    return { live: byName('Live TV'), catchup: byName('Catch-up'), movies: byName('Movies'), search: byName('Search') };
+  });
+  expect(Math.abs(navOrder.catchup.left - navOrder.live.left)).toBeLessThanOrEqual(4);
+  expect(navOrder.catchup.top).toBeGreaterThan(navOrder.live.top);
+  expect(navOrder.catchup.top).toBeLessThan(navOrder.movies.top);
+  expect(navOrder.search.left).toBeGreaterThan(navOrder.live.right);
+
+  for (const [linkName, expectedTitle, filterName] of [
+    ['Live TV', 'Live TV', 'Filter channels'],
+    ['Movies', 'Movies', 'Filter movies'],
+    ['TV Shows', 'TV Shows', 'Filter TV shows'],
+  ] as const) {
+    if (!await page.getByRole('button', { name: 'Close navigation' }).isVisible()) {
+      await page.getByRole('button', { name: 'Open navigation' }).click();
+    }
+    await page.getByRole('link', { name: linkName, exact: true }).click();
+    await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText(expectedTitle);
+    const singleRow = await page.locator('.browse-actions > button').evaluateAll(buttons => {
+      const tops = buttons.map(button => button.getBoundingClientRect().top);
+      return Math.max(...tops) - Math.min(...tops) < 6;
+    });
+    expect(singleRow, linkName).toBe(true);
+    await expect(page.getByRole('searchbox', { name: filterName })).toHaveCount(0);
+    await page.getByRole('button', { name: filterName, exact: true }).click();
+    await expect(page.getByRole('searchbox', { name: filterName })).toBeFocused();
+    await page.getByRole('button', { name: 'Close search', exact: true }).click();
+    await expect(page.getByRole('searchbox', { name: filterName })).toHaveCount(0);
+  }
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'Catch-up', exact: true }).click();
+  await page.setViewportSize({ width: 360, height: 844 });
+  await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Catch-up');
+  await expect.poll(async () => await page.locator('.dates').evaluate(container => {
+    const buttons = Array.from(container.querySelectorAll('button')).map(el => el.getBoundingClientRect());
+    const tops = buttons.map(rect => rect.top);
+    return container.scrollWidth <= container.clientWidth + 1 && Math.max(...tops) - Math.min(...tops) < 6 && buttons.length < 9;
+  })).toBe(true);
+  await page.setViewportSize({ width: 520, height: 895 });
+  await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Live TV / Catch-up');
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Movie', exact: true }).click();
+  await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Movies');
+  await expect(page.getByRole('heading', { name: 'Movie', exact: true })).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Series', exact: true }).click();
+  await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('TV Shows');
+  await expect(page.getByRole('heading', { name: 'Series', exact: true })).toHaveCount(1);
+  const showActionsOneRow = await page.locator('.detail-actions .icon-button').evaluateAll(buttons => {
+    const tops = buttons.map(button => button.getBoundingClientRect().top);
+    return buttons.length >= 4 && Math.max(...tops) - Math.min(...tops) < 6;
+  });
+  expect(showActionsOneRow).toBe(true);
+
+  for (const linkName of ['Favorites', 'Watch History'] as const) {
+    await page.getByRole('button', { name: 'Open navigation' }).click();
+    await page.getByRole('link', { name: linkName, exact: true }).click();
+    await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText(linkName);
+    const tabsHeight = await page.locator('.tabs-responsive').evaluate(el => el.getBoundingClientRect().height);
+    expect(tabsHeight).toBeLessThanOrEqual(48);
+  }
+
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'Downloads', exact: true }).click();
+  await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Downloads');
+  const compactDownloads = await page.locator('.downloads-mobile-top').boundingBox();
+  expect(compactDownloads).not.toBeNull();
+  expect(compactDownloads!.height).toBeLessThan(120);
+  await expect(page.locator('.downloads-page .heading')).toHaveCount(0);
+  await expect(page.locator('.downloads-page .storage')).toHaveCount(0);
+});
+
 test('YouTube external browser handoff uses a new tab and persists watched', async ({ page, context }) => {
   let watched = false;
   const video = { id: 'abcdefghijk', title: 'Browser YouTube upload', channel: 'Channel', published: '2026-01-01' };
@@ -382,7 +499,7 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
       const box=element.getBoundingClientRect();
       const buttons=Array.from(element.querySelectorAll('footer button'));
       const first=buttons[0].getBoundingClientRect();
-      return buttons.length===2 && buttons.every((button,i)=>{
+      return buttons.length===3 && buttons.every((button,i)=>{
         const r=button.getBoundingClientRect();
         return r.left>=box.left && r.right<=box.right && button.scrollWidth<=button.clientWidth+1 &&
           Math.abs(r.left-first.left)<2 && Math.abs(r.width-first.width)<2 &&
@@ -391,6 +508,13 @@ test('Watch Next YouTube context menu fits desktop and narrow browser screens', 
     });
     expect(fits).toBe(true);
   }
+  await dialog.getByRole('button', { name: 'Go to video', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'YouTube', exact: true })).toBeVisible();
+  await expect(page.locator('.youtube-feed [data-focus-id="youtube:abcdefghijk"]')).toBeFocused();
+  await page.getByRole('button', { name: 'Open navigation' }).click();
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await card.click({ button: 'right' });
+  await expect(dialog).toBeVisible();
   await dialog.getByRole('button',{name:'Remove from Watch Next'}).click();
   await expect(card).toHaveCount(0);
 });

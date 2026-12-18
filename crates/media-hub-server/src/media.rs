@@ -291,6 +291,18 @@ async fn ensure_series_list(app: &Shared, grant: &Grant, movie: &str, season: Op
     fetch_series_list(app, grant, movie, season, None, false, false).await
 }
 
+pub(crate) async fn fill_missing_seasons(app:Shared, grant:Grant, series:String) {
+    let Ok(seasons)=ensure_series_list(&app,&grant,&series,None).await else {return;};
+    for season in seasons {
+        if !app.catalog_current(&grant) {return;}
+        // A malformed season must not prevent the others from loading.
+        if let Err(error)=ensure_series_list(&app,&grant,&series,Some(&season.id)).await {
+            if error.code()!="portal_invalid_response" {break;}
+        }
+    }
+    app.events.publish(grant.account,None,"series");
+}
+
 async fn fetch_series_list(app: &Shared, grant: &Grant, movie: &str, season: Option<&str>, job: Option<&crate::catalog_jobs::Key>, newest_first: bool, watch_only: bool) -> Result<Vec<media_hub_library::SeriesNode>> {
     let force=job.is_some() || watch_only;
     let portal = app.portal(grant);

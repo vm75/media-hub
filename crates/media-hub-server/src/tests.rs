@@ -1376,6 +1376,112 @@ async fn opening_partial_series_completes_hierarchy_before_marking() {
     app.stop().await;
 }
 
+#[tokio::test]
+async fn watch_from_this_episode_completes_partial_series_across_all_seasons() {
+    check_partial_start(false).await;
+}
+
+#[tokio::test]
+async fn watch_from_this_episode_survives_invalid_season_response() {
+    check_partial_start(true).await;
+}
+
+async fn check_partial_start(invalid_first:bool) {
+    use axum::{extract::Query, routing::get, Json};
+    use std::collections::HashMap;
+    let gate=std::sync::Arc::new(tokio::sync::Notify::new());
+    let pending=gate.clone();
+    let fixture_router = Router::new().route("/stalker_portal/server/load.php", get(
+        move |Query(query): Query<HashMap<String, String>>| {
+            let pending=pending.clone();
+            async move {
+                if query.get("season_id").is_some_and(|id| id=="s1") {pending.notified().await;}
+                let js = match query["action"].as_str() {
+                    "handshake" => json!({"token":"handshake-token","random":"fixture"}),
+                    "get_profile" => json!({"token":"profile-token"}),
+                    "get_ordered_list" if invalid_first && query.get("season_id").is_some_and(|id| id=="s1") =>
+                        json!({"data":"malformed"}),
+                    "get_ordered_list" if query.get("season_id").is_some_and(|id| id == "s1") =>
+                        json!({"total_items":2,"max_page_items":2,"data":[
+                            {"id":"e1","episode_id":"e1","name":"S1 E1","is_episode":true,"series_number":1},
+                            {"id":"e2","episode_id":"e2","name":"S1 E2","is_episode":true,"series_number":2}
+                        ]}),
+                    "get_ordered_list" if query.get("season_id").is_some_and(|id| id == "s3") =>
+                        json!({"total_items":1,"max_page_items":1,"data":[
+                            {"id":"e5","episode_id":"e5","name":"S3 E1","is_episode":true,"series_number":1}
+                        ]}),
+                    other => panic!("unexpected fixture operation {other}"),
+                };
+                Json(json!({"js": js}))
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let _server = tokio::spawn(async move { axum::serve(listener, fixture_router).await.unwrap(); });
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config(&url), None).unwrap();
+    let account = app.portals["one"].key.clone();
+    let profile = app.authenticate(A).unwrap().profile;
+    app.store.run(move |db| {
+        db.category(&account, "series", "5", "Series")?;
+        db.merge_category(&account, "series", "5", &[Item {
+            id: "show-partial".into(), kind: "series".into(), parent: None, title: "Partial Show".into(),
+            raw: json!({"id":"show-partial","movie_id":"series-partial","name":"Partial Show","is_series":1}).to_string(),
+            added: None,
+        }], true)?;
+        let node = |id: &str, title: &str| media_hub_library::SeriesNode { id: id.into(), title: title.into(), number: Some("1".into()) };
+        // Simulate scoped browse having loaded only Season 2 so far (complete == false), with stale watch state on S3.
+        db.cache_series_nodes(&account, "series-partial", None, &[node("s1", "Season 1"), node("s2", "Season 2"), node("s3", "Season 3")])?;
+        db.cache_series_nodes(&account, "series-partial", Some("s2"), &[node("e3", "S2 E1"), node("e4", "S2 E2")])?;
+        let s3_watch = json!(["series-partial", "s3", "e5"]).to_string();
+        db.mark(profile, "episode", &s3_watch, true)?;
+        Ok::<_, rusqlite::Error>(())
+    }).await.unwrap();
+
+    let router = api::router(app.clone());
+    let (status, _) = tokio::time::timeout(std::time::Duration::from_secs(3), request(&router, "PUT", "/api/v1/watch", Some(A),
+        Some(json!({"kind": "startfrom", "id": "show-partial", "season": "s2", "episode": "e4"})))).await.expect("watch command waited for the portal");
+    assert_eq!(status, StatusCode::OK);
+
+    let current=app.reads.run(move |db| db.series_status(profile,"series-partial")).await.unwrap();
+    assert!(!current.complete);
+    assert_eq!(current.episodes.iter().map(|e|e.watched).collect::<Vec<_>>(),[true,false]);
+    gate.notify_one();
+    // Browse is cache-only. A legacy GET would itself trigger a full refresh.
+    let hierarchy=tokio::time::timeout(std::time::Duration::from_secs(5),async {
+        loop {
+            let (status, hierarchy)=request(&router,"GET","/api/v1/series?id=show-partial&browse=true",Some(A),None).await;
+            assert_eq!(status,StatusCode::OK);
+            if hierarchy["episodes"].as_array().unwrap().iter().any(|e|e["id"]=="e5") {break hierarchy;}
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }).await.expect("background fill never completed");
+    assert_eq!(hierarchy["complete"],!invalid_first);
+    if invalid_first {
+        // A later successful browse must still apply the saved selection.
+        let account=app.portals["one"].key.clone();
+        let status=app.store.run(move |db| {
+            let earlier=media_hub_library::SeriesNode{id:"e1".into(),title:"S1 E1".into(),number:None};
+            db.cache_series_nodes(&account,"series-partial",Some("s1"),&[earlier])?;
+            db.series_status(profile,"series-partial")
+        }).await.unwrap();
+        assert_eq!(status.episodes.iter().map(|e|e.watched).collect::<Vec<_>>(),[true,true,false,false]);
+        app.stop().await;
+        return;
+    }
+    let watched: Vec<_> = hierarchy["episodes"].as_array().unwrap().iter()
+        .map(|ep| (ep["id"].as_str().unwrap().to_owned(), ep["watched"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(watched, vec![
+        ("e1".to_owned(), true),
+        ("e2".to_owned(), true),
+        ("e3".to_owned(), true),
+        ("e4".to_owned(), false),
+        ("e5".to_owned(), false),
+    ]);
+    app.stop().await;
+}
+
 
 // Deterministic production API workload: 6,000 movies and 44,000 other titles,
 // with the second upstream page held open. The test never uses a live portal.

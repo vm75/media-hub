@@ -55,8 +55,11 @@ async fn run() -> Result<(), String> {
         return remote::operator::run(std::path::Path::new(&config_path));
     }
     let config = config::Config::load(std::path::Path::new(&path))?;
-    let address = config.listen;
-    let browser = config.web_ui.as_deref().map(browser::routes).transpose()?;
+    // The development launcher owns the browser port and proxies API requests.
+    let dev_api = std::env::args_os().nth(2).is_some_and(|arg| arg == "--dev-api");
+    let listen = config.listen;
+    let address = if dev_api { ([127, 0, 0, 1], 0).into() } else { listen };
+    let browser = if dev_api { None } else { config.web_ui.as_deref().map(browser::routes).transpose()? };
     let startup = media_hub_core::diagnostics::Span::new("server.startup");
     let logo_index = config.database.with_extension("channel-logos.json");
     // Bulk archive probing is opt-in. Normal browsing refreshes only the selected guide.
@@ -85,6 +88,17 @@ async fn run() -> Result<(), String> {
         if app.transfers.is_empty() { "disabled" } else { "enabled" },
         if media_hub_core::diagnostics::enabled() { "enabled" } else { "disabled" }
     );
+    if dev_api {
+        let addr = listener.local_addr().map_err(|e| e.to_string())?;
+        // Share only the routing settings with Vite, never the private config or dotenv.
+        let origin = std::env::var("MEDIA_HUB_DEV_ORIGIN").ok().filter(|s| !s.is_empty());
+        println!("{}", serde_json::json!({
+            "target": format!("http://{addr}"),
+            "host": listen.ip(),
+            "port": listen.port(),
+            "origin": origin,
+        }));
+    }
     let mut router = api::router(app.clone());
     if let Some(browser) = browser { router = router.merge(browser); }
     let result = axum::serve(listener, router)

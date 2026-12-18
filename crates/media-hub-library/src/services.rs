@@ -494,11 +494,35 @@ impl SeriesStatus {
 }
 
 impl Library {
+    // Called inside the cache write transaction, including on later retries.
+    fn apply_pending_start(&self,account:&str,series:&str)->Result<()> {
+        let key=format!("start_from:{series}");
+        let mut query=self.db.prepare("SELECT p.id,x.value FROM profiles p JOIN profile_preferences x
+            ON x.profile=p.id WHERE p.account=?1 AND x.key=?2")?;
+        let pending=query.query_map(params![account,key],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?)))?
+            .collect::<Result<Vec<_>>>()?;
+        for (profile,target) in pending {
+            let status=self.series_status(profile,series)?;
+            if let Some(index)=status.episodes.iter().position(|e|e.episode.watch_id==target) {
+                // Never replay the reset over newer marks or playback progress.
+                let mut mark=self.db.prepare("INSERT OR IGNORE INTO watch(profile,kind,id,position,duration,watched)
+                    VALUES(?1,'episode',?2,0,0,1)")?;
+                for row in &status.episodes[..index] {
+                    mark.execute(params![profile,row.episode.watch_id])?;
+                }
+            }
+            if status.complete {
+                self.db.execute("DELETE FROM profile_preferences WHERE profile=?1 AND key=?2",params![profile,key])?;
+            }
+        }
+        Ok(())
+    }
+
     /// Replace the hierarchy only after a complete traversal; partial refreshes
     /// merge known rows without deleting cached episodes or watch state.
     pub fn merge_series(&mut self, account: &str, series: &str,
                         episodes: &[EpisodeRecord], complete: bool) -> Result<()> {
-        let tx = self.db.transaction()?;
+        let tx = self.db.unchecked_transaction()?;
         if complete {
             for table in ["series_episodes", "episode_identity"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE account=?1 AND series=?2"), params![account,series])?;
@@ -513,6 +537,7 @@ impl Library {
                 params![account,series,e.season,e.id,e.watch_id])?;
         }
         tx.execute("INSERT INTO series_coverage VALUES(?1,?2,?3) ON CONFLICT(account,series) DO UPDATE SET complete=excluded.complete",params![account,series,complete])?;
+        self.apply_pending_start(account,series)?;
         tx.commit()
     }
 
@@ -905,7 +930,7 @@ impl Library {
     /// claiming completeness. A failed scan can leave useful new episodes.
     pub fn merge_series_page(&mut self,account:&str,series:&str,season:Option<&str>,offset:usize,nodes:&[SeriesNode])->Result<usize> {
         let scope=season.unwrap_or("");
-        let tx=self.db.transaction()?;
+        let tx=self.db.unchecked_transaction()?;
         // A partial replacement is not a completed/fresh scope.
         tx.execute("DELETE FROM series_scope_refresh WHERE account=?1 AND series=?2 AND season=?3",params![account,series,scope])?;
         let season_rank:i64=if let Some(season)=season {
@@ -926,6 +951,7 @@ impl Library {
                 tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2 AND NOT EXISTS(SELECT 1 FROM series_scopes WHERE account=?1 AND series=?2 AND season=?3)",params![account,series,node.id])?;
             }
         }
+        self.apply_pending_start(account,series)?;
         tx.commit()?;
         Ok(changes)
     }
@@ -974,7 +1000,7 @@ impl Library {
 
     pub fn cache_series_nodes(&mut self,account:&str,series:&str,season:Option<&str>,nodes:&[SeriesNode])->Result<()> {
         let scope=season.unwrap_or("");
-        let tx=self.db.transaction()?;
+        let tx=self.db.unchecked_transaction()?;
         tx.execute("DELETE FROM series_nodes WHERE account=?1 AND series=?2 AND season=?3",params![account,series,scope])?;
         for (rank,n) in nodes.iter().enumerate() {
             tx.execute("INSERT INTO series_nodes VALUES(?1,?2,?3,?4,?5,?6,?7)",params![account,series,scope,n.id,n.title,n.number,rank as i64])?;
@@ -1015,6 +1041,7 @@ impl Library {
                 tx.execute("UPDATE series_coverage SET complete=0 WHERE account=?1 AND series=?2 AND EXISTS(SELECT 1 FROM series_episodes e WHERE e.account=?1 AND e.series=?2 AND NOT EXISTS(SELECT 1 FROM series_nodes n WHERE n.account=e.account AND n.series=e.series AND n.season='' AND n.id=e.season))",params![account,series])?;
             }
         }
+        self.apply_pending_start(account,series)?;
         tx.commit()
     }
     pub fn cached_series_nodes(&self,account:&str,series:&str,season:Option<&str>)->Result<Option<Vec<SeriesNode>>> {

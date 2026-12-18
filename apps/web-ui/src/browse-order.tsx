@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ArrowUpDown, ChevronDown, Pin } from 'lucide-react';
 import { useBackLayer } from './navigation';
 import type { BaseSort, BrowseSort, ServerKind } from './server-api';
-import { Button, Dialog, MaterialIcon } from './ui';
+import { Button, Dialog, IconButton, MaterialIcon } from './ui';
 
 type BrowseKind = ServerKind | 'youtube';
 export type BrowsePreferences = {
@@ -69,8 +69,8 @@ const short: Record<BrowseSort, string> = {
   recent: 'Recent', name: 'A–Z', name_desc: 'Z–A', updated: 'Last update', channel_number: 'Ch.', channel_number_desc: 'Ch.',
 };
 
-export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, hidePin = false, changeSort, changePin }: {
-  kind: BrowseKind; sort: BrowseSort; pinFavorites: boolean; favoritesOnly: boolean; hidePin?: boolean;
+export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, hidePin = false, iconOnly = false, changeSort, changePin }: {
+  kind: BrowseKind; sort: BrowseSort; pinFavorites: boolean; favoritesOnly: boolean; hidePin?: boolean; iconOnly?: boolean;
   changeSort: (value: BrowseSort) => void; changePin: (value: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -80,9 +80,15 @@ export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, h
   const options = allowedBrowseSorts(kind);
   const focusedOption = options.includes(sort) ? sort : options[0];
   return <>
-    <Button data-browse-default onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{sort === 'channel_number' && <> <MaterialIcon name="arrow_upward" /></>}{sort === 'channel_number_desc' && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>
-    {!hidePin && <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={favoritesOnly}
-      onChange={event => changePin(event.target.checked)} />Pin favorites</label>}
+    {iconOnly
+      ? <IconButton data-browse-default label={'Sort: ' + labels[sort]} aria-haspopup="dialog" aria-expanded={open}
+          onClick={() => setOpen(true)}><ArrowUpDown /></IconButton>
+      : <Button data-browse-default onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{sort === 'channel_number' && <> <MaterialIcon name="arrow_upward" /></>}{sort === 'channel_number_desc' && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>}
+    {!hidePin && (iconOnly
+      ? <IconButton label="Pin favorites" aria-pressed={pinFavorites} disabled={favoritesOnly}
+          onClick={() => changePin(!pinFavorites)}><Pin fill={pinFavorites ? 'currentColor' : 'none'} /></IconButton>
+      : <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={favoritesOnly}
+          onChange={event => changePin(event.target.checked)} />Pin favorites</label>)}
     {open && <Dialog title="Sort titles" close={close} initialFocus={initialFocus}>
       <div className="sort-options">{options.map(value =>
         <Button key={value} ref={value === focusedOption ? initialFocus : undefined} primary={sort === value} aria-pressed={sort === value}

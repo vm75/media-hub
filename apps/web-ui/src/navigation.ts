@@ -713,6 +713,11 @@ export function useDirectionalFocus() {
 
       const openDialog = active.closest('dialog[open]');
       if (openDialog) {
+        if (dy && openDialog.classList.contains('title-info')) {
+          event.preventDefault();
+          openDialog.scrollBy({ top: dy * openDialog.clientHeight * 0.65 });
+          return;
+        }
         const rows = visualRows(candidates.filter(element => openDialog.contains(element)));
         const rowIndex = rows.findIndex(row => row.includes(active));
         const colIndex = rowIndex >= 0 ? rows[rowIndex].indexOf(active) : -1;
@@ -755,7 +760,7 @@ export function useDirectionalFocus() {
       const actionBar = document.querySelector('.detail-hero .actions');
       const detailActionButtons = actionBar ? candidates.filter(element => actionBar.contains(element)) : [];
       const showEpisodeLayout = document.querySelector('.episode-layout');
-      const backToShows = candidates.find(element => element.matches('.heading.with-back .icon-button'));
+      const backToShows = candidates.find(element => element.matches('.heading.with-back :is(.icon-button, .mobile-back-button)'));
       // Series vertical navigation is explicit, independent of visual geometry.
       // The season toolbar is a separate tier from episode rows.
       if (showEpisodeLayout) {

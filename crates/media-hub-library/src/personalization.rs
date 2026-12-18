@@ -184,6 +184,11 @@ impl Library {
     pub fn set_preference(&self,profile:i64,key:&str,value:&str)->Result<()> {
         self.db.execute("INSERT INTO profile_preferences VALUES(?1,?2,?3) ON CONFLICT(profile,key) DO UPDATE SET value=excluded.value",params![profile,key,value])?;Ok(())
     }
+    pub fn set_preferences(&self, profile:i64, values:&[(&str,String)])->Result<()> {
+        let tx=self.db.unchecked_transaction()?;
+        for (key,value) in values {self.set_preference(profile,key,value)?;}
+        tx.commit()
+    }
     pub fn begin_session(&self,profile:i64,kind:&str,id:&str,title:&str)->Result<i64>{
         if !matches!(kind,"live"|"movie"|"episode"|"recording"){return Err(rusqlite::Error::InvalidQuery);}
         // A lease ID must remain unique even when no history row is created or
@@ -230,7 +235,6 @@ impl Library {
 
     pub fn start_from(&mut self, profile:i64, series:&str, season:&str, episode:&str)->Result<bool> {
         let status=self.series_status(profile,series)?;
-        if !status.complete {return Ok(false);}
         let Some(index)=status.episodes.iter().position(|e|e.episode.season==season && e.episode.id==episode) else{return Ok(false);};
         let tx=self.db.transaction()?;
         {
@@ -241,6 +245,20 @@ impl Library {
                 clear.execute(params![profile,row.episode.watch_id])?;
                 mark.execute(params![profile,row.episode.watch_id,i<index])?;
             }
+        }
+        let key=format!("start_from:{series}");
+        if !status.complete {
+            // Watch rows can outlive evicted episode identities. Remove those
+            // stale rows now so subsequent user edits always take precedence.
+            let prefix=format!("[{},",serde_json::json!(series));
+            for table in ["watch_delivery","watch"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE profile=?1 AND kind='episode'
+                    AND substr(id,1,length(?2))=?2 AND id NOT IN (
+                        SELECT i.watch_id FROM episode_identity i JOIN profiles p ON p.account=i.account
+                        WHERE p.id=?1 AND i.series=?3)"),params![profile,prefix,series])?;
+            }
+            tx.execute("INSERT OR REPLACE INTO profile_preferences VALUES(?1,?2,?3)",
+                params![profile,key,status.episodes[index].episode.watch_id])?;
         }
         tx.execute("DELETE FROM profile_preferences WHERE profile=?1 AND key=?2",
             params![profile,format!("watch_next_hidden:{series}")])?;
@@ -851,6 +869,27 @@ mod tests {
         assert!(db.personal_items(a,PersonalView::Resume,20).unwrap().is_empty());
         assert_eq!(db.watch_state(a,"movie","m").unwrap(),Some((30,false)));
         assert_eq!(db.personal_items(a,PersonalView::Recent,20).unwrap().len(),1);
+    }
+
+    #[test]
+    fn partial_start_from_preserves_newer_edits_and_expires_on_completion() {
+        let (mut db,a,b)=fixture();
+        db.cache_series_nodes("portal","s",None,&[node("1","One"),node("2","Two")]).unwrap();
+        db.cache_series_nodes("portal","s",Some("2"),&[node("1","First"),node("2","Second")]).unwrap();
+        assert!(!db.start_from(a,"s","2","unknown").unwrap());
+        assert!(db.start_from(a,"s","2","1").unwrap());
+        assert!(db.start_from(a,"s","2","2").unwrap());
+        let first=serde_json::json!(["s","2","1"]).to_string();
+        db.mark(a,"episode",&first,false).unwrap();
+        let earlier=[node("1","Earlier")];
+        db.merge_series_page("portal","s",Some("1"),0,&earlier).unwrap();
+        assert!(db.series_status(a,"s").unwrap().episodes[0].watched);
+        db.cache_series_nodes("portal","s",Some("1"),&earlier).unwrap();
+        let status=db.series_status(a,"s").unwrap();
+        assert!(status.complete);
+        assert_eq!(status.episodes.iter().map(|e|e.watched).collect::<Vec<_>>(),[true,false,false]);
+        assert!(db.series_status(b,"s").unwrap().episodes.iter().all(|e|!e.watched));
+        assert!(db.preference(a,"start_from:s").unwrap().is_none());
     }
 
     #[test]

@@ -4,7 +4,7 @@ import { channels, clock, episodes, getMedia, recorded, times, type Media } from
 import { Categories, useBrowse } from './library';
 import { isDirectionalSelection } from './navigation';
 import { useSession } from './session';
-import { ActionDialog, Artwork, Button, DownloadGlyph, RecordGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
+import { ActionDialog, Artwork, Button, CatchupDates, DownloadGlyph, RecordGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -293,10 +293,7 @@ export function Catchup() {
     <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><div className="catchup-list-header"><h3>Catch-up channels</h3><IconButton label="Refresh catch-up availability" aria-busy={scanRunning} aria-disabled={scanRunning} data-list-config="" onClick={() => setScanRunning(true)}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton></div><small>Channels with advertised or verified recordings</small>{scanRunning && <small role="status">Checking yesterday’s recordings…</small>}
       <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}</div>
     </aside><section ref={guide} className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
-      <div className="dates" data-browse-toolbar="results"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
-        {dates.map((date, index) => <Button selectOnFocus key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
-        <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
-      </div>
+      <CatchupDates days={dates.map(date => ({ key: date, short: date }))} currentDay={day} onSelect={setDay} toolbarAttr="results" />
       <h3>{['Wednesday, Dec 2', 'Thursday, Dec 3', 'Friday, Dec 4', 'Saturday, Dec 5', 'Sunday, Dec 6', 'Monday, Dec 7', 'Today'][day]} · Recorded programs</h3>
       {recorded.map((title, index) => <div className="catchup-program" key={title}>
         <button className={`program ${index === 3 && day === 5 ? 'selected' : ''}`} aria-label={`Watch ${title}`} title={`Watch ${title}`}

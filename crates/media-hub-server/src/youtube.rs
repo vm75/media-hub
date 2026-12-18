@@ -388,8 +388,8 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
 }
 #[derive(Deserialize)]
 pub struct Browse { #[serde(default)] force: bool, channel: Option<String>, q: Option<String>, page: Option<String>, favorites_only: Option<bool> }
-fn page_params(query: &Browse) -> Result<Vec<(&str, &str)>> {
-    let mut pairs = vec![("part","snippet"),("maxResults","25")];
+fn page_params<'a>(query: &'a Browse, part: &'static str) -> Result<Vec<(&'static str, &'a str)>> {
+    let mut pairs = vec![("part",part),("maxResults","25")];
     if let Some(page) = query.page.as_deref() {
         if page.is_empty() || page.len()>512 || page.chars().any(char::is_control) { return Err(Error::invalid()); }
         pairs.push(("pageToken",page));
@@ -577,6 +577,82 @@ fn next_upload<'a>(uploads: &'a [Value], boundary: Option<&Value>) -> Option<&'a
 }
 
 const TRACKED_KEY: &str = "youtube_watch_next_channels";
+const STARTS_KEY: &str = "youtube_start_from";
+
+#[derive(Serialize, Deserialize)]
+struct VideoStart {
+    id: String,
+    published: String,
+    // Apply the cutoff once per upload so later manual changes take priority.
+    earlier: HashSet<String>,
+    from: HashSet<String>,
+}
+type Starts = HashMap<String, VideoStart>;
+
+impl VideoStart {
+    // Before any upload at or after the selected video is watched, the
+    // selected ID is authoritative even outside the recent subscription feed.
+    fn pending(&self, watched: &HashSet<String>) -> bool {
+        self.from.is_disjoint(watched)
+    }
+}
+
+fn apply_video_starts(db: &media_hub_library::Library, profile: i64, uploads: &[Value],
+    reset: Option<(&str, &str)>) -> rusqlite::Result<Option<(HashSet<String>, Starts)>> {
+    let mut starts: Starts = db.preference(profile, STARTS_KEY)?
+        .and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let mut watched = read_ids(db.preference(profile, WATCHED_KEY)?);
+    let mut updates = Vec::new();
+    if let Some((channel, id)) = reset {
+        let Some(target) = uploads.iter().find(|v| v["channel_id"] == channel && v["id"] == id) else {return Ok(None);};
+        let Some(date) = target["published"].as_str().filter(|s| !s.is_empty()) else {return Ok(None);};
+        starts.insert(channel.to_owned(), VideoStart {id:id.to_owned(),published:date.to_owned(),earlier:HashSet::new(),from:HashSet::new()});
+        let mut tracked = read_ids(db.preference(profile, TRACKED_KEY)?);
+        tracked.insert(channel.to_owned());
+        updates.push((TRACKED_KEY,json!(tracked).to_string()));
+    }
+    if starts.is_empty() {return Ok(Some((watched, starts)));}
+    let mut times = read_watch_times(db.preference(profile, WATCHED_AT_KEY)?);
+    let mut changed = false;
+    for row in uploads {
+        let Some(start) = row["channel_id"].as_str().and_then(|c| starts.get_mut(c)) else {continue;};
+        let Some(id) = row["id"].as_str().filter(|id| valid_video(id)) else {continue;};
+        if row["published"].as_str().is_none_or(str::is_empty) || start.earlier.contains(id) || start.from.contains(id) {continue;}
+        changed = true;
+        let selected=json!({"published":start.published,"id":start.id});
+        if id != start.id && upload_order(row,&selected).is_gt() {
+            start.earlier.insert(id.to_owned());
+            watched.insert(id.to_owned());
+            times.entry(id.to_owned()).or_insert_with(epoch);
+        } else {
+            start.from.insert(id.to_owned());
+            watched.remove(id);
+            times.remove(id);
+        }
+    }
+    if changed {
+        let mut queue = read_queue(db.preference(profile, QUEUE_KEY)?, epoch());
+        queue.retain(|row| !watched.contains(&row.id));
+        updates.extend([(STARTS_KEY,json!(starts).to_string()), (WATCHED_KEY,json!(watched).to_string()),
+            (WATCHED_AT_KEY,json!(times).to_string()), (QUEUE_KEY,queue_json(&queue))]);
+        db.set_preferences(profile, &updates)?;
+    }
+    Ok(Some((watched, starts)))
+}
+
+// Resolve each page once, including older IDs reached through history or
+// the manual queue. The same cutoff applies regardless of the entry point.
+async fn upload_progress(app: &Shared, profile: i64, rows: Vec<Value>) -> Result<(Vec<Value>, HashSet<String>)> {
+    app.store.run(move |db| {
+        let (watched, _) = apply_video_starts(db, profile, &rows, None)?.ok_or(rusqlite::Error::InvalidQuery)?;
+        Ok::<_, rusqlite::Error>((rows, watched))
+    }).await.map_err(|_| Error::internal())
+}
+
+fn video_rows(page: &Value) -> Vec<Value> {
+    page["items"].as_array().into_iter().flatten().filter_map(video_row).collect()
+}
+
 const WATCHED_KEY: &str = "youtube_watched";
 // Launch history is independent of manual watched/unwatched changes.
 // Video and channel IDs have distinct lengths and share one profile map.
@@ -609,7 +685,7 @@ fn latest_subscription_items(feed: &Value, watched: &HashSet<String>, favorites:
 async fn subscription_feed(app: &Shared, headers: &HeaderMap, query: &Browse) -> Result<Json<Value>> {
     let grant = api::auth(app,headers).await?;
     let value = refresh_feed(app, grant.profile, query.force).await?;
-    let watched = profile_ids(app,grant.profile,WATCHED_KEY).await?;
+    let (_,watched) = upload_progress(app,grant.profile,value["items"].as_array().cloned().unwrap_or_default()).await?;
     let favorites = profile_ids(app,grant.profile,FAVORITES_KEY).await?;
     let plays = play_times(app,grant.profile).await?;
     let mut items = latest_subscription_items(&value,&watched,&favorites,query.favorites_only.unwrap_or(false));
@@ -688,7 +764,7 @@ fn public_video_count(row:&Value)->Option<u64>{
         .or_else(||row["statistics"]["videoCount"].as_u64())
 }
 pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
-    let mut params = page_params(&query)?;
+    let mut params = page_params(&query,"snippet")?;
     params.extend([("mine","true"),("order","alphabetical")]);
     let value = data(&app,&headers,"subscriptions",&params, query.force).await?;
     let grant = api::auth(&app,&headers).await?;
@@ -742,14 +818,14 @@ pub async fn library(State(app):State<Shared>,headers:HeaderMap,Query(query):Que
     let video_ids=selected.iter().filter(|id|valid_video(id)).map(|id|id.as_str()).collect::<Vec<_>>().join(",");
     if !video_ids.is_empty(){
         let result=data(&app,&headers,"videos",&[("part","snippet"),("id",&video_ids)], false).await?;
-        for row in result["items"].as_array().into_iter().flatten(){
-            if let Some(mut video)=video_row(row){
-                let id=video["id"].as_str().unwrap_or("").to_owned();
-                video["kind"]=json!("video");
-                video["watched"]=json!(watched.contains(&id));
-                video["watched_at"]=json!(times.get(&id));
-                rows.insert(id,video);
-            }
+        let (videos, current) = upload_progress(&app, profile, video_rows(&result)).await?;
+        for mut video in videos {
+            let id=video["id"].as_str().unwrap_or("").to_owned();
+            if !current.contains(&id) {continue;}
+            video["kind"]=json!("video");
+            video["watched"]=json!(true);
+            video["watched_at"]=json!(times.get(&id));
+            rows.insert(id,video);
         }
     }
     let channel_ids=selected.iter().filter(|id|valid_channel(id)).map(|id|id.as_str()).collect::<Vec<_>>().join(",");
@@ -772,9 +848,10 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
     if query.channel.is_none() && query.q.as_deref().is_none_or(|q| q.trim().is_empty()) {
         return subscription_feed(&app,&headers,&query).await;
     }
-    let mut params = page_params(&query)?;
+    let search = query.q.as_deref().filter(|q| !q.trim().is_empty());
+    let mut params = page_params(&query, if search.is_some() {"snippet"} else {"snippet,contentDetails"})?;
     let value;
-    if let Some(q) = query.q.as_deref().filter(|q| !q.trim().is_empty()) {
+    if let Some(q) = search {
         if q.len()>200 || q.chars().any(char::is_control) { return Err(Error::invalid()); }
         params.extend([("type","video"),("q",q)]);
         if let Some(channel) = query.channel.as_deref() {
@@ -790,15 +867,16 @@ pub async fn videos(State(app): State<Shared>, headers: HeaderMap, Query(query):
         value = data(&app,&headers,"playlistItems",&params, query.force).await?;
     }
     let grant = api::auth(&app,&headers).await?;
-    let watched = profile_ids(&app,grant.profile,WATCHED_KEY).await?;
+    let (mut rows, watched) = upload_progress(&app, grant.profile, video_rows(&value)).await?;
     let plays = play_times(&app,grant.profile).await?;
-    Ok(page(&value, |row| {
-        let mut video = video_row(row)?;
-        let id = video["id"].as_str()?.to_owned();
-        video["played_at"] = json!(plays.get(&id));
-        video["watched"] = json!(watched.contains(&id));
-        Some(video)
-    }))
+    for video in &mut rows {
+        let id = video["id"].as_str().unwrap_or_default();
+        let played = plays.get(id);
+        let seen = watched.contains(id);
+        video["played_at"] = json!(played);
+        video["watched"] = json!(seen);
+    }
+    Ok(Json(json!({"items":rows,"next":value["nextPageToken"].as_str()})))
 }
 // Individual video additions are independent of tracked subscriptions.
 // Manual IDs expire after 30 days; no titles, thumbnails or positions are persisted.
@@ -822,15 +900,16 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
     }
     let feed = refresh_feed(&app, grant.profile, false).await?;
     let profile = grant.profile;
-    let (rows, watched, tracked) = app.store.run(move |db| {
+    let uploads=feed["items"].as_array().cloned().unwrap_or_default();
+    let (rows, watched, tracked, starts) = app.store.run(move |db| {
+        let (watched,starts)=apply_video_starts(db,profile,&uploads,None)?.ok_or(rusqlite::Error::InvalidQuery)?;
         let mut rows = read_queue(db.preference(profile,QUEUE_KEY)?,epoch());
-        let watched = read_ids(db.preference(profile,WATCHED_KEY)?);
         rows.retain(|row| !watched.contains(&row.id));
         db.set_preference(profile,QUEUE_KEY,&queue_json(&rows))?;
         let tracked=read_ids(db.preference(profile,TRACKED_KEY)?);
-        Ok::<_,rusqlite::Error>((rows, watched, tracked))
+        Ok::<_,rusqlite::Error>((rows, watched, tracked, starts))
     }).await.map_err(|_| Error::internal())?;
-    let (mut items, partial) = tracked_uploads(&app, &headers, &feed, &watched, &tracked).await;
+    let (mut items, partial) = tracked_uploads(&app, &headers, &feed, &watched, &tracked, &starts).await;
     let mut seen: HashSet<String> = items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect();
     // Reuse the feed metadata where possible; only look up explicit additions outside the cache.
     let cached: HashMap<_,_> = feed["items"].as_array().into_iter().flatten()
@@ -847,11 +926,8 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
     if !missing.is_empty() {
         let ids = missing.join(",");
         let value = data(&app,&headers,"videos",&[("part","snippet"),("id",&ids)], false).await?;
-        for row in value["items"].as_array().into_iter().flatten() {
-            let Some(id) = row["id"].as_str().filter(|id| valid_video(id) && !watched.contains(*id)) else { continue; };
-            let snippet = &row["snippet"];
-            items.push(json!({"id":id,"title":text(snippet,"title"),"channel":text(snippet,"channelTitle"),"channel_id":snippet["channelId"].as_str().filter(|id|valid_channel(id)),"published":text(snippet,"publishedAt"),"artwork":thumbnail(snippet)}));
-        }
+        let (videos, current) = upload_progress(&app, profile, video_rows(&value)).await?;
+        items.extend(videos.into_iter().filter(|v| !is_watched_upload(v, &current)));
     }
     sort_uploads(&mut items);
     Ok(Json(json!({"items":items,"partial":partial})))
@@ -859,7 +935,7 @@ pub async fn queue(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
 // The feed contains only the recent uploads. Resolve older watched IDs to
 // locate each tracked channel's boundary before asking for more playlist pages.
 async fn tracked_uploads(app: &Shared, headers: &HeaderMap, feed: &Value,
-    watched: &HashSet<String>, tracked: &HashSet<String>) -> (Vec<Value>, bool)
+    watched: &HashSet<String>, tracked: &HashSet<String>, starts: &Starts) -> (Vec<Value>, bool)
 {
     let mut partial = feed["partial"].as_bool().unwrap_or(false);
     let mut channels: std::collections::BTreeMap<&str, Vec<Value>> = Default::default();
@@ -869,7 +945,25 @@ async fn tracked_uploads(app: &Shared, headers: &HeaderMap, feed: &Value,
         if watched.contains(id) { cached_watched.insert(id); }
         if tracked.contains(channel) { channels.entry(channel).or_default().push(upload.clone()); }
     }
-    if channels.is_empty() { return (Vec::new(), partial); }
+    let mut items = Vec::new();
+    for (channel,start) in starts {
+        // Bulk-marked history cannot advance the boundary. Avoid resolving
+        // potentially thousands of older IDs through videos.list.
+        cached_watched.extend(start.earlier.iter().map(String::as_str));
+        if !tracked.contains(channel) || !start.pending(watched) {continue;}
+        let mut target=channels.remove(channel.as_str()).and_then(|uploads|
+            uploads.into_iter().find(|row|row["id"]==start.id));
+        if target.is_none() {
+            if let Ok(result)=data(app,headers,"videos",&[("part","snippet"),("id",&start.id)],false).await {
+                target=video_row(&result["items"][0]).filter(|row|row["channel_id"]==*channel);
+            }
+        }
+        if let Some(mut row)=target {
+            row["automatic_next"]=json!(true);
+            items.push(row);
+        } else {partial=true;}
+    }
+    if channels.is_empty() { return (items, partial); }
 
     let mut older: HashMap<String, Value> = HashMap::new();
     if channels.values().any(|rows| rows.iter().all(|row| !is_watched_upload(row, watched))) {
@@ -887,6 +981,7 @@ async fn tracked_uploads(app: &Shared, headers: &HeaderMap, feed: &Value,
             };
             for row in response["items"].as_array().into_iter().flatten().filter_map(video_row) {
                 let Some(channel) = row["channel_id"].as_str().filter(|id| channels.contains_key(id)) else { continue; };
+                if starts.get(channel).is_some_and(|start| !start.from.contains(row["id"].as_str().unwrap_or(""))) {continue;}
                 if older.get(channel).is_none_or(|old| upload_order(&row, old).is_lt()) {
                     older.insert(channel.to_owned(), row);
                 }
@@ -894,7 +989,6 @@ async fn tracked_uploads(app: &Shared, headers: &HeaderMap, feed: &Value,
         }
     }
 
-    let mut items = Vec::new();
     for (channel, mut uploads) in channels {
         sort_uploads(&mut uploads);
         let boundary = uploads.iter().find(|row| is_watched_upload(row, watched)).cloned()
@@ -953,10 +1047,37 @@ async fn uploads_through(app: &Shared, headers: &HeaderMap, channel: &str,
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ChannelWatchNextChange { id:String, action:String }
+pub struct ChannelWatchNextChange { id:String, action:String, video:Option<String> }
 pub async fn change_watch_next(State(app):State<Shared>,headers:HeaderMap,Json(input):Json<ChannelWatchNextChange>)->Result<Json<Value>>{
     let grant=api::auth(&app,&headers).await?;
     app.youtube.configured()?;
+    if input.action=="startfrom" {
+        let video=input.video.filter(|id|valid_video(id)).ok_or_else(Error::invalid)?;
+        if !valid_channel(&input.id) {return Err(Error::invalid());}
+        let profile=grant.profile;
+        let state=app.youtube.profile(profile).await?;
+        let identity=account_identity(&*state.account.lock().await)?;
+        // Use only metadata fetched by this profile. Never trust client dates
+        // or require a full playlist traversal for a local progress change.
+        let mut rows:Vec<_>=state.cache.lock().await.values().flat_map(|(_,page)|
+            page["items"].as_array().into_iter().flatten().filter_map(video_row))
+            .filter(|row|row["channel_id"]==input.id).collect();
+        if let Some((_,feed))=state.feed.lock().await.as_ref() {
+            rows.extend(feed["items"].as_array().into_iter().flatten().filter(|row|row["channel_id"]==input.id).cloned());
+        }
+        if !rows.iter().any(|row|row["id"]==video) {
+            // The client can outlive the server's in-memory playlist cache.
+            let page=data(&app,&headers,"videos",&[("part","snippet"),("id",&video)],false).await?;
+            rows.extend(video_rows(&page));
+        }
+        let account=state.account.lock().await;
+        if account_identity(&account)? != identity {return Err(Error::forbidden());}
+        app.store.run(move|db| apply_video_starts(db,profile,&rows,Some((&input.id,&video))).map(|v|v.map(|_|())))
+            .await.map_err(|_|Error::internal())?.ok_or_else(Error::missing)?;
+        app.events.publish(grant.account,Some(profile),"youtube");
+        return Ok(Json(json!({"updated":true})));
+    }
+    if input.video.is_some() {return Err(Error::invalid());}
     if !valid_channel(&input.id) || !matches!(input.action.as_str(),"hide"|"restore"|"add"|"latest"){return Err(Error::invalid());}
     if input.action=="latest" {
         let feed=refresh_feed(&app,grant.profile,false).await?;
@@ -1144,6 +1265,38 @@ mod tests {
         assert_eq!(public_video_count(&json!({"statistics":{}})),None);
         assert_eq!(public_video_count(&json!({"statistics":{"videoCount":"unknown"}})),None);
     }
+    #[test]
+    fn start_from_video_uses_publication_order_and_applies_to_later_pages_once() {
+        let db=media_hub_library::Library::open(":memory:").unwrap();
+        let profile=db.profile("portal","one").unwrap();
+        let other=db.profile("portal","two").unwrap();
+        let channel="UC1234567890123456789012";
+        let upload=|id:&str,date:&str|json!({"id":id,"published":date,"channel_id":channel});
+        let target="bbbbbbbbbbb";
+        let rows=vec![upload("ccccccccccc","2025-01-02"),upload("aaaaaaaaaaa","2025-01-03"),
+            upload(target,"2025-01-02"),json!({"id":"ddddddddddd","published":"2025-01-01","channel_id":"other"})];
+        db.set_preference(profile,WATCHED_KEY,&json!([target,"aaaaaaaaaaa","ddddddddddd"]).to_string()).unwrap();
+        db.set_preference(profile,QUEUE_KEY,&queue_json(&[Queued{id:"ccccccccccc".into(),added:epoch()}])).unwrap();
+        assert!(apply_video_starts(&db,profile,&rows,Some(("other",target))).unwrap().is_none());
+        let (mut watched,starts)=apply_video_starts(&db,profile,&rows,Some((channel,target))).unwrap().unwrap();
+        assert_eq!(watched,HashSet::from(["ccccccccccc".into(),"ddddddddddd".into()]));
+        assert!(read_ids(db.preference(profile,TRACKED_KEY).unwrap()).contains(channel));
+        assert!(read_queue(db.preference(profile,QUEUE_KEY).unwrap(),epoch()).is_empty());
+        assert!(db.preference(profile,PLAYED_KEY).unwrap().is_none());
+        assert!(db.preference(other,STARTS_KEY).unwrap().is_none());
+        assert!(starts[channel].pending(&watched));
+        watched.remove("ccccccccccc");
+        watched.insert(target.into());
+        assert!(!starts[channel].pending(&watched));
+        db.set_preference(profile,WATCHED_KEY,&json!(watched).to_string()).unwrap();
+        let (updated,_)=apply_video_starts(&db,profile,&[rows[0].clone(),rows[2].clone(),
+            upload("eeeeeeeeeee","2025-01-01"),upload("fffffffffff","2025-01-04")],None).unwrap().unwrap();
+        watched.insert("eeeeeeeeeee".into());
+        assert_eq!(updated,watched);
+        let (reset,_)=apply_video_starts(&db,profile,&rows,Some((channel,"aaaaaaaaaaa"))).unwrap().unwrap();
+        assert!(reset.contains(target) && reset.contains("ccccccccccc"));
+    }
+
     #[test]
     fn profile_flags_and_upload_dates() {
         let ids = read_ids(Some(r#"["abcdefghijk","zzzzzzzzzzz"]"#.into()));

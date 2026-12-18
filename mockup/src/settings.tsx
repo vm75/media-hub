@@ -3,7 +3,7 @@ import { Edit3, MoreHorizontal, Trash2 } from 'lucide-react';
 import { getMedia, groups, sections, type Section } from './catalog';
 import { matches, type Modal, useSession } from './session';
 import { emptyProfile, toggle, type DownloadStatus, type Portal } from './store';
-import { Button, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs } from './ui';
+import { Button, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Filter, Heading, IconButton, MaterialIcon, Meter, Row, Tabs, useIsMobile } from './ui';
 
 export function ManageCategories() {
   const { profile, updateProfile } = useSession();
@@ -205,13 +205,23 @@ function PortalCredentials() {
 
 const statusTabs = ['All', 'Active', 'Completed', 'Queued', 'Failed / paused'];
 export function Downloads() {
+  const isMobile = useIsMobile();
   const { state, setState, start } = useSession();
   const [tab, setTab] = useState('All');
   const items = state.downloads.filter(item => tab === 'All' || (tab === 'Active' ? item.status === 'Downloading' : tab === 'Failed / paused' ? ['Failed', 'Paused'].includes(item.status) : item.status === tab));
   const next: Partial<Record<DownloadStatus, DownloadStatus>> = { Downloading: 'Paused', Failed: 'Downloading', Paused: 'Downloading' };
-  return <div className="downloads-page"><Heading title="Downloads" subtitle="Downloads are saved on the media server and available on your devices." />
-    <div className="panel storage"><header><strong>Server storage</strong><strong>240 GB free of 1 TB</strong></header><Meter value={.76} /><small>Server volume · Shared library</small></div>
-    <Tabs options={statusTabs.map((name, index): [string, string] => [name, index === 4 ? name : `${name} (${state.downloads.filter(item => index === 0 || item.status === (index === 1 ? 'Downloading' : name)).length})`])} value={tab} change={setTab} />
+  const tabOptions = statusTabs.map((name, index): [string, string] => [name, index === 4 ? name : `${name} (${state.downloads.filter(item => index === 0 || item.status === (index === 1 ? 'Downloading' : name)).length})`]);
+  return <div className="downloads-page"><Heading title="Downloads" subtitle="Downloads are saved on the media server and available on your devices." hideSubtitleOnMobile />
+    {isMobile
+      ? <div className="panel downloads-mobile-top">
+          <div className="downloads-mobile-usage">
+            <span>240 GB free of 1 TB</span>
+            <Meter value={.76} />
+          </div>
+          <Tabs options={tabOptions} value={tab} change={setTab} label="Filter downloads" />
+        </div>
+      : <><div className="panel storage"><header><strong>Server storage</strong><strong>240 GB free of 1 TB</strong></header><Meter value={.76} /><small>Server volume · Shared library</small></div>
+        <Tabs options={tabOptions} value={tab} change={setTab} label="Filter downloads" /></>}
     <div className="panel download-list">{items.length ? items.map(item => <div className="download-row" key={item.id}>
       <span className="download-icon">{item.id.startsWith('recording-') ? <RecordGlyph /> : <DownloadGlyph />}</span><div><strong>{getMedia(item.mediaId).title}</strong><small>{item.detail}</small></div>
       <div><span className="accent">{item.id.startsWith('recording-') && item.status === 'Downloading' ? 'Recording' : item.status}</span><Meter value={item.percent / 100} /><small>{item.size}</small></div>
