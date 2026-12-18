@@ -256,7 +256,14 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'history') {
         const view = url.searchParams.get('view');
-        data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
+        data = view === 'resume' && !watchedMovie ? [
+            { item: movie(), episode: null },
+            ...(localStorage.getItem('test-resume-series') ? [{
+              ...historyEpisode(),
+              item: { ...historyEpisode().item, title: 'Authorized test series · Episode 1', position: 43,
+                artwork: 'https://media.example.test/series.png' },
+            }] : []),
+          ]
           : view === 'next' && !watchNextHidden && !watchedEpisode && !localStorage.getItem('test-scoped-jump') ? [historyEpisode()]
           : view === 'next' && !watchNextHidden && (localStorage.getItem('test-watch-next-two') || localStorage.getItem('test-scoped-jump')) && !watchedNextEpisode ? [historyEpisode(true)]
           : view === 'live' && !liveHistoryCleared && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
@@ -3033,4 +3040,21 @@ test('watch history requests one server-side page and filters on the server', as
   await page.getByRole('button',{name:'Live TV',exact:true}).click();
   await expect(rows).toHaveCount(2);
   await expect(rows.first()).toContainText('History 0');
+});
+
+test('Continue Watching renders show artwork through Android artwork endpoint', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-resume-series', '1'));
+  await page.route('**/artwork?*', async route => {
+    const requested = new URL(route.request().url());
+    expect(requested.searchParams.get('grant')).toBe('grant');
+    await route.fulfill({ contentType: 'image/png', body: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8XcAAAAASUVORK5CYII=', 'base64') });
+  });
+  await page.goto('/');
+  const showCard = page.getByRole('region', { name: 'Continue Watching' })
+    .getByRole('button', { name: /Authorized test series/ });
+  const img = showCard.locator('img.thumbnail');
+  await expect(img).toHaveAttribute('src', /url=https%3A%2F%2Fmedia\.example\.test%2Fseries\.png/);
+  await expect(img).toHaveClass(/is-loaded/);
+  await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
 });
