@@ -8,9 +8,8 @@ import { Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
-import { Button, DownloadGlyph, IconButton, MaterialIcon } from './ui';
+import { Button, DownloadGlyph, IconButton, MaterialIcon, SidebarBrand } from './ui';
 import { Pair, YouTube } from './youtube';
-import logoUrl from './logo.png';
 import { version } from '../package.json';
 import './styles.css';
 
@@ -29,10 +28,11 @@ function pathFromHash() {
   });
 }
 
-function Sidebar({ active }: { active: string }) {
+function Sidebar({ active, routeKey }: { active: string; routeKey: string }) {
   const { state, profile, setState, go } = useSession();
   const [expanded, setExpanded] = useState(false);
   const [mobile, setMobile] = useState(false);
+  useEffect(() => { setMobile(false); setExpanded(false); }, [routeKey]);
   const profileButton = useRef<HTMLButtonElement>(null);
   const profileMenu = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -55,11 +55,17 @@ function Sidebar({ active }: { active: string }) {
       trigger.focus({ preventScroll: true });
     };
   }, [expanded]);
+  const mobileTitle = ({
+    home: 'Home', live: 'Live TV', catchup: 'Live TV / Catch-up', movies: 'Movies', series: 'TV Shows',
+    youtube: 'YouTube', pair: 'Connect YouTube', search: 'Search', favorites: 'Favorites', history: 'Watch History',
+    downloads: 'Downloads', settings: 'Settings', profiles: 'Settings', portals: 'Settings', categories: 'Settings',
+  } as Record<string, string>)[active] ?? 'Home';
+  const mobileTitleFallback = mobileTitle === 'Live TV / Catch-up' ? 'Catch-up' : undefined;
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside data-feature="home" className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
-    <div className="sidebar-brand"><img className="brand-logo" src={logoUrl} alt="" /><strong>Media Hub</strong>
+    <SidebarBrand mobileTitle={mobileTitle} mobileTitleFallback={mobileTitleFallback}>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
-    </div>
+    </SidebarBrand>
     <div className="sidebar-body"><div className="profile-control">
       <Button ref={profileButton} aria-haspopup="dialog" aria-expanded={expanded} onClick={() => setExpanded(true)}><span className="avatar" aria-hidden="true"><User /></span><strong>{profile.name}</strong><ChevronDown /></Button>
       {expanded && <dialog ref={profileMenu} className="profile-popover panel" aria-label="Profile menu"
@@ -210,7 +216,7 @@ function App() {
     case 'home': content = <Home />; break;
     case 'live': content = <Live focusChannels={previousPage.current === 'catchup' && !document.activeElement?.closest('.sidebar nav')} />; break;
     case 'catchup': content = <Catchup />; break;
-    case 'movies': case 'series': content = route[1] ? <Details key={route[1]} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
+    case 'movies': case 'series': content = route[1] ? <Details key={route.slice(1, 4).join('/')} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
     case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favorites' : 'Watch History'} />; break;
     case 'categories': content = <ManageCategories />; break;
     case 'profiles': case 'portals': case 'settings': content = <SettingsPage />; break;
@@ -224,7 +230,7 @@ function App() {
   const active = ({ video: page === 'video' && getMedia(route[1]).kind === 'Movies' ? 'movies' : 'series', 'catch-player': 'live', 'youtube-player': 'youtube', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   return <SessionContext.Provider value={{ route, go, state, setState, profile, updateProfile, favorite, visible, open, start, download, setModal }}>
     <div data-feature={active === 'catchup' ? 'live' : active}>
-    {player ? content : <div className={`shell page-${page}`}><Sidebar active={active} /><main id="content">{content}</main></div>}
+    {player ? content : <div className={`shell page-${page}`}><Sidebar active={active} routeKey={route.join('/')} /><main id="content">{content}</main></div>}
     {modal && <ModalView key={JSON.stringify(modal)} modal={modal} />}
     {notice && <div className="toast" role="status">{notice}<Button onClick={() => { setNotice(''); go('downloads'); }}>Downloads</Button></div>}
     </div>

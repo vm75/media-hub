@@ -1,8 +1,9 @@
-import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 import type { PlayerState } from './contracts';
+import { isTv } from './platform';
 import { version } from '../package.json';
 import logoUrl from './logo.png';
 
@@ -14,10 +15,63 @@ export function PlaybackProgress({ state }: { state: PlayerState }) {
   return <div className="tv-status" role="status">{label}</div>;
 }
 
-export function SidebarBrand({ children }: { children?: ReactNode }) {
+const mobileMediaQuery = '(max-width: 650px)';
+
+function subscribeMobile(listener: () => void) {
+  if (typeof window === 'undefined' || !window.matchMedia) return () => {};
+  const media = window.matchMedia(mobileMediaQuery);
+  media.addEventListener('change', listener);
+  return () => media.removeEventListener('change', listener);
+}
+
+function getMobileSnapshot() {
+  if (isTv || document.documentElement.classList.contains('tv')) return false;
+  return typeof window !== 'undefined' && !!window.matchMedia?.(mobileMediaQuery).matches;
+}
+
+/** Reports whether the current browser viewport is in compact mobile mode. */
+export function useIsMobile() {
+  return useSyncExternalStore(subscribeMobile, getMobileSnapshot, () => false);
+}
+
+function MobileHeaderTitle({ title, fallback }: { title: string; fallback?: string }) {
+  const hostRef = useRef<HTMLHeadingElement>(null);
+  const measureRef = useRef<HTMLSpanElement>(null);
+  const [fits, setFits] = useState(true);
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    const measure = measureRef.current;
+    if (!fallback || !host || !measure) {
+      setFits(true);
+      return;
+    }
+    const update = () => {
+      const style = getComputedStyle(host);
+      const pad = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      const available = host.clientWidth - pad;
+      setFits(measure.scrollWidth <= available + 0.5);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [title, fallback]);
+  const text = !fits && fallback ? fallback : title;
+  return <>
+    <h1 ref={hostRef} className="mobile-page-title" title={text}>{text}</h1>
+    {fallback && <span className="measure-clip" aria-hidden="true">
+      <span ref={measureRef} className="mobile-page-title-measure">{title}</span>
+    </span>}
+  </>;
+}
+
+export function SidebarBrand({ children, mobileTitle, mobileTitleFallback }: { children?: ReactNode; mobileTitle?: string; mobileTitleFallback?: string }) {
+  const isMobile = useIsMobile();
   return <div className="sidebar-brand">
     <img className="brand-logo" src={logoUrl} alt="" />
     <div className="brand-title"><strong>Media Hub</strong><small className="brand-version">v{version}</small></div>
+    {isMobile && mobileTitle && <MobileHeaderTitle title={mobileTitle} fallback={mobileTitleFallback} />}
     {children}
   </div>;
 }
@@ -27,6 +81,11 @@ export function Button({ primary, selectOnFocus, ...props }: ButtonHTMLAttribute
     if (props['aria-disabled'] === true || props['aria-disabled'] === 'true') { event.preventDefault(); return; }
     props.onClick?.(event);
   }} className={`button ${primary ? 'selected' : ''} ${props.className ?? ''}`} />;
+}
+
+export function HoldButton({ onHold, onClick, ...props }: Parameters<typeof Button>[0] & { onHold?: () => void }) {
+  const handlers = useHoldAction(onClick, onHold);
+  return <Button {...props} {...handlers} />;
 }
 
 export function IconButton({ label, children, ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { label: string; ref?: Ref<HTMLButtonElement> }) {
@@ -63,22 +122,182 @@ export function RecordGlyph() { return <svg className="material-icon recording-g
 export function StopRecordingGlyph() { return <svg className="material-icon recording-glyph" data-icon="stop-recording" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="5" y="5" width="14" height="14" rx="1" fill="#ef5350" /></svg>; }
 export function WatchNextGlyph() { return <MaterialIcon name="playlist_add" />; }
 
-export function Filter({ label, value, change }: { label: string; value: string; change: (value: string) => void }) {
-  return <label className="filter"><Search size={16} /><input aria-label={label.replace(/…|\.\.\./g, '')} type="search" placeholder={label} value={value} onChange={event => change(event.target.value)} /></label>;
+export function Filter({ label, value, change, autoFocus, onClose }: {
+  label: string; value: string; change: (value: string) => void; autoFocus?: boolean; onClose?: () => void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (autoFocus) inputRef.current?.focus();
+  }, [autoFocus]);
+  return <div className="filter">
+    <label className="filter-field"><Search size={16} /><input ref={inputRef} aria-label={label.replace(/…|\.\.\./g, '')} type="search" placeholder={label}
+      value={value} onChange={event => change(event.target.value)}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && onClose) {
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }
+      }} /></label>
+    {onClose && <IconButton className="filter-close" label="Close search" onClick={onClose}><X size={16} /></IconButton>}
+  </div>;
 }
 
-export function Heading({ title, children, back, subtitle, browseToolbar }: { title: string; children?: ReactNode; back?: () => void; subtitle?: string; browseToolbar?: boolean | 'results' | 'heading' }) {
+export function Heading({ title, children, back, subtitle, browseToolbar, hideSubtitleOnMobile }: {
+  title: string; children?: ReactNode; back?: () => void; subtitle?: string; browseToolbar?: boolean | 'results' | 'heading'; hideSubtitleOnMobile?: boolean;
+}) {
+  const isMobile = useIsMobile();
+  const visibleSubtitle = isMobile && hideSubtitleOnMobile ? undefined : subtitle;
+  if (isMobile && !back && !visibleSubtitle && !children) return null;
+  const toolsAttr = browseToolbar === true ? '' : browseToolbar === 'results' ? 'results' : undefined;
+  if (isMobile) {
+    return <header className={`heading ${back ? 'with-back mobile-back-only' : 'mobile-tools-only'}`} data-browse-toolbar={browseToolbar === 'heading' ? '' : undefined}>
+      {(back || visibleSubtitle) && <div>
+        {back && <Button className="mobile-back-button" aria-label="Back" onClick={back}><ChevronLeft />Back</Button>}
+        {visibleSubtitle && <p className="muted">{visibleSubtitle}</p>}
+      </div>}
+      {children && <div className="tools" data-browse-toolbar={toolsAttr}>{children}</div>}
+    </header>;
+  }
   return <header className={`heading ${back ? 'with-back' : ''}`} data-browse-toolbar={browseToolbar === 'heading' ? '' : undefined}><div>
     <h1>{back && <IconButton label="Back" onClick={back}><ChevronLeft /></IconButton>}{title}</h1>
-    {subtitle && <p className="muted">{subtitle}</p>}
-  </div>{children && <div className="tools" data-browse-toolbar={browseToolbar === true ? '' : browseToolbar === 'results' ? 'results' : undefined}>{children}</div>}</header>;
+    {visibleSubtitle && <p className="muted">{visibleSubtitle}</p>}
+  </div>{children && <div className="tools" data-browse-toolbar={toolsAttr}>{children}</div>}</header>;
 }
 
-export function Tabs({ options, value, change }: { options: readonly (string | [string, string])[]; value: string; change: (value: string) => void }) {
-  return <div className="tabs">{options.map(option => {
-    const [key, label] = typeof option === 'string' ? [option, option] : option;
-    return <Button selectOnFocus key={key} primary={value === key} aria-pressed={value === key} onClick={() => { if (value !== key) change(key); }}>{label}</Button>;
-  })}</div>;
+/** Responsive tab bar that fits on one row or switches to a dropdown select on narrow screens. */
+export function Tabs({ options, value, change, label = 'Filter view', forceDropdownOnMobile = false }: {
+  options: readonly (string | [string, string])[]; value: string; change: (value: string) => void; label?: string; forceDropdownOnMobile?: boolean;
+}) {
+  const isMobile = useIsMobile();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [fitsRow, setFitsRow] = useState(true);
+  const normalized = options.map(option => (typeof option === 'string' ? [option, option] : option) as [string, string]);
+  const signature = normalized.map(([key, text]) => `${key}:${text}`).join('|');
+
+  useLayoutEffect(() => {
+    if (!isMobile || forceDropdownOnMobile) {
+      setFitsRow(false);
+      return;
+    }
+    const host = hostRef.current;
+    const measure = measureRef.current;
+    if (!host || !measure) return;
+    const update = () => setFitsRow(measure.scrollWidth <= host.clientWidth + 0.5);
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [isMobile, forceDropdownOnMobile, signature]);
+
+  if (!isMobile) {
+    return <div className="tabs">{normalized.map(([key, text]) =>
+      <Button selectOnFocus key={key} primary={value === key} aria-pressed={value === key} onClick={() => { if (value !== key) change(key); }}>{text}</Button>
+    )}</div>;
+  }
+
+  return <div ref={hostRef} className={`tabs-responsive ${!forceDropdownOnMobile && fitsRow ? 'fits-row' : 'uses-dropdown'}`}>
+    {!forceDropdownOnMobile && <div className="measure-clip" aria-hidden="true">
+      <div ref={measureRef} className="tabs tabs-single-row tabs-measure">
+        {normalized.map(([key, text]) => <span key={key} className="button">{text}</span>)}
+      </div>
+    </div>}
+    {!forceDropdownOnMobile && fitsRow
+      ? <div className="tabs tabs-single-row">{normalized.map(([key, text]) =>
+        <Button selectOnFocus key={key} primary={value === key} aria-pressed={value === key} onClick={() => { if (value !== key) change(key); }}>{text}</Button>
+      )}</div>
+      : <select className="tabs-select" aria-label={label} value={value} onChange={event => { if (event.target.value !== value) change(event.target.value); }}>
+        {normalized.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
+      </select>}
+  </div>;
+}
+
+function fitDateWindow(widths: number[], current: number, available: number, gap: number): [number, number] {
+  if (!widths.length) return [0, -1];
+  const safe = Math.max(0, Math.min(current, widths.length - 1));
+  let start = safe;
+  let end = safe;
+  let used = widths[safe];
+  let preferRight = true;
+  while (true) {
+    const canLeft = start > 0 && used + gap + widths[start - 1] <= available;
+    const canRight = end < widths.length - 1 && used + gap + widths[end + 1] <= available;
+    if (!canLeft && !canRight) break;
+    if ((preferRight && canRight) || !canLeft) {
+      end += 1;
+      used += gap + widths[end];
+      preferRight = false;
+    } else {
+      start -= 1;
+      used += gap + widths[start];
+      preferRight = true;
+    }
+  }
+  return [start, end];
+}
+
+export interface CatchupDayItem {
+  key: string;
+  short: string;
+  focusId?: string;
+}
+
+/** Single-row catch-up day strip on mobile that slices days dynamically around the active day. */
+export function CatchupDates({ days, currentDay, onSelect, toolbarAttr }: {
+  days: readonly CatchupDayItem[]; currentDay: number; onSelect: (index: number) => void; toolbarAttr?: 'results';
+}) {
+  const isMobile = useIsMobile();
+  const hostRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
+  const [range, setRange] = useState<[number, number]>([0, Math.max(0, days.length - 1)]);
+  const signature = days.map(day => `${day.key}:${day.short}`).join('|');
+
+  useLayoutEffect(() => {
+    if (!isMobile) {
+      setRange([0, Math.max(0, days.length - 1)]);
+      return;
+    }
+    const host = hostRef.current;
+    const measure = measureRef.current;
+    if (!host || !measure) return;
+    const update = () => {
+      const style = getComputedStyle(host);
+      const gap = parseFloat(style.columnGap || style.gap) || 6;
+      const children = Array.from(measure.children) as HTMLElement[];
+      if (children.length < 3) return;
+      const prevWidth = children[0].getBoundingClientRect().width;
+      const nextWidth = children[children.length - 1].getBoundingClientRect().width;
+      const dayWidths = children.slice(1, -1).map(child => child.getBoundingClientRect().width);
+      const available = host.clientWidth - prevWidth - nextWidth - gap * 2;
+      setRange(fitDateWindow(dayWidths, currentDay, available, gap));
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(update);
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [isMobile, currentDay, signature]);
+
+  const [start, end] = isMobile ? range : [0, Math.max(0, days.length - 1)];
+  const visible = days.slice(start, end + 1);
+  return <div ref={hostRef} className={`dates ${isMobile ? 'dates-mobile' : ''}`} data-browse-toolbar={toolbarAttr}>
+    {isMobile && <div className="measure-clip" aria-hidden="true">
+      <div ref={measureRef} className="dates-measure">
+        <span className="button icon-button"><ChevronLeft /></span>
+        {days.map(entry => <span key={entry.key} className="button">{entry.short}</span>)}
+        <span className="button icon-button"><ChevronRight /></span>
+      </div>
+    </div>}
+    <IconButton label="Previous day" disabled={currentDay <= 0} onClick={() => onSelect(Math.max(0, currentDay - 1))}><ChevronLeft /></IconButton>
+    {visible.map((entry, offset) => {
+      const index = start + offset;
+      return <Button selectOnFocus key={entry.key} data-focus-id={entry.focusId} primary={index === currentDay} aria-pressed={index === currentDay}
+        onClick={() => onSelect(index)}>{entry.short}</Button>;
+    })}
+    <IconButton label="Next day" disabled={currentDay >= days.length - 1} onClick={() => onSelect(Math.min(days.length - 1, currentDay + 1))}><ChevronRight /></IconButton>
+  </div>;
 }
 
 export function Meter({ value }: { value: number }) {

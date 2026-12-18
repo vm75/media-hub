@@ -1074,11 +1074,27 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
         if !changed { return Err(Error::missing()); }
         return Ok(Json(json!({"updated": true})));
     }
-    let start=matches!(input,Mark::StartFrom{..});
+    if let Mark::StartFrom{id,season,episode}=input {
+        if !identifier(&id) || !identifier(&season) || !identifier(&episode) {return Err(Error::invalid());}
+        let profile=grant.catalog_profile();
+        let target=app.store.run(move |db| {
+            let Some(row)=db.entry(profile,"series",&id)? else {return Ok::<_,rusqlite::Error>(None);};
+            let series=crate::media::series_id(&row);
+            if !db.start_from(profile,&series,&season,&episode)? {
+                return Ok(None);
+            }
+            let complete=db.series_complete(profile,&series)?;
+            Ok(Some((id,series,complete)))
+        }).await.map_err(|_|Error::internal())?;
+        let Some((id,series,complete))=target else {return Err(Error::missing());};
+        app.events.publish_item(grant.account.clone(),grant.profile,"watch","series",id);
+        if !complete {
+            tokio::spawn(crate::media::fill_missing_seasons(app,grant,series));
+        }
+        return Ok(Json(json!({"updated":true})));
+    }
     let dismiss=matches!(input,Mark::Dismiss{..});
     let (id, is_series, season, episode, watched) = match input {
-        Mark::StartFrom{id,season,episode} if identifier(&season) && identifier(&episode) =>
-            (id,true,Some(season),Some(episode),false),
         Mark::Dismiss{id,season:None,episode:None} => (id,false,None,None,false),
         Mark::Dismiss{id,season:Some(season),episode:Some(episode)} if identifier(&season) && identifier(&episode) =>
             (id,true,Some(season),Some(episode),false),
@@ -1096,11 +1112,6 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
         if is_series {
             let Some(series) = db.entry(grant.catalog_profile(), "series", &id)? else { return Ok(false); };
             let series = crate::media::series_id(&series);
-            if start {
-                if !db.start_from(grant.catalog_profile(),&series,season.as_deref().unwrap(),episode.as_deref().unwrap())? {return Ok(false);}
-                events.publish_item(grant.account,grant.profile,"watch","series",id);
-                return Ok(true);
-            }
             let status = db.series_status(grant.catalog_profile(), &series)?;
             if let Some(episode) = episode {
                 let Some(row) = status.episodes.into_iter().find(|row|

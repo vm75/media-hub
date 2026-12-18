@@ -7,7 +7,7 @@ import { isTv, usePlayback } from './platform';
 import { createSegmentSkipper, normalizeSegments } from './segments';
 import { Categories, useBrowse } from './library';
 import { matches, useSession } from './session';
-import { Artwork, Button, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, MaterialIcon, Meter, PlaybackProgress, Row } from './ui';
+import { Artwork, Button, CatchupDates, DownloadGlyph, Empty, Favorite, Filter, Heading, IconButton, MaterialIcon, Meter, PlaybackProgress, Row } from './ui';
 
 function fullscreen(element: HTMLElement | null) {
   if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
@@ -130,10 +130,7 @@ export function Catchup() {
       <Filter label="Filter channels..." value={text} change={setText} />
       {available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => go(`catchup/${item.id}`, isDirectionalSelection())} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}
     </aside><section className="panel guide"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
-      <div className="dates"><IconButton label="Previous day" disabled={day === 0} onClick={() => setDay(day - 1)}><ChevronLeft /></IconButton>
-        {dates.map((date, index) => <Button selectOnFocus key={date} primary={index === day} aria-pressed={index === day} onClick={() => setDay(index)}>{date}</Button>)}
-        <IconButton label="Next day" disabled={day === dates.length - 1} onClick={() => setDay(day + 1)}><ChevronRight /></IconButton>
-      </div>
+      <CatchupDates days={dates.map(date => ({ key: date, short: date }))} currentDay={day} onSelect={setDay} />
       <h3>{['Wednesday, Dec 2', 'Thursday, Dec 3', 'Friday, Dec 4', 'Saturday, Dec 5', 'Sunday, Dec 6', 'Monday, Dec 7', 'Today'][day]} · Recorded programs</h3>
       {recorded.map((title, index) => <div className="catchup-program" key={title}>
         <button className={`program ${index === 3 && day === 5 ? 'selected' : ''}`} aria-label={`Watch ${title}`} title={`Watch ${title}`}

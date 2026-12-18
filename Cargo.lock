@@ -710,7 +710,7 @@ checksum = "ae960838283323069879657ca3de837e9f7bbb4c7bf6ea7f1b290d5e9476d2e0"
 
 [[package]]
 name = "media-hub-core"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -726,7 +726,7 @@ dependencies = [
 
 [[package]]
 name = "media-hub-library"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "media-hub-providers"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "getrandom 0.4.3",
  "httpdate",
@@ -752,7 +752,7 @@ dependencies = [
 
 [[package]]
 name = "media-hub-server"
-version = "0.2.6"
+version = "0.2.7"
 dependencies = [
  "axum",
  "base64 0.22.1",

@@ -52,6 +52,7 @@ test('production server compact catalog stays usable while an unrelated provider
     await page.keyboard.press('End');
     await expect(last).toBeFocused();
     expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
+    await page.getByRole('button',{name:'Filter movies',exact:true}).click();
     await page.getByRole('searchbox',{name:'Filter movies'}).fill('5999');
     await expect(last).toBeVisible();
     await expect(grid.locator('.card-link')).toHaveCount(1);

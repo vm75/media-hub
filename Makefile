@@ -1,4 +1,4 @@
-.PHONY: test-python test-p0 test-remote run-tui run-mock run-server test regression apk-dev apk-install apk-release apk-emulator apk-emulator-install
+.PHONY: test-python test-p0 test-remote run-tui run-mock run-server run-server-dev test regression apk-dev apk-install apk-release apk-emulator apk-emulator-install
 
 DEV_APK := apps/android-tv/app/build/outputs/apk/debug/app-debug.apk
 APK_INSTALL_SERIAL := $(or $(strip $(DEVICE_ID)),$(strip $(DEVICE_SERIAL)))
@@ -18,6 +18,9 @@ MEDIA_HUB_CONFIG ?= $(HOME)/.config/media-hub/server.json
 run-server:
 	npm --prefix apps/web-ui run build:browser
 	cargo run --locked -p media-hub-server -- "$(MEDIA_HUB_CONFIG)"
+
+run-server-dev:
+	node apps/web-ui/run-server-dev.mjs "$(MEDIA_HUB_CONFIG)"
 
 test:
 	cargo test --locked --workspace

@@ -244,6 +244,11 @@ export function useDirectionalFocus() {
       const axis = axes[event.key as keyof typeof axes];
       if (!(active instanceof HTMLElement)) return;
 
+      if (axis?.[1] && dialog?.classList.contains('title-info')) {
+        event.preventDefault();
+        dialog.scrollBy({ top: axis[1] * dialog.clientHeight * 0.65 });
+        return;
+      }
       const overlay = active.closest<HTMLElement>('.player-overlay');
       if (axis && overlay) {
         const [horizontal, vertical] = axis;
@@ -471,7 +476,7 @@ export function useDirectionalFocus() {
         const actionButtons = actionBar ? controls(actionBar) : [];
         const movieDetails = document.querySelector('.detail-hero.movie-hero');
         const showEpisodeLayout = document.querySelector('.episode-layout');
-        const backToShows = document.querySelector<HTMLElement>('.heading.with-back .icon-button');
+        const backToShows = document.querySelector<HTMLElement>('.heading.with-back :is(.icon-button, .mobile-back-button)');
         const detailControls = controls(episodeLayout ?? document);
         const season = detailControls.find(element => element.matches('.season-list [aria-pressed="true"]'));
         const firstEpisode = detailControls.find(element => element.matches('.episode-list :is(.row-main, .episode > button:first-child)'));

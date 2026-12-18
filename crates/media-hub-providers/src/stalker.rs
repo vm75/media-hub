@@ -158,6 +158,16 @@ impl OrderedPages {
     fn next(&self) -> usize { self.page + 1 }
 
     fn accept(&mut self, data: Page, visit: impl FnOnce(&[Value]) -> Result<()>) -> Result<bool> {
+        let complete=self.validate_page(&data)?;
+        if complete && self.total.is_some_and(|n| n != self.count) {
+            return Err(Error::Response("incomplete ordered list"));
+        }
+        visit(&data.rows)?;
+        self.previous = data.rows;
+        Ok(complete)
+    }
+
+    fn validate_page(&mut self, data:&Page) -> Result<bool> {
         self.page += 1;
         if self.page == 1 {
             self.total = data.reported_total;
@@ -169,12 +179,9 @@ impl OrderedPages {
             || (data.rows.is_empty() && (self.page > 1 || self.total.is_some_and(|n| n > 0)))
             || (self.page > 1 && data.rows == self.previous)
             || data.reported_total.zip(self.total).is_some_and(|(current, first)| current != first)
-            || (complete && self.total.is_some_and(|n| n != self.count))
         {
             return Err(Error::Response("incomplete ordered list"));
         }
-        visit(&data.rows)?;
-        self.previous = data.rows;
         Ok(complete)
     }
 }
@@ -293,18 +300,30 @@ impl SeriesPages {
         else if data.page_size != self.page_size && !(page == self.pages.pages && data.rows.len() == data.page_size && data.page_size < self.page_size) {
             return Err(Error::Response("series page size changed"));
         }
-        let mut batch = Vec::new();
-        let complete = self.pages.accept(data, |rows| {
-            batch.extend(rows.iter().filter_map(|row| series_entry(row, episode)));
-            Ok(())
-        })?;
+        let complete = self.pages.validate_page(&data)?;
+        let batch = data.rows.iter().filter_map(|row| series_entry(row, episode)).collect();
+        self.pages.previous = data.rows;
         self.batches.insert(page, batch);
         self.observed_page = (!(self.newest_first && page == 1 && !complete)).then_some(page);
         if !complete { return Ok(None); }
         let mut seen = HashSet::new();
         // Commit in canonical provider order, never in network fetch order.
         let batches = std::mem::take(&mut self.batches);
-        let entries = batches.into_values().flatten().filter(|entry| seen.insert(entry.id.clone())).collect();
+        let entries:Vec<_> = batches.into_values().flatten().filter(|entry| seen.insert(entry.id.clone())).collect();
+        if let Some(total)=self.pages.total.filter(|&n| n!=self.pages.count) {
+            // Some portals report the highest episode number as total_items
+            // even when episodes are unavailable. Require a complete numbered
+            // span and reject unparseable, duplicate or truncated responses.
+            let mut previous=0;
+            let numbered=episode && entries.len()==self.pages.count && entries.len()<total
+                && entries.iter().enumerate().all(|(i,e)| {
+                    let Some(n)=e.number.as_deref().and_then(|v|v.parse::<usize>().ok()) else {return false;};
+                    if n<=previous || (i==0 && n!=1) {return false;}
+                    previous=n;
+                    true
+                });
+            if !numbered || previous!=total {return Err(Error::Response("incomplete ordered list"));}
+        }
         let newest_first = self.newest_first;
         *self = Self::with_order(newest_first);
         Ok(Some(entries))
@@ -328,6 +347,21 @@ mod series_order_tests {
                 serde_json::json!({"id":id,"episode_id":id,"name":format!("Episode {id}"),"is_episode":true})
             }).collect(),
             total_items: 8, page_size: 2, reported_total: Some(8),
+        }
+    }
+
+    #[test]
+    fn sparse_episodes_must_reach_the_advertised_last_number() {
+        for (numbers,valid) in [([1,3,4],true),([1,2,3],false),([1,1,4],false),([2,3,4],false)] {
+            let mut pages=SeriesPages::default();
+            for (index,batch) in numbers.chunks(2).enumerate() {
+                let rows=batch.iter().enumerate().map(|(i,n)|serde_json::json!({
+                    "episode_id":index*2+i+1,"series_number":n.to_string()
+                })).collect();
+                let result=pages.accept_page(Page{rows,total_items:4,page_size:2,reported_total:Some(4)},true);
+                if index==0 {assert!(result.unwrap().is_none());}
+                else {assert_eq!(matches!(result,Ok(Some(_))),valid);}
+            }
         }
     }
 

@@ -272,8 +272,8 @@ export class ServerApi {
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
   youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
-  async changeYouTubeWatchNext(id: string, action: 'hide' | 'add') {
-    const result = await this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action});
+  async changeYouTubeWatchNext(id: string, action: 'hide' | 'add' | 'startfrom', video?: string) {
+    const result = await this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action, video});
     this.invalidate('youtube');
     return result;
   }

@@ -12,6 +12,7 @@ export interface Profile {
   excluded: Record<Section, string[]>;
   channelFavorites: string[];
   youtubeHiddenChannels?: string[];
+  youtubeStarts?: Record<string, string>;
   adultUnlocked?: boolean;
 }
 export type DownloadStatus = 'Downloading' | 'Completed' | 'Queued' | 'Failed' | 'Paused';

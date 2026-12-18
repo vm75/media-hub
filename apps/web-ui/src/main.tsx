@@ -41,11 +41,18 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
     setMobile(false);
     profileButton.current?.focus();
   });
+  useEffect(() => { setMobile(false); setExpanded(false); }, [page]);
   const compact = ['home', 'live', 'catchup'].includes(page);
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
+  const mobileTitle = ({
+    home: 'Home', live: 'Live TV', catchup: 'Live TV / Catch-up', movies: 'Movies', series: 'TV Shows',
+    youtube: 'YouTube', pair: 'Connect YouTube', search: 'Search', favorites: 'Favorites', history: 'Watch History',
+    downloads: 'Downloads', settings: 'Settings', profiles: 'Profiles', portals: 'Portals', categories: 'Categories',
+  } as Record<string, string>)[page] ?? 'Home';
+  const mobileTitleFallback = mobileTitle === 'Live TV / Catch-up' ? 'Catch-up' : undefined;
   const visit = (path: string) => { setMobile(false); setExpanded(false); go(path); };
   return <aside className={`sidebar ${mobile ? 'mobile-open' : ''}`}>
-    <SidebarBrand>
+    <SidebarBrand mobileTitle={mobileTitle} mobileTitleFallback={mobileTitleFallback}>
       <IconButton label={mobile ? 'Close navigation' : 'Open navigation'} className="mobile-menu" aria-expanded={mobile} onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</IconButton>
     </SidebarBrand>
     <div className="sidebar-body"><div className="profile-control">

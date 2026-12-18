@@ -32,6 +32,7 @@ test.beforeEach(async ({ page }) => {
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false, watchedNextEpisode = false;
     let watchNextHidden = false;
+    let scopedSeasonsLoaded = false, scopedEpisodeLoaded = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: watchedMovie, favorite,
       artwork: 'https://media.example.test/movie.png' });
     const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
@@ -256,8 +257,8 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'history') {
         const view = url.searchParams.get('view');
         data = view === 'resume' && !watchedMovie ? [{ item: movie(), episode: null }]
-          : view === 'next' && !watchNextHidden && !watchedEpisode ? [historyEpisode()]
-          : view === 'next' && !watchNextHidden && localStorage.getItem('test-watch-next-two') && !watchedNextEpisode ? [historyEpisode(true)]
+          : view === 'next' && !watchNextHidden && !watchedEpisode && !localStorage.getItem('test-scoped-jump') ? [historyEpisode()]
+          : view === 'next' && !watchNextHidden && (localStorage.getItem('test-watch-next-two') || localStorage.getItem('test-scoped-jump')) && !watchedNextEpisode ? [historyEpisode(true)]
           : view === 'live' && !liveHistoryCleared && localStorage.getItem('test-recent-live') ? [{ item: channel, episode: null }]
           : view === 'live' && localStorage.getItem('test-recent-long') ? [{ item: { ...channel,
             title: 'ExtremelyLongChannelNameWithoutAnyWhitespace', logo_available: false }, episode: null }] : [];
@@ -314,7 +315,7 @@ test.beforeEach(async ({ page }) => {
         if (localStorage.getItem('test-slow-failing-details')) {
           setTimeout(() => reply({status:504,data:{error:{code:'portal_timeout',retryable:true}}}),4500); return;
         }
-        data = { details: 'Real API description' };
+        data = { details: localStorage.getItem('test-title-info') || 'Real API description' };
       }
       else if (path === 'watch-next' && request.method === 'PUT') {
         if (request.body.id !== 's1' || !['hide', 'restore', 'latest', 'add'].includes(request.body.action)) {
@@ -336,7 +337,33 @@ test.beforeEach(async ({ page }) => {
           data = { updated: true };
         } else data = kind === 'series' ? { ...series, watch_next_hidden: watchNextHidden, watch_next_tracked: !watchNextHidden } : movie();
       }
-      else if (path === 'series') data = { complete: true, episodes: localStorage.getItem('test-large-episodes') ? Array.from({length:10000}, (_,i) => ({
+      else if (path === 'series' && request.method === 'POST') {
+        if (localStorage.getItem('test-scoped-jump')) {
+          if (!request.body?.season) {
+            setTimeout(() => { scopedSeasonsLoaded = true; reply({ status, data: { scheduled: true, id: 'job-seasons', status: { state: 'complete' } } }); }, 40);
+            return;
+          }
+          if (request.body.season === 'season/1') {
+            setTimeout(() => { scopedEpisodeLoaded = true; reply({ status, data: { scheduled: true, id: 'job-s1', status: { state: 'complete' } } }); }, 60);
+            return;
+          }
+          data = { scheduled: false, id: 'job-other', status: { state: 'complete' } };
+        }
+      }
+      else if (path === 'series') data = localStorage.getItem('test-scoped-jump') ? {
+        browse: true, complete: scopedSeasonsLoaded && scopedEpisodeLoaded, caught_up: false,
+        seasons: [
+          ...(scopedSeasonsLoaded ? [{ id: 'season/1', rank: 0, refresh: { state: scopedEpisodeLoaded ? 'complete' : 'queued' } }] : []),
+          { id: 'season/2', rank: 1, refresh: { state: 'complete' } },
+        ],
+        episodes: [
+          ...(scopedEpisodeLoaded ? [
+            { season: 'season/1', id: 'episode/1', title: 'Episode one', position: 0, watched: true },
+            { season: 'season/1', id: 'episode/2', title: 'Episode two', position: 0, watched: false },
+          ] : []),
+          { season: 'season/2', id: 'episode/3', title: 'Season two premiere', position: 0, watched: false },
+        ],
+      } : { complete: true, episodes: localStorage.getItem('test-large-episodes') ? Array.from({length:10000}, (_,i) => ({
         season:'season/1', id:'episode/'+i, watch_id:'watch/'+i, title:'Episode '+(i+1), position:0, watched:false, favorite:false,
       })) : localStorage.getItem('test-multi-episodes') ? [
         { season: 'season/1', id: 'episode/1', title: 'Episode one', position: 0, watched: false },
@@ -975,9 +1002,9 @@ test('all four Home media menus share the same layout and first action focus', a
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const cases=[
     ['Recently Opened Channels','Authorized test channel', /favorites/,2],
-    ['Continue Watching','Authorized test movie', /Mark as watched/,3],
-    ['Watch Next','Next test episode', /Mark current episode as watched/,3],
-    ['Watch Next','Test YouTube upload', /Mark as watched/,2],
+    ['Continue Watching','Authorized test movie', /Mark as watched/,4],
+    ['Watch Next','Next test episode', /Mark current episode as watched/,4],
+    ['Watch Next','Test YouTube upload', /Mark as watched/,3],
   ] as const;
   for(const [shelf,title,primary,count] of cases){
     const card=page.getByRole('region',{name:shelf,exact:true}).getByRole('button',{name:new RegExp(title)});
@@ -995,6 +1022,42 @@ test('all four Home media menus share the same layout and first action focus', a
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
   }
+
+  await page.getByRole('region', { name: 'Continue Watching', exact: true }).getByRole('button', { name: /Authorized test movie/ }).click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Authorized test movie', exact: true }).getByRole('button', { name: 'Go to movie', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Authorized test movie', exact: true })).toBeVisible();
+
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('region', { name: 'Watch Next', exact: true }).getByRole('button', { name: /Next test episode/ }).click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Next test episode', exact: true }).getByRole('button', { name: 'Go to episode', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Authorized test series', exact: true })).toBeVisible();
+  await expect(page.locator('.episode-rows .episode button').first()).toBeFocused();
+
+  await page.getByRole('link', { name: 'Home', exact: true }).click();
+  await page.getByRole('region', { name: 'Watch Next', exact: true }).getByRole('button', { name: /Test YouTube upload/ }).click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Test YouTube upload', exact: true }).getByRole('button', { name: 'Go to video', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'YouTube', exact: true })).toBeVisible();
+  await expect(page.locator('.youtube-feed [data-focus-id="youtube:abcdefghijk"]')).toBeFocused();
+});
+
+test('jumping to an episode opens the target non-default season and focuses that episode even across async scoped loads', async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('test-scoped-jump', '1');
+  });
+  await page.goto('/');
+  const nextCard = page.getByRole('region', { name: 'Watch Next', exact: true }).getByRole('button', { name: /Following test episode/ });
+  await expect(nextCard).toBeVisible();
+  await nextCard.click({ button: 'right' });
+  await page.getByRole('dialog', { name: 'Following test episode', exact: true }).getByRole('button', { name: 'Go to episode', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Authorized test series', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /Season 1/ })).toHaveAttribute('aria-pressed', 'true');
+  const targetEpisode = page.getByRole('button', { name: 'Episode two', exact: true });
+  await expect(targetEpisode).toBeFocused();
+  await expect(targetEpisode.locator('..')).toHaveClass(/initial-episode/);
+  await page.getByRole('button', { name: 'Refresh season', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests
+    .filter((r: any) => r.method === 'POST' && r.path === '/api/v1/series' && r.body.force)
+    .map((r: any) => [r.body.season, r.body.full]))).toEqual([['season/1', false]]);
 });
 
 test('a long channel artwork label stays inside its Home card', async ({ page }) => {
@@ -1488,7 +1551,8 @@ test('YouTube subscription opt-in adds the upload to Home', async ({ page }) => 
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
   await expect(dialog.getByText('Test YouTube channel · YouTube · Watch Next', {exact:true})).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Mark as watched' })).toBeVisible();
-  await expect(dialog.locator('footer button')).toHaveCount(2);
+  await expect(dialog.getByRole('button', { name: 'Go to video', exact: true })).toBeVisible();
+  await expect(dialog.locator('footer button')).toHaveCount(3);
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await card.click();
@@ -1745,6 +1809,55 @@ test('global PIN settings are separate from profile unlock and use aligned crede
   await expect.poll(()=>page.evaluate(()=> (window as any).a3Test.requests.some((r:any)=>r.profileId===2&&r.path==='/api/v1/parental/unlock'&&r.method==='POST'))).toBe(true);
 });
 
+
+test('YouTube context menus scope subscription and start-from actions to individual channels', async ({page}) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
+  const subs = page.locator('.youtube-subscriptions');
+  const menu = page.getByRole('dialog');
+  const channel = subs.getByRole('button', { name: 'Test YouTube channel', exact: true });
+  const start = menu.getByRole('button', { name: 'Watch from this video', exact: true });
+  await channel.click({ button: 'right' });
+  await expect(menu.getByRole('button', { name: 'Mark latest watched' })).toBeEnabled();
+  await expect(menu.getByRole('button', { name: 'Remove from Watch Next' })).toBeEnabled();
+  await menu.getByRole('button', { name: 'Add channel to favorites' }).click();
+  await expect(menu).toHaveCount(0);
+  for (const name of ['Favorites', 'All subscriptions']) {
+    const aggregate = subs.getByRole('button', { name, exact: true });
+    await aggregate.click();
+    await aggregate.click({ button: 'right' });
+    await expect(menu).toHaveCount(0);
+    await page.locator('.youtube-feed .card-link').first().click({ button: 'right' });
+    await expect(menu).toBeVisible();
+    await expect(start).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  }
+  await channel.click();
+  await channel.focus();
+  await page.keyboard.down('Enter');
+  await expect(menu).toBeVisible();
+  await page.keyboard.up('Enter');
+  await menu.getByRole('button', { name: 'Remove from Watch Next' }).click();
+  await expect(menu).toHaveCount(0);
+  await page.locator('.youtube-feed').getByRole('button', { name: 'Older upload' }).click({ button: 'right' });
+  await start.click();
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator('.youtube-channel-actions').getByRole('button', { name: 'Remove from Watch Next' })).toBeEnabled();
+  await page.getByRole('button', { name: 'List view', exact: true }).click();
+  await page.locator('.youtube-feed .row-main').first().click({ button: 'right' });
+  await expect(start).toBeVisible();
+  await page.keyboard.press('Escape');
+  await subs.getByRole('button', { name: 'Empty channel', exact: true }).click({ button: 'right' });
+  await expect(menu.getByRole('button', { name: 'Mark latest watched' })).toBeDisabled();
+  await expect(channel).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  const requests = await page.evaluate(() => (window as any).a3Test.requests);
+  expect(requests.filter((r:any) => r.path === '/api/v1/youtube/watch-next').map((r:any) => r.body)).toEqual([
+    { id: 'UC1234567890123456789012', action: 'hide' },
+    { id: 'UC1234567890123456789012', action: 'startfrom', video: 'olderupload' },
+  ]);
+});
 
 test('YouTube uses category-style subscriptions and inline channel icons', async ({page}) => {
   await page.goto('/');
@@ -2429,26 +2542,104 @@ test('TV update check requires explicit activation and sends no URL or server cr
   await expect.poll(checks).toEqual([{ type: 'checkForUpdates' }]);
 });
 
-test('episode menu confirms start from here before changing watch state and playing', async ({ page }) => {
+test('title information presents artwork, synopsis and credits at TV, desktop and phone widths', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-title-info', [
+    'Year: 2024', 'Plot: A radio astronomer discovers a pattern in the static during her final night at an observatory high in the mountains.',
+    'Director: Lia Chen', 'Actors: Sam Davis, Jules Jackson, Mina Singh, Rowan Gray, Alex Morgan, Casey Bennett',
+  ].join('\n')));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click({ button: 'right' });
+  await page.getByRole('button', { name: 'Title information', exact: true }).click();
+  const info = page.getByRole('dialog', { name: 'Authorized test movie' });
+  await expect(info.getByRole('heading', { name: 'Synopsis' })).toBeVisible();
+  await expect(info.locator('.artwork')).toBeVisible();
+  await expect(info.locator('dt')).toHaveText(['Director', 'Cast']);
+  await expect(info.locator('dd').first()).toHaveText('Lia Chen');
+  for (const [width, height] of [[1440, 810], [1280, 720], [360, 400]]) {
+    await page.setViewportSize({ width, height });
+    await expect(info).toBeVisible();
+    expect(await info.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.keyboard.press('ArrowDown');
+  await expect.poll(() => info.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(info).toHaveCount(0);
+});
+
+test('catalog grid and list expose title actions without navigating to details', async ({ page }) => {
+  await page.goto('/');
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const dialog = page.getByRole('dialog');
+  await page.getByRole('link', { name: 'Movies', exact: true }).click();
+  const movie = page.getByRole('button', { name: /^Authorized test movie/ });
+  await movie.click({ button: 'right' });
+  for (const name of ['Resume movie', 'Download movie', 'Mark movie watched', 'Title information']) {
+    await expect(dialog.getByRole('button', { name })).toBeEnabled();
+  }
+  await button('Mark movie watched').click();
+  await expect(dialog).toHaveCount(0);
+  await button('List view').click();
+  await movie.click({ button: 'right' });
+  await expect(button('Mark movie unwatched')).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  const show = button('Authorized test series');
+  await show.click({ button: 'right' });
+  await expect(dialog.getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
+  await expect(button('Mark series watched')).toBeEnabled();
+  await button('Download series').click();
+  await expect(page.getByRole('dialog', { name: 'Download series?' })).toBeVisible();
+  await button('Cancel').click();
+  await button('List view').click();
+  await show.click({ button: 'right' });
+  await button('Remove from Watch Next').click();
+  await expect(dialog).toHaveCount(0);
+  await show.click({ button: 'right' });
+  await expect(button('Add to Watch Next')).toBeEnabled();
+  await button('Title information').click();
+  await expect(dialog.getByRole('button', { name: 'Title information' })).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(page.locator('.detail-hero')).toHaveCount(0);
+});
+
+test('episode menu updates watch state directly without confirmation or launching player', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
   const episode = page.getByRole('button', { name: 'Real episode', exact: true });
-  await episode.click({ button: 'right' });
-  await page.getByRole('button', { name: 'Start watching from here' }).click();
-  await expect(page.getByRole('button', {name:'Cancel'})).toBeFocused();
-  await page.keyboard.press('Enter');
-  const actions = () => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) =>
-    (r.path === '/api/v1/watch' && r.method === 'PUT') || r.path === '/api/v1/playback').map((r:any)=>r.body));
-  expect(await actions()).toEqual([]);
   await episode.focus();
   await page.keyboard.down('Enter');
-  await expect(page.getByRole('dialog')).toBeVisible();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Play from beginning' })).toHaveCount(0);
   await page.keyboard.up('Enter');
-  await page.getByRole('button', { name: 'Start watching from here' }).click();
-  await page.getByRole('button', { name: 'Start watching', exact: true }).click();
+  await page.getByRole('button', { name: 'Watch from this episode', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.player-overlay')).toHaveCount(0);
+  const actions = () => page.evaluate(() => (window as any).a3Test.requests.filter((r:any) =>
+    (r.path === '/api/v1/watch' && r.method === 'PUT') || r.path === '/api/v1/playback').map((r:any)=>r.body));
   const target = { id: 's1', season: 'season/1', episode: 'episode/1' };
-  await expect.poll(actions).toEqual([{ kind: 'startfrom', ...target }, { kind: 'series', ...target }]);
+  await expect.poll(actions).toEqual([{ kind: 'startfrom', ...target }]);
+});
+
+test('Watch from this episode remains available before all seasons finish loading', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-scoped-jump', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
+  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  const ep = page.getByRole('button', { name: 'Season two premiere', exact: true });
+  await ep.click({ button: 'right' });
+  const dialog = page.getByRole('dialog', { name: 'Season two premiere', exact: true });
+  await expect(dialog.getByRole('button', { name: 'Watch from this episode', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Play from beginning' })).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Watch from this episode', exact: true }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.locator('.player-overlay')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter((r: any) =>
+    (r.path === '/api/v1/watch' && r.method === 'PUT') || r.path === '/api/v1/playback').map((r: any) => r.body))).toEqual([
+    { kind: 'startfrom', id: 's1', season: 'season/2', episode: 'episode/3' },
+  ]);
 });
 
 test('episode pointer long-press and remote long-press context menu open popup and dismiss cleanly on back', async ({ page }) => {
@@ -2686,6 +2877,12 @@ test('compact catalog jumps to item 6000 without replaying rich pages', async ({
   await page.getByRole('searchbox',{name:'Filter movies'}).fill('5999');
   await expect(last).toBeVisible();
   await expect(grid.locator('.card-link')).toHaveCount(1);
+  await last.click({ button: 'right' });
+  await expect(page.getByRole('dialog', { name: 'Compact movie 5999' }).getByRole('button', { name: 'Download movie' })).toBeEnabled();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'List view', exact: true }).click();
+  await page.locator('.row-main').filter({ hasText: 'Compact movie 5999' }).click({ button: 'right' });
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Mark movie watched' })).toBeEnabled();
 });
 
 test('oversized catalog jumps directly to final rich window and keeps bounded DOM',async({page})=>{
