@@ -1057,11 +1057,11 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
     catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
-  return <><Shelf title={title} showEpisodePreview={view === 'next' && !menu}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} />}{result.value?.length
+  return <><Shelf title={title} showEpisodePreview={view !== 'live' && !menu}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} />}{result.value?.length
       ? result.value.map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} grantId={grantId} catalogId={row.catalog_id}
         progress={view === 'resume' && row.item.progress != null && row.item.progress > 0 && row.item.progress < 1 ? row.item.progress : undefined}
         caption={homeCardCaption(view, row)}
-        episodePreview={view === 'next' ? homeEpisodeInfo(row) : undefined}
+        episodePreview={view !== 'live' ? homeEpisodeInfo(row) : undefined}
         favorite={row.item.kind !== 'episode' ? () => favorite(row.item) : undefined}
         onHold={(row.item.kind !== 'episode' || (row.episode && row.catalog_id)) ? () => {
           setError('');
