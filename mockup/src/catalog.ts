@@ -125,3 +125,15 @@ export const titleDetails: Record<string, { synopsis: string; director?: string;
     cast: 'Millie Bobby Brown, Finn Wolfhard, Winona Ryder, David Harbour',
   },
 };
+
+export function adjacentEpisode(item: Media, episode: string, direction: number) {
+  const match = /S(\d+)\s*E(\d+)/i.exec(episode);
+  if (!match) return;
+  const count = Number.parseInt(item.meta) || 1;
+  const length = (season: number) => item.id === 'stranger' && season === 3 ? episodes.length : season % 2 ? 8 : 9;
+  let season = Number(match[1]), next = Number(match[2]) + direction;
+  if (next < 1) { if (season <= 1) return; next = length(--season); }
+  else if (next > length(season)) { if (season >= count) return; season++; next = 1; }
+  const label = item.id === 'stranger' && season === 3 ? episodes[next - 1] : 'Episode ' + next;
+  return `S${season} E${next} · ${label}`;
+}

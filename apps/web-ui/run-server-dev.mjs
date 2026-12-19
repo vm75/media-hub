@@ -37,6 +37,9 @@ async function startVite({ host, port, origin }) {
     },
   });
   await vite.listen();
+  const bound = vite.httpServer.address();
+  const address = bound.family === 'IPv6' ? `[${bound.address}]` : bound.address;
+  console.log(`[dev] Listening on ${address}:${bound.port}`);
   console.log('[dev] Ready at ' + (url?.origin ?? vite.resolvedUrls.local[0] ?? vite.resolvedUrls.network[0]));
 }
 

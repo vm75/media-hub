@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { BrowseOrderControls } from './browse-order';
+import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import type { BaseSort, BrowseSort } from './server-api';
 import { useViewState } from './navigation';
 import { Check, Grid2X2, Heart, List, MoreHorizontal, Play, Settings } from 'lucide-react';
@@ -154,9 +154,11 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
   const [type, setType] = useViewState('result-kind', 'All');
   const [menu, setMenu] = useState('');
   const [showAll, setShowAll] = useViewState('show-all', false);
+  const [{ sort: favSort }, updateFavPrefs] = useBrowsePreferences(`media-hub-fixture-browse:${profile.name}:favorites`, 'favorites');
   const search = mode === 'Search';
   const history = mode === 'Watch History';
-  const kinds = mode === 'Favorites' ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
+  const favorites = mode === 'Favorites';
+  const kinds = favorites ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
   const items = (search ? [...media].sort((a, b) => (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(a.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(a.id) : 9) -
     (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(b.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(b.id) : 9)) : (history ? profile.history : profile.favorites).map(getMedia))
     .filter(item => visible(item) && (!search || matches(item.title, text)));
@@ -167,9 +169,20 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
   const details = (item: Media, index: number) => history
     ? `${({ expanse: 'S2 E4', stranger: 'S3 E2' } as Record<string, string>)[item.id] ?? (item.kind === 'Movies' ? 'Movie' : item.kind)} · ${Math.round((profile.progress[item.id] ?? 0) * 100)}% · Watched ${['2h', '1d', '2d', '3d'][Math.min(index, 3)]} ago`
     : item.kind === 'Live TV' ? (search ? `Live TV · ${item.category}` : 'Live TV') : `${item.kind === 'Movies' ? 'Movie' : item.kind} · ${item.meta}${search && item.seconds && item.kind === 'Movies' ? ` · ${Math.floor(item.seconds / 3600)}h ${Math.floor(item.seconds / 60) % 60}m` : ''}`;
-  const filtered = items.filter(item => type === 'All' || item.kind === type);
+  const sortedItems = favorites ? [...items].sort((a, b) => {
+    if (favSort === 'updated' || favSort === 'updated_asc') {
+      return (media.indexOf(a) - media.indexOf(b)) * (favSort === 'updated_asc' ? -1 : 1);
+    }
+    return a.title.localeCompare(b.title) * (favSort === 'name_desc' ? -1 : 1);
+  }) : items;
+  const filtered = sortedItems.filter(item => type === 'All' || item.kind === type);
   const display = search && seeded && type === 'All' && !showAll ? filtered.slice(0, 4) : filtered;
-  return <div className="list-page"><Heading title={mode} />
+  return <div className="list-page"><Heading title={mode} browseToolbar={favorites ? 'results' : undefined}>
+    {favorites && <div className="browse-actions" role="group" aria-label="Browse actions">
+      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin
+        changeSort={sort => updateFavPrefs({ sort })} changePin={() => {}} />
+    </div>}
+  </Heading>
     {search && <Filter label="Search all media..." value={text} change={value => { setText(value); setShowAll(false); }} />}
     <Tabs options={counts} value={type} change={setType} />
     <div className="rows">{display.length ? display.map((item, index) => <Row key={item.id} title={item.title} detail={details(item, index)} open={() => history ? start(item) : open(item)}

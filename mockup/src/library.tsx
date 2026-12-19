@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, Play, RefreshCw, Search, Settings, Tv } from 'lucide-react';
-import { channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, videos, type Media, type Section } from './catalog';
+import { adjacentEpisode, channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, videos, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
 import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, isTvLayout, Row, Shelf, BrowseLoadMarker, Tabs, useHoldAction, useIsMobile, WatchNextGlyph } from './ui';
 
@@ -9,10 +9,10 @@ const defaultWatchNext = ['westworld', 'calculus', 'succession', 'mandalorian', 
 
 export function useCards() {
   const { open, favorite, profile, start } = useSession();
-  return (item: Media, options: { favorite?: boolean; caption?: string | null; progress?: number; play?: boolean; watched?: boolean; menu?: 'favorite' | 'recent' | 'continue' | 'next'; episode?: string } = {}) =>
-    options.favorite || options.menu ? <BrowseCard key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
+  return (item: Media, options: { onPlay?: () => void; favorite?: boolean; caption?: string | null; progress?: number; play?: boolean; watched?: boolean; menu?: 'favorite' | 'recent' | 'continue' | 'next'; episode?: string } = {}) =>
+    options.favorite || options.menu ? <BrowseCard key={item.id} item={item} open={options.onPlay ?? (() => options.play ? start(item, options.episode) : open(item))}
       active={profile.favorites.includes(item.id)} favorite={() => favorite(item.id)} caption={options.caption} progress={options.progress} watched={options.watched} menu={options.menu} episode={options.episode} showFavoriteIndicator={!!options.favorite} />
-      : <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
+      : <Card key={item.id} item={item} open={options.onPlay ?? (() => options.play ? start(item, options.episode) : open(item))}
         active={item.kind !== 'YouTube' && profile.favorites.includes(item.id)} favorite={options.favorite && item.kind !== 'YouTube' ? () => favorite(item.id) : undefined}
         caption={options.caption} progress={options.progress} watched={options.watched} />;
 }
@@ -76,8 +76,12 @@ function BrowseCard({ item, open, active, favorite, caption, progress, watched, 
       : <ActionDialog title={item.title} subtitle={subtitle} close={close} actions={actions} />)}</>;
 }
 
-export function Home() {
-  const { profile, state, visible } = useSession();
+export function Home({ finished }: { finished?: string[] }) {
+  const { profile, state, visible, go } = useSession();
+  const completed = finished && getMedia(finished[1]);
+  const series = completed?.kind === 'TV Series' ? completed : undefined;
+  const following = series && adjacentEpisode(series, finished?.[2] ?? 'S1 E1', 1);
+  const playlist = finished?.[2] === 'playlist' ? finished.slice(3) : undefined;
   const card = useCards();
   const recent = (profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : [])).map(getMedia).filter(item => item.kind === 'Live TV' && item.category !== 'Adult' && visible(item));
   const resume = [...new Set(['breaking', 'light', 'dune', 'stranger', 'hidden', ...profile.history])];
@@ -90,9 +94,21 @@ export function Home() {
     const nextIndex = start ? (watched < 0 ? uploads.findIndex(v => v.id === start) : watched - 1) : 0;
     return uploads[nextIndex] === item && (profile.progress[item.id] ?? 0) < 1;
   });
-  const next = [...new Set([...tracked.filter(id => getMedia(id).kind !== 'YouTube'), ...latestUploads.map(item => item.id)])].map(id => ({ id, episode: ({ westworld: 'S2 E4', succession: 'S3 E5', mandalorian: 'S2 E7', expanse: 'S2 E5', thrones: 'S1 E1' } as Record<string, string>)[id] ?? '' }));
+  const preferred = series ? (following ? series.id : undefined) : playlist ? playlist[0]
+    : completed?.kind === 'YouTube' ? latestUploads.find(item => item.category === completed.category)?.id : undefined;
+  const next = [...new Set([...tracked.filter(id => getMedia(id).kind !== 'YouTube' && id !== series?.id), ...latestUploads.map(item => item.id), ...(preferred ? [preferred] : [])])].map(id => ({ id, episode: id === series?.id ? following ?? '' : ({ westworld: 'S2 E4', succession: 'S3 E5', mandalorian: 'S2 E7', expanse: 'S2 E5', thrones: 'S1 E1' } as Record<string, string>)[id] ?? '' }));
   const dismissed = profile.dismissedContinue ?? [];
   const continuing = resume.map(getMedia).filter(item => visible(item) && !dismissed.includes(item.id) && profile.progress[item.id] > 0 && profile.progress[item.id] < 1 && (item.kind !== 'YouTube' || (state.google && state.includeContinue)));
+  useEffect(() => {
+    if (!completed) return;
+    const frame = requestAnimationFrame(() => {
+      const resume = completed.kind === 'Movies' && document.querySelector<HTMLElement>('[aria-label="Continue Watching"] .card-link');
+      const cards = document.querySelectorAll<HTMLElement>('[aria-label="Watch Next"] .card-link');
+      const target = resume || Array.from(cards).find(card => card.dataset.focusId === preferred) || cards[0];
+      target?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [completed, preferred]);
   return <div className="home"><Heading title="Home" />
     <Shelf title="Recently Opened Channels">{recent.length ? recent.map(item => card(item, { menu: 'recent' })) : <Empty>No channels opened yet</Empty>}</Shelf>
     <Shelf title="Continue Watching">{continuing.length ? continuing.map(item => {
@@ -102,7 +118,8 @@ export function Home() {
         caption: `${episodeLabel ?? (item.kind === 'YouTube' ? item.category : item.meta)} · ${Math.round(profile.progress[item.id] * 100)}%${item.kind === 'YouTube' ? ' watched' : ''}`,
       });
     }) : <Empty>No titles in progress</Empty>}</Shelf>
-    <Shelf title="Watch Next">{next.map(({ id, episode }) => ({ item: getMedia(id), episode })).filter(({ item }) => visible(item) && (item.kind !== 'YouTube' || (state.google && state.includeNext))).map(({ item, episode }) => card(item, { menu: 'next', episode: episode || undefined, caption: episode ? `Next: ${episode}` : `${item.category} · New upload` }))}</Shelf>
+    <Shelf title="Watch Next">{next.map(({ id, episode }) => ({ item: getMedia(id), episode })).filter(({ item }) => visible(item) && (item.kind !== 'YouTube' || (state.google && state.includeNext))).map(({ item, episode }) => card(item, { menu: 'next', play: true,
+      onPlay: playlist && item.id === preferred ? () => go(['youtube-player', item.id, 'playlist', ...playlist.slice(1)].join('/')) : undefined, episode: episode || undefined, caption: episode ? `Next: ${episode}` : `${item.category} · New upload` }))}</Shelf>
   </div>;
 }
 
@@ -396,25 +413,44 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
   const [type, setType] = useState('All');
   const [showAll, setShowAll] = useState(false);
   const [historyOffset,setHistoryOffset]=useState(0);
+  const [{ sort: favSort }, updateFavPrefs] = useBrowsePreferences(`media-hub-mockup-browse:${state.active}:favorites`, 'favorites');
   const search = mode === 'Search';
   const history = mode === 'Watch History';
-  const kinds = mode === 'Favorites' ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
+  const favorites = mode === 'Favorites';
+  const isTv = isTvLayout();
+  const kinds = favorites ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
   const items = (search ? [...media].sort((a, b) => (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(a.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(a.id) : 9) -
     (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(b.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(b.id) : 9)) : (history ? profile.history : profile.favorites).map(getMedia))
     .filter(item => visible(item) && (!search || matches(item.title, text)));
   const localItems = history ? items.filter(item => item.kind !== 'YouTube') : items;
   const youtubeHistory = history ? items.filter(item => item.kind === 'YouTube' && profile.progress[item.id] >= 1) : [];
-  const showYouTubeHistory = history && (type === 'YouTube' || (type === 'All' && state.google));
+  const unifiedHistoryAll = history && type === 'All';
+  const showYouTubeHistory = history && type === 'YouTube';
   const sampleCounts: Record<string, number[]> = { Favorites: [12, 4, 5, 3], 'Watch History': [24, 8, 12, 4], Search: [6, 3, 1, 2] };
   const seeded = search ? text.toLowerCase() === 'dune' && items.length === 6 : profile.name === 'Personal' && !history && items.length === 6;
   const counts = ['All', ...kinds, ...(history || (!seeded && items.some(item => item.kind === 'YouTube')) ? ['YouTube'] : [])].map<[string, string]>((kind, index) =>
     [kind, `${kind} (${seeded ? sampleCounts[mode][index] : items.filter(item => kind === 'All' || kind === item.kind).length})`]);
   const details = (item: Media, index: number) => history
-    ? `${({ expanse: 'S2 E4', stranger: 'S3 E2' } as Record<string, string>)[item.id] ?? (item.kind === 'Movies' ? 'Movie' : item.kind)} · ${Math.round((profile.progress[item.id] ?? 0) * 100)}% · Watched ${['2h', '1d', '2d', '3d'][Math.min(index, 3)]} ago`
+    ? item.kind === 'YouTube'
+      ? `${item.category} · YouTube · Watched`
+      : `${({ expanse: 'S2 E4', stranger: 'S3 E2' } as Record<string, string>)[item.id] ?? (item.kind === 'Movies' ? 'Movie' : item.kind)} · ${Math.round((profile.progress[item.id] ?? 0) * 100)}% · Watched ${['2h', '1d', '2d', '3d'][Math.min(index, 3)]} ago`
     : item.kind === 'Live TV' ? (search ? `Live TV · ${item.category}` : 'Live TV') : `${item.kind === 'Movies' ? 'Movie' : item.kind} · ${item.meta}${search && item.seconds && item.kind === 'Movies' ? ` · ${Math.floor(item.seconds / 3600)}h ${Math.floor(item.seconds / 60) % 60}m` : ''}`;
-  const filtered = localItems.filter(item => type === 'All' || item.kind === type);
+  const sortedFavorites = favorites ? [...items].sort((a, b) => {
+    if (favSort === 'updated' || favSort === 'updated_asc') {
+      return (media.indexOf(a) - media.indexOf(b)) * (favSort === 'updated_asc' ? -1 : 1);
+    }
+    return a.title.localeCompare(b.title) * (favSort === 'name_desc' ? -1 : 1);
+  }) : items;
+  const filtered = unifiedHistoryAll
+    ? [...localItems, ...(state.google ? youtubeHistory : [])]
+    : (favorites ? sortedFavorites : localItems).filter(item => type === 'All' || item.kind === type);
   const display = history ? filtered.slice(historyOffset,historyOffset+50) : search && seeded && type === 'All' && !showAll ? filtered.slice(0, 4) : filtered;
-  return <div className="list-page"><Heading title={mode} />
+  return <div className="list-page"><Heading title={mode} browseToolbar={favorites ? 'results' : undefined}>
+    {favorites && <div className="browse-actions" role="group" aria-label="Browse actions">
+      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin iconOnly={!isTv}
+        changeSort={sort => updateFavPrefs({ sort })} changePin={() => {}} />
+    </div>}
+  </Heading>
     {search && <div className="library-search" data-browse-toolbar="results">
       <Filter label="Search all media..." value={text} change={value => { setText(value); setShowAll(false); }} />
     </div>}
@@ -430,7 +466,6 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
         : <Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />;
     }) : <Empty />}</div>}
     {showYouTubeHistory && <section className="youtube-history" aria-label="YouTube watch history">
-      {type === 'All' && <h3>YouTube</h3>}
       {state.google ? <>
         <p className="muted">Videos marked watched in Media Hub.</p>
         {youtubeHistory.length ? <div className="rows">{youtubeHistory.map(item => <Row key={item.id} title={item.title}

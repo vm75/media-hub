@@ -14,7 +14,7 @@ use std::sync::Mutex;
 pub(crate) struct Settings {
     pub enabled:bool,
     pub mcp:bool,
-    host:Option<String>,
+    pub(crate) host:Option<String>,
 }
 impl Settings {
     pub fn load()->Result<Self,String> {

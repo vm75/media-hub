@@ -166,8 +166,8 @@ export function Heading({ title, children, back, subtitle, browseToolbar, hideSu
 }
 
 /** Responsive tab bar that fits on one row or switches to a dropdown select on narrow screens. */
-export function Tabs({ options, value, change, label = 'Filter view', forceDropdownOnMobile = false }: {
-  options: readonly (string | [string, string])[]; value: string; change: (value: string) => void; label?: string; forceDropdownOnMobile?: boolean;
+export function Tabs({ options, value, change, label = 'Filter view' }: {
+  options: readonly (string | [string, string])[]; value: string; change: (value: string) => void; label?: string;
 }) {
   const isMobile = useIsMobile();
   const hostRef = useRef<HTMLDivElement>(null);
@@ -177,7 +177,7 @@ export function Tabs({ options, value, change, label = 'Filter view', forceDropd
   const signature = normalized.map(([key, text]) => `${key}:${text}`).join('|');
 
   useLayoutEffect(() => {
-    if (!isMobile || forceDropdownOnMobile) {
+    if (!isMobile) {
       setFitsRow(false);
       return;
     }
@@ -190,7 +190,7 @@ export function Tabs({ options, value, change, label = 'Filter view', forceDropd
     const observer = new ResizeObserver(update);
     observer.observe(host);
     return () => observer.disconnect();
-  }, [isMobile, forceDropdownOnMobile, signature]);
+  }, [isMobile, signature]);
 
   if (!isMobile) {
     return <div className="tabs">{normalized.map(([key, text]) =>
@@ -198,13 +198,13 @@ export function Tabs({ options, value, change, label = 'Filter view', forceDropd
     )}</div>;
   }
 
-  return <div ref={hostRef} className={`tabs-responsive ${!forceDropdownOnMobile && fitsRow ? 'fits-row' : 'uses-dropdown'}`}>
-    {!forceDropdownOnMobile && <div className="measure-clip" aria-hidden="true">
+  return <div ref={hostRef} className={`tabs-responsive ${fitsRow ? 'fits-row' : 'uses-dropdown'}`}>
+    <div className="measure-clip" aria-hidden="true">
       <div ref={measureRef} className="tabs tabs-single-row tabs-measure">
         {normalized.map(([key, text]) => <span key={key} className="button">{text}</span>)}
       </div>
-    </div>}
-    {!forceDropdownOnMobile && fitsRow
+    </div>
+    {fitsRow
       ? <div className="tabs tabs-single-row">{normalized.map(([key, text]) =>
         <Button selectOnFocus key={key} primary={value === key} aria-pressed={value === key} onClick={() => { if (value !== key) change(key); }}>{text}</Button>
       )}</div>

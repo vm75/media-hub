@@ -211,9 +211,11 @@ function App() {
     setNotice(`${item.title} added to Downloads`);
   }
 
+  const finished = useRef<string[] | undefined>(undefined);
+  useLayoutEffect(() => { if (page !== 'home') finished.current = undefined; }, [page]);
   let content;
   switch (page) {
-    case 'home': content = <Home />; break;
+    case 'home': content = <Home finished={finished.current} />; break;
     case 'live': content = <Live focusChannels={previousPage.current === 'catchup' && !document.activeElement?.closest('.sidebar nav')} />; break;
     case 'catchup': content = <Catchup />; break;
     case 'movies': case 'series': content = route[1] ? <Details key={route.slice(1, 4).join('/')} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
@@ -223,7 +225,7 @@ function App() {
     case 'downloads': content = <Downloads />; break;
     case 'youtube': content = <YouTube />; break;
     case 'pair': content = <Pair />; break;
-    case 'video': case 'catch-player': case 'youtube-player': content = <Player key={route.join('/')} mode={page} />; break;
+    case 'video': case 'catch-player': case 'youtube-player': content = <Player key={route.join('/')} mode={page} onEnded={() => { finished.current = route; go('home', true); }} />; break;
     default: content = <Home />;
   }
   const player = ['video', 'catch-player', 'youtube-player'].includes(page);

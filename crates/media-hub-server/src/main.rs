@@ -91,7 +91,8 @@ async fn run() -> Result<(), String> {
     if dev_api {
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         // Share only the routing settings with Vite, never the private config or dotenv.
-        let origin = std::env::var("MEDIA_HUB_DEV_ORIGIN").ok().filter(|s| !s.is_empty());
+        let origin = std::env::var("MEDIA_HUB_DEV_ORIGIN").ok().filter(|s| !s.is_empty())
+            .or_else(|| app.remote.settings.host.as_ref().map(|host| format!("https://{host}")));
         println!("{}", serde_json::json!({
             "target": format!("http://{addr}"),
             "host": listen.ip(),

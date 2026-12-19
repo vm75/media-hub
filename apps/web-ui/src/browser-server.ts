@@ -28,7 +28,7 @@ export class BrowserServer implements ServerBridge {
     for (const listener of this.listeners) listener(event);
   }
 
-  async openExternal(_grantId: string, url: string) {
+  async openExternal(_grantId: string, url: string, onClose: () => void, signal: AbortSignal) {
     const target = new URL(url);
     const watch = target.origin === 'https://www.youtube.com' && target.pathname === '/watch' && /^[a-zA-Z0-9_-]{11}$/.test(target.searchParams.get('v') ?? '') && [...target.searchParams.keys()].length === 1;
     if (!watch || target.username || target.password || target.hash) throw new Error('Invalid external destination');
@@ -36,6 +36,13 @@ export class BrowserServer implements ServerBridge {
     if (!tab) throw new Error('Allow pop-ups to open YouTube.');
     tab.opener = null;
     tab.location.replace(target.href);
+    // Background tabs can close without a visibility or focus event in the opener.
+    const timer = window.setInterval(() => {
+      if (!tab.closed) return;
+      window.clearInterval(timer);
+      onClose();
+    }, 500);
+    signal.addEventListener('abort', () => window.clearInterval(timer), { once: true });
   }
   async list(): Promise<SavedGrant[]> {
     return this.grants().map(({ id, label, url }) => ({ id, label, url }));

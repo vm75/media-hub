@@ -313,7 +313,7 @@ export function useDirectionalFocus() {
           if (!destination) return move();
           const items = controls(destination);
           toolbarOrigins.set(destination, active as HTMLElement);
-          const target = items.find(item => item.hasAttribute('data-browse-default')) ?? (destination.matches('.dates, .library-tabs')
+          const target = items.find(item => item.hasAttribute('data-browse-default')) ?? (destination.matches('.dates, .library-tabs, .youtube-tabs')
             ? items.find(item => item.getAttribute('aria-pressed') === 'true') ?? items[0]
             : destination.matches('.heading')
               ? active?.closest('.guide') ? items[items.length - 1] : items[0]
@@ -601,7 +601,7 @@ export function useDirectionalFocus() {
               return horizontal < 0 ? move(sidebarEntry) : enterPane(result);
             }
             const index = items.indexOf(active);
-            if (index === 0 && vertical < 0) return kind === 'subscriptions' ? move() : enterToolbar();
+            if (index === 0 && vertical < 0) return kind === 'subscriptions' ? enterToolbar(pane.querySelector('.youtube-tabs')) : enterToolbar();
             return move(items[index + vertical]);
           }
 

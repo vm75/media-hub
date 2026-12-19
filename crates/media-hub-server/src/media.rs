@@ -697,18 +697,18 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     if !(1..=200).contains(&limit)||q.q.len()>512||q.revision.as_ref().is_some_and(|r|!q.window||r.len()!=64) { return Err(Error::invalid()); }
     let portal = app.portal(&grant);
     media_hub_core::diagnostics::log(format_args!("favorites read kind={} limit={limit} offset={}", q.kind.as_deref().unwrap_or("all"),q.offset));
-    let sort = api::browse_sort(q.sort.as_deref(),q.kind.as_deref())?;
+    let sort = api::favorite_sort(q.sort.as_deref(),q.kind.as_deref())?;
     let locked=grant.adult_session.is_none();
     let account = grant.catalog_account().to_owned();
     let kind_filter = q.kind.clone();
     let profile=grant.catalog_profile();let window=q.window;let expected=q.revision.clone();
     let (rows, progresses, season_counts,info) = app.reads.run(move |db| {
         let (rows,info)=db.with_parental_lock(locked,|db|{
-            if window{let (rows,total,digest)=db.server_favorite_window(profile,kind_filter.as_deref(),&q.q,limit,q.offset,sort)?;Ok::<_,rusqlite::Error>((rows,Some((total,digest))))}
-            else{Ok((db.server_favorite_entries_sorted(profile,kind_filter.as_deref(),false,limit,q.offset,sort)?,None))}
+            if window{let (rows,total,digest)=db.server_favorite_window_with_updated(profile,kind_filter.as_deref(),&q.q,limit,q.offset,sort)?;Ok::<_,rusqlite::Error>((rows,Some((total,digest))))}
+            else{Ok((db.server_favorite_entries_with_updated(profile,kind_filter.as_deref(),false,limit,q.offset,sort)?,None))}
         })?;
-        let movie_ids=rows.iter().filter(|r|r.item.kind=="movie").map(|r|r.item.id.clone()).collect::<Vec<_>>();
-        let series_ids=rows.iter().filter(|r|r.item.kind=="series").map(series_id).collect::<Vec<_>>();
+        let movie_ids=rows.iter().filter(|(r,_)|r.item.kind=="movie").map(|(r,_)|r.item.id.clone()).collect::<Vec<_>>();
+        let series_ids=rows.iter().filter(|(r,_)|r.item.kind=="series").map(|(r,_)|series_id(r)).collect::<Vec<_>>();
         let progresses=db.resume_progresses_for_ids(profile,"movie",&movie_ids)?;
         let season_counts=db.cached_season_counts_for_ids(&account,&series_ids)?;
         Ok::<_, rusqlite::Error>((rows, progresses, season_counts,info))
@@ -716,10 +716,12 @@ pub async fn favorites(State(app): State<Shared>, headers: HeaderMap, Query(q): 
     if !app.catalog_current(&grant){return Err(api::stale_catalog());}
     media_hub_core::diagnostics::log(format_args!("favorites result rows={}",rows.len()));
     let artwork_base = portal.artwork_base();
-    let items=rows.into_iter().map(|r| {
+    let items=rows.into_iter().map(|(r, updated)| {
         let progress = progresses.get(&(r.item.kind.clone(), r.item.id.clone())).copied();
         let seasons = if r.item.kind == "series" { season_counts.get(&series_id(&r)).copied() } else { None };
-        api::entry_with_extras(&app, r, &artwork_base, &portal, progress, seasons)
+        let mut obj = api::entry_with_extras(&app, r, &artwork_base, &portal, progress, seasons);
+        if let Some(updated) = updated { obj["updated"] = json!(updated); }
+        obj
     }).collect::<Vec<_>>();
     if let Some((total,digest))=info{
         let revision=window_revision(grant.catalog_scope(),&digest);

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Settings, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
-import { channels, clock, episodes, getMedia, recorded, times, type Media } from './catalog';
+import { adjacentEpisode, channels, clock, getMedia, recorded, times, type Media } from './catalog';
 import { Categories, useBrowse } from './library';
 import { isDirectionalSelection } from './navigation';
 import { useSession } from './session';
@@ -309,7 +309,7 @@ export function Catchup() {
     </section></div></>;
 }
 
-export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-player' }) {
+export function Player({ mode, onEnded }: { onEnded: () => void; mode: 'video' | 'catch-player' | 'youtube-player' }) {
   const { route, go, state, setState, profile, updateProfile, favorite } = useSession();
   const item = getMedia(route[1] ?? 'stranger');
   const catchup = mode === 'catch-player';
@@ -351,6 +351,7 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
         ? (current.dismissedContinue ?? []).filter(id => id !== item.id) : current.dismissedContinue,
       history: catchup ? current.history : [item.id, ...current.history.filter(id => id !== item.id)],
     }));
+    if (!catchup && position >= duration) onEnded();
   }, [position, duration, key, item.id, catchup]);
 
   function back() {
@@ -388,15 +389,8 @@ export function Player({ mode }: { mode: 'video' | 'catch-player' | 'youtube-pla
         isTv={isTv}
         autoFocusPlay
         onCycle={episode ? direction => {
-          const match = /S(\d+)\s*E(\d+)/i.exec(episode);
-          if (!match) return;
-          const count = Number.parseInt(item.meta) || 1;
-          const length = (season: number) => item.id === 'stranger' && season === 3 ? episodes.length : season % 2 ? 8 : 9;
-          let season = Number(match[1]), next = Number(match[2]) + direction;
-          if (next < 1) { if (season <= 1) return; next = length(--season); }
-          else if (next > length(season)) { if (season >= count) return; season++; next = 1; }
-          const label = item.id === 'stranger' && season === 3 ? episodes[next - 1] : 'Episode ' + next;
-          go(`video/${item.id}/${encodeURIComponent(`S${season} E${next} · ${label}`)}`, true);
+          const next = adjacentEpisode(item, episode, direction);
+          if (next) go(`video/${item.id}/${next}`, true);
         } : undefined}
       />
     </div>;
