@@ -58,7 +58,7 @@
 
 /* Physical remote shortcuts: badges are hints, never additional focus targets. */
 :where(.tv button[data-tv-color], .tv button[data-tv-info]) { position: relative; }
-.tv button[data-tv-color]::after, .tv button[data-tv-info]::after {
+.tv button[data-tv-color]::before, .tv button[data-tv-info]::before {
   content: ''; position: absolute; inset: 3px 3px auto auto; width: 7px; height: 7px;
   border-radius: 50%; background: var(--remote-key); pointer-events: none;
 }
@@ -66,8 +66,9 @@
 .tv [data-tv-color="green"], .tv-remote-green { --remote-key: #66bb6a; }
 .tv [data-tv-color="yellow"], .tv-remote-yellow { --remote-key: #fdd835; }
 .tv [data-tv-color="blue"], .tv [data-tv-info], .tv-remote-blue { --remote-key: #42a5f5; }
+.tv .episode > button[data-tv-color="green"]::before { content: none; }
 .tv-card-remote-hints { display: none; }
 .tv .card:focus-within .tv-card-remote-hints {
   display: flex; gap: 6px; position: absolute; z-index: 2; top: 5px; left: 5px; pointer-events: none;
 }
-.tv-card-remote-hints > span { background: #141820ee; color: #fff; padding: 2px 5px; border-left: 4px solid var(--remote-key); font-size: 11px; }
+.tv-card-remote-hints > span { width: 7px; height: 7px; border-radius: 50%; background: var(--remote-key); box-shadow: 0 0 0 1px #141820ee; }

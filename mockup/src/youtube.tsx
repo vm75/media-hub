@@ -225,7 +225,7 @@ export function YouTube() {
           open={() => play(item.id)} onHold={() => setVideo(item)} />)
           : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => <Card key={item.id} item={item}
             open={() => play(item.id)} onHold={() => setVideo(item)} watched={profile.progress[item.id] >= 1}
-            caption={`${item.category} · ${item.meta}${profile.progress[item.id] >= 1 ? ' · Watched' : ''}`} />)}</div> : <Empty />}
+            caption={`${item.category} · ${item.meta}`} />)}</div> : <Empty />}
         {adding && <Dialog title="Add playlist" initialFocus={linkInput} close={() => setAdding(false)}>
           <form className="editor" onSubmit={event => { event.preventDefault(); addLink(); }}>
             <label>YouTube playlist URL or ID<input ref={linkInput} required maxLength={2048} autoComplete="off"

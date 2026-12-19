@@ -458,7 +458,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   expect(watchedUpdate.ok()).toBe(true);
   await expect(page.locator('.home')).toBeVisible();
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
-  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await expect(page.locator('.youtube-feed .card-link').first().getByRole('img', { name: 'Watched' })).toBeVisible();
   await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
   expect(watched).toBe(true);
@@ -658,11 +658,11 @@ test('arrow browsing coalesces sidebar history and leaves explicit actions untou
   await expect(page.locator('video')).toHaveCount(0);
 });
 
-test('browser player arrows navigate without cycling and Previous/Next buttons switch media', async ({ page }) => {
+test('browser player arrows switch only live channels and Previous/Next buttons switch media', async ({ page }) => {
   await signIn(page, 'b'.repeat(64));
   await expect(page.getByText('Server connected')).toBeVisible();
 
-  // Live TV: arrows must not switch channels, even after clicking the video surface.
+  // Live TV: Up/Down switches channels even when the video surface has cleared button focus.
   await page.route('**/api/v1/catalog?*', async route => {
     const url = new URL(route.request().url());
     const response = await route.fetch();
@@ -691,14 +691,12 @@ test('browser player arrows navigate without cycling and Previous/Next buttons s
   await expect(overlay.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
 
   await page.keyboard.press('ArrowDown');
-  await expect(overlay.getByRole('heading')).toContainText('News');
-  await expect(overlay.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
-  await overlay.getByRole('button', { name: 'Next channel' }).click();
   await expect(overlay.getByRole('heading')).toContainText('Sports');
-  // Clicking the video surface blurs focus; an arrow restores focus without switching.
   await overlay.locator('.video-surface').click({ force: true });
   await expect.poll(() => page.evaluate(() => document.activeElement === document.body)).toBe(true);
   await page.keyboard.press('ArrowUp');
+  await expect(overlay.getByRole('heading')).toContainText('News');
+  await overlay.getByRole('button', { name: 'Next channel' }).click();
   await expect(overlay.getByRole('heading')).toContainText('Sports');
   await overlay.getByRole('button', { name: 'Previous channel' }).click();
   await expect(overlay.getByRole('heading')).toContainText('News');

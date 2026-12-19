@@ -1,11 +1,15 @@
 import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronLeft, ChevronRight, Clapperboard, Film, Heart, Play, Search, Tv, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Clapperboard, Film, Heart, Play, RefreshCw, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 import type { PlayerState } from './contracts';
 import { isTv } from './platform';
 import { version } from '../package.json';
 import logoUrl from './logo.png';
+
+export function RefreshIndicator({ label = 'Refreshing results' }: { label?: string }) {
+  return <span className="refresh-indicator" role="status" aria-label={label} title={label}><RefreshCw size={14} aria-hidden="true" /></span>;
+}
 
 export function PlaybackProgress({ state }: { state: PlayerState }) {
   if (state.status !== 'loading' && state.status !== 'buffering') return null;
@@ -308,8 +312,10 @@ export function Artwork({ item, progress, badge, watched }: { item: Media; progr
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
     <span className="artwork-placeholder" aria-hidden="true">{item.kind === 'Live TV' ? <Tv /> : item.kind === 'TV Series' ? <Clapperboard /> : item.kind === 'YouTube' ? <Play /> : <Film />}</span>
     <Thumbnail src={item.artwork} fallback={item.fallbackArtwork} />
-    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span>{item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}</>}
-    {watched && <span className="watched-badge">Watched</span>}
+    {badge && item.kind === 'YouTube' && item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}
+    {watched && (item.kind === 'YouTube'
+      ? <span className="watched-badge watched-icon" role="img" aria-label="Watched"><Eye size={16} aria-hidden="true" /></span>
+      : <span className="watched-badge">Watched</span>)}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }
@@ -495,8 +501,8 @@ export function Card({ item, open, favorite, active, portalFavorite, progress, c
       aria-description={episodePreview ? [episodePreview.label, episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
       {(remoteFavorite || remoteInfo) && <span className="tv-card-remote-hints" aria-hidden="true">
-        {remoteFavorite && <span className="tv-remote-yellow">Favorite</span>}
-        {remoteInfo && <span className="tv-remote-blue">Info</span>}
+        {remoteFavorite && <span className="tv-remote-yellow" />}
+        {remoteInfo && <span className="tv-remote-blue" />}
       </span>}
       <strong>{item.title}</strong>
       {item.kind !== 'Live TV' && caption !== null && <small>{caption ?? item.meta}</small>}
