@@ -3,7 +3,7 @@ import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, Play, RefreshCw, Search, Settings, Tv } from 'lucide-react';
 import { adjacentEpisode, channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, videos, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
-import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, isTvLayout, Row, Shelf, BrowseLoadMarker, Tabs, useHoldAction, useIsMobile, WatchNextGlyph } from './ui';
+import { ActionDialog, Artwork, browsePageSize, Button, Card, Dialog, DownloadGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Row, Shelf, BrowseLoadMarker, Tabs, useHoldAction, useIsMobile, WatchNextGlyph } from './ui';
 
 const defaultWatchNext = ['westworld', 'calculus', 'succession', 'mandalorian', 'slow', 'expanse', 'thrones'];
 
@@ -149,7 +149,6 @@ export function MediaActionRow({ item, detail, open, subtitle }: { item: Media; 
 
 export function useBrowse(section: Section) {
   const isMobile = useIsMobile();
-  const isTv = isTvLayout();
   const { state, profile, visible } = useSession();
   const kind = section === 'Live TV' ? 'live' : section === 'Movies' ? 'movie' : 'series';
   const [category, setCategory] = useState(groups[section].all);
@@ -185,7 +184,7 @@ export function useBrowse(section: Section) {
   });
   const filterLabel = `Filter ${section === 'Live TV' ? 'channels' : section === 'TV Series' ? 'TV shows' : 'movies'}...`;
   const searchLabel = filterLabel.replace(/…|\.\.\./g, '');
-  const searchVisible = isTv || searchOpen || query.length > 0;
+  const searchVisible = searchOpen || query.length > 0;
   const closeSearch = () => {
     setQuery('');
     setLimit(browsePageSize);
@@ -198,13 +197,13 @@ export function useBrowse(section: Section) {
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
     <BrowseOrderControls kind={kind}
-      sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favourites'} iconOnly={!isTv}
+      sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favourites'} iconOnly
       changeSort={value => { updatePrefs({ sort: value }); setLimit(browsePageSize); }}
       changePin={value => { updatePrefs({ pinFavorites: value }); setLimit(browsePageSize); }} />
-    {!isTv && (isMobile || !searchVisible) && <IconButton ref={searchButtonRef}
+    {(isMobile || !searchVisible) && <IconButton ref={searchButtonRef}
       label={searchVisible ? 'Hide search' : searchLabel} aria-expanded={searchVisible} aria-pressed={searchVisible}
       onClick={() => { if (searchVisible) closeSearch(); else setSearchOpen(true); }}><Search /></IconButton>}</div>
-    {searchVisible && <Filter label={filterLabel} value={query} autoFocus={!isTv && searchOpen} onClose={!isTv ? closeSearch : undefined}
+    {searchVisible && <Filter label={filterLabel} value={query} autoFocus={searchOpen} onClose={closeSearch}
       change={value => { setQuery(value); setLimit(browsePageSize); }} />}</>;
   return {
     category: selected,
@@ -417,7 +416,6 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favourites' | 'Watch H
   const search = mode === 'Search';
   const history = mode === 'Watch History';
   const favorites = mode === 'Favourites';
-  const isTv = isTvLayout();
   const kinds = favorites ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
   const items = (search ? [...media].sort((a, b) => (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(a.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(a.id) : 9) -
     (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(b.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(b.id) : 9)) : (history ? profile.history : profile.favorites).map(getMedia))
@@ -447,7 +445,7 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favourites' | 'Watch H
   const display = history ? filtered.slice(historyOffset,historyOffset+50) : search && seeded && type === 'All' && !showAll ? filtered.slice(0, 4) : filtered;
   return <div className="list-page"><Heading title={mode} browseToolbar={favorites ? 'results' : undefined}>
     {favorites && <div className="browse-actions" role="group" aria-label="Browse actions">
-      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin iconOnly={!isTv}
+      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin iconOnly
         changeSort={sort => updateFavPrefs({ sort })} changePin={() => {}} />
     </div>}
   </Heading>

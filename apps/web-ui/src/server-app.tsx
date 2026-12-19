@@ -1914,7 +1914,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
   const change = (id: string) => { if (id === category) return; if (kind === 'live' && selectedChannelId) lastLiveChannels.set(memoryKey(category), { ...lastLiveChannels.get(memoryKey(category)), id: selectedChannelId, limit }); setCategory(id); setLimit(kind === 'live' ? lastLiveChannels.get(memoryKey(id))?.limit ?? 100 : 100); setText(''); setSearchOpen(false); setFallbackQuery(''); setFocused(undefined); setPreview(undefined); setManualJob(undefined); setRefreshing(false); };
   const filterLabel = live ? 'Filter channels...' : kind === 'series' ? 'Filter TV shows...' : 'Filter movies...';
   const searchLabel = filterLabel.replace(/…|\.\.\./g, '');
-  const searchVisible = isTv || searchOpen || text.length > 0;
+  const searchVisible = searchOpen || text.length > 0;
   const closeSearch = () => {
     setText('');
     if (live) { setFocused(undefined); setPreview(undefined); }
@@ -1958,13 +1958,13 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
     <IconButton label={refreshing ? 'Refreshing…' : category === 'favorites' ? 'Refresh favourites' : category ? 'Refresh category' : 'Refresh categories'} aria-busy={refreshing} aria-disabled={refreshing} data-focus-id="browse-refresh" onClick={() => void refresh()}><RefreshCw /></IconButton>
     <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
-    <BrowseOrderControls kind={kind} sort={selectedSort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'} iconOnly={!isTv}
+    <BrowseOrderControls kind={kind} sort={selectedSort} pinFavorites={pinFavorites} favoritesOnly={category === 'favorites'} iconOnly
       changeSort={sort => { updatePrefs({ sort }); setLimit(100); }}
       changePin={pinFavorites => { updatePrefs({ pinFavorites }); setLimit(100); }} />
-    {!isTv && (isMobile || !searchVisible) && <IconButton ref={searchButtonRef}
+    {(isMobile || !searchVisible) && <IconButton ref={searchButtonRef}
       label={searchVisible ? 'Hide search' : searchLabel} aria-expanded={searchVisible} aria-pressed={searchVisible}
       onClick={() => { if (searchVisible) closeSearch(); else setSearchOpen(true); }}><Search /></IconButton>}</div>
-    {searchVisible && <Filter label={filterLabel} value={text} autoFocus={!isTv && searchOpen} onClose={!isTv ? closeSearch : undefined}
+    {searchVisible && <Filter label={filterLabel} value={text} autoFocus={searchOpen} onClose={closeSearch}
       change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />}</Heading>
     {refreshing && <RefreshIndicator label={slowRefresh ? 'Still refreshing from the portal' : 'Refreshing from the portal'} />}
     <div className={live ? 'live-layout' : 'browse-layout'}>
@@ -2961,7 +2961,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   const youtubeItemsForTab = isFavorites ? sortedYouTubeFavorites : youtube.items;
   return <div className="list-page"><Heading title={pageLabel(page)} browseToolbar={isFavorites ? 'results' : undefined}>
     {isFavorites && <div className="browse-actions" role="group" aria-label="Browse actions">
-      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin iconOnly={!isTv}
+      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin iconOnly
         changeSort={sort => updateFavPrefs({ sort })} changePin={() => {}} />
     </div>}
   </Heading>

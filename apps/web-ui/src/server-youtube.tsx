@@ -4,7 +4,6 @@ import { ServerError } from './server-api';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubePlaylist, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
-import { isTv } from './platform';
 import { Tabs, ActionDialog, BrowseLoadMarker, Button, Dialog, HoldButton, Card, Empty, Filter, Heading, IconButton, RefreshIndicator, runRemoteColor, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
 import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
@@ -333,7 +332,7 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
   const artwork = (url?: string | null) => url ? (bridge.platform === 'android'
     ? '/artwork?' + new URLSearchParams({ grant: grant.id, url }) : url) : undefined;
   const searchLabel = playlists && !playlist ? 'Search playlists' : 'Search videos';
-  const searchVisible = isTv || searchOpen || search.length > 0;
+  const searchVisible = searchOpen || search.length > 0;
   const closeSearch = () => {
     setSearch('');
     if (query) setQuery('');
@@ -401,16 +400,14 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
         <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} disabled={refreshing} onClick={() => { void categories.fetchPage(false, true); void videos.fetchPage(false, true); }}><RefreshCw /></IconButton>
         <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
         <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
-        {!playlists && <BrowseOrderControls kind="youtube" sort={sort} pinFavorites={pinFavorites} favoritesOnly={favoritesOnly} hidePin={!!channel} iconOnly={!isTv}
+        {!playlists && <BrowseOrderControls kind="youtube" sort={sort} pinFavorites={pinFavorites} favoritesOnly={favoritesOnly} hidePin={!!channel} iconOnly
           changeSort={sort => updatePrefs({ sort })} changePin={pinFavorites => updatePrefs({ pinFavorites })} />}
-        {!playlists && !channel && (!isTv
-          ? <IconButton label="Unwatched only" aria-pressed={unwatchedOnly} onClick={() => setUnwatchedOnly(value => !value)}><EyeOff /></IconButton>
-          : <Button aria-pressed={unwatchedOnly} primary={unwatchedOnly} onClick={() => setUnwatchedOnly(value => !value)}>Unwatched only</Button>)}
-        {!isTv && (isMobile || !searchVisible) && <IconButton ref={searchButtonRef} label={searchVisible ? 'Hide search' : searchLabel}
+        {!playlists && !channel && <IconButton label="Unwatched only" aria-pressed={unwatchedOnly} onClick={() => setUnwatchedOnly(value => !value)}><EyeOff /></IconButton>}
+        {(isMobile || !searchVisible) && <IconButton ref={searchButtonRef} label={searchVisible ? 'Hide search' : searchLabel}
           aria-expanded={searchVisible} aria-pressed={searchVisible} onClick={() => { if (searchVisible) closeSearch(); else setSearchOpen(true); }}><Search /></IconButton>}
       </div>
       {searchVisible && <form className="browse-search-form" onSubmit={e => { e.preventDefault(); setQuery(!playlists && channel ? search.trim() : ''); }}>
-        <Filter label={searchLabel + "..."} value={search} autoFocus={!isTv && searchOpen} onClose={!isTv ? closeSearch : undefined}
+        <Filter label={searchLabel + "..."} value={search} autoFocus={searchOpen} onClose={closeSearch}
           change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
       </form>}
     </>}</Heading>

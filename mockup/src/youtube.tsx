@@ -3,7 +3,7 @@ import { ChevronDown, Eye, EyeOff, Grid2X2, Heart, Link2, List, ListVideo, Plus,
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { subscriptions, videos } from './catalog';
 import { matches, useSession } from './session';
-import { Tabs, isTvLayout, browsePageSize, ActionDialog, Card, Dialog, Row, HoldButton, Button, Empty, Filter, Heading, BrowseLoadMarker, IconButton, useIsMobile, WatchNextGlyph } from './ui';
+import { Tabs, browsePageSize, ActionDialog, Card, Dialog, Row, HoldButton, Button, Empty, Filter, Heading, BrowseLoadMarker, IconButton, useIsMobile, WatchNextGlyph } from './ui';
 
 const owned = [
   { title: 'Liked videos', items: videos.slice(0, 5) },
@@ -29,7 +29,6 @@ function MobileLibrarySelector({ options, value, change }: { options: string[]; 
 }
 
 export function YouTube() {
-  const isTv = isTvLayout();
   const isMobile = useIsMobile();
   const LibraryTabs = isMobile ? MobileLibrarySelector : Tabs;
   const { route, go, state, profile, updateProfile, setModal } = useSession();
@@ -144,7 +143,7 @@ export function YouTube() {
     node.focus({ preventScroll: true });
   }, [targetVideo, filtered, list]);
   const searchLabel = playlists && !playlist ? 'Search playlists' : 'Search videos';
-  const searchVisible = isTv || searchOpen || text.length > 0;
+  const searchVisible = searchOpen || text.length > 0;
   const closeSearch = () => {
     setText('');
     setPageSize(browsePageSize);
@@ -156,16 +155,14 @@ export function YouTube() {
       <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton>
       <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
       <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
-      {!playlists && <BrowseOrderControls kind="youtube" sort={sort} pinFavorites={pinFavorites} favoritesOnly={channel === 'Favourites'} hidePin={!aggregate} iconOnly={!isTv}
+      {!playlists && <BrowseOrderControls kind="youtube" sort={sort} pinFavorites={pinFavorites} favoritesOnly={channel === 'Favourites'} hidePin={!aggregate} iconOnly
         changeSort={value => { updatePrefs({ sort: value }); setPageSize(browsePageSize); }}
         changePin={value => { updatePrefs({ pinFavorites: value }); setPageSize(browsePageSize); }} />}
-      {!playlists && aggregate && (!isTv
-        ? <IconButton label="Unwatched only" aria-pressed={unwatchedOnly} onClick={() => { setUnwatchedOnly(value => !value); setPageSize(browsePageSize); }}><EyeOff /></IconButton>
-        : <Button primary={unwatchedOnly} aria-pressed={unwatchedOnly} onClick={() => { setUnwatchedOnly(value => !value); setPageSize(browsePageSize); }}>Unwatched only</Button>)}
-      {!isTv && (isMobile || !searchVisible) && <IconButton ref={searchButtonRef} label={searchVisible ? 'Hide search' : searchLabel}
+      {!playlists && aggregate && <IconButton label="Unwatched only" aria-pressed={unwatchedOnly} onClick={() => { setUnwatchedOnly(value => !value); setPageSize(browsePageSize); }}><EyeOff /></IconButton>}
+      {(isMobile || !searchVisible) && <IconButton ref={searchButtonRef} label={searchVisible ? 'Hide search' : searchLabel}
         aria-expanded={searchVisible} aria-pressed={searchVisible} onClick={() => { if (searchVisible) closeSearch(); else setSearchOpen(true); }}><Search /></IconButton>}
     </div>
-    {searchVisible && <Filter label={searchLabel + "..."} value={text} autoFocus={!isTv && searchOpen} onClose={!isTv ? closeSearch : undefined}
+    {searchVisible && <Filter label={searchLabel + "..."} value={text} autoFocus={searchOpen} onClose={closeSearch}
       change={value => { setText(value); setPageSize(browsePageSize); }} />}
   </>}</Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :

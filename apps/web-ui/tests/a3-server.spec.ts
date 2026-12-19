@@ -1326,14 +1326,14 @@ test('series navigation separates actions from seasons and episodes', async ({ p
 test('catalog sort and pinning are remote-friendly and scoped to server queries', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
-  const pin = page.getByRole('checkbox', { name: 'Pin favourites' });
-  await expect(pin).toBeChecked();
+  const pin = page.getByRole('button', { name: 'Pin favourites' });
+  await expect(pin).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
   await expect(page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Alphabetical (A–Z)' })).toBeFocused();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
   await pin.focus();
   await page.keyboard.press('Enter');
-  await expect(pin).not.toBeChecked();
+  await expect(pin).toHaveAttribute('aria-pressed', 'false');
   const requested = (path: string, sort: string, pin?: string) => page.evaluate(({ path, sort, pin }) =>
     (window as any).a3Test.requests.some((r: any) => {
       if (!r.path?.startsWith('/api/v1/' + path + '?')) return false;
@@ -1354,7 +1354,7 @@ test('Live TV sorting and pinning sit in the header with channel-number options'
   await page.goto('/');
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
   const toolbar = page.locator('.heading .tools');
-  await expect(toolbar.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
+  await expect(toolbar.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'true');
   await expect(toolbar.getByRole('button', { name: 'Refresh categories' })).toBeVisible();
   await expect(toolbar.getByRole('button', { name: 'List view' })).toBeVisible();
   await toolbar.getByRole('button', { name: 'Sort: Recently played' }).click();
@@ -1410,32 +1410,32 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Channel number (ascending)' }).click();
-  await page.getByRole('checkbox', { name: 'Pin favourites' }).uncheck();
+  await page.getByRole('button', { name: 'Pin favourites' }).click();
 
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
-  await page.getByRole('checkbox', { name: 'Pin favourites' }).uncheck();
+  await page.getByRole('button', { name: 'Pin favourites' }).click();
 
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Unwatched only', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveCount(0);
 
   await page.reload();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
@@ -1443,23 +1443,23 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Channel number (ascending)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).not.toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'false');
 
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Last update (newest first)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).not.toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'false');
 
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Reverse alphabetical (Z–A)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'true');
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sort: Last update (newest first)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveCount(0);
 });
 
 test('scoped server events suppress redundant reloads and preserve focus on Live TV and YouTube', async ({ page }) => {
@@ -1528,7 +1528,7 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       await page.getByRole('link', { name: section, exact: true }).click();
       const group = page.locator('.heading .tools').getByRole('group', { name: 'Browse actions' });
       await expect(group.getByRole('button', { name: /Sort:/ })).toBeVisible();
-      await expect(group.getByRole('checkbox', { name: 'Pin favourites' })).toBeVisible();
+      await expect(group.getByRole('button', { name: 'Pin favourites' })).toBeVisible();
       const geometry = await group.evaluate(node => {
         const controls = [...node.querySelectorAll(':scope > button, :scope > label')].map(el => el.getBoundingClientRect());
         const header = node.closest('.heading')!.getBoundingClientRect();
@@ -1536,11 +1536,14 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
         return { count: controls.length, rowSpread: Math.max(...centers) - Math.min(...centers),
           contained: controls.every(r => r.left >= header.left - 1 && r.right <= header.right + 1 && r.bottom <= header.bottom + 1) };
       });
-      expect(geometry.count).toBe(5);
+      expect(geometry.count).toBe(6);
       expect(geometry.rowSpread).toBeLessThanOrEqual(2);
       expect(geometry.contained).toBe(true);
       const search = page.locator('.heading .tools').getByRole('searchbox');
-      await expect(search).toBeVisible();
+      await expect(search).toHaveCount(0);
+      const searchButton = group.getByRole('button', { name: /^Filter / });
+      await searchButton.click();
+      await expect(search).toBeFocused();
       expect(await search.evaluate(el => {
         const tools = el.closest('.tools')!;
         const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
@@ -1550,6 +1553,8 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
           ((rect.left >= group.right - 2 && rect.left - group.right <= 10) ||
             (rect.top >= group.bottom - 2 && Math.abs(group.right - bounds.right) <= 2));
       })).toBe(true);
+      await search.press('Escape');
+      await expect(searchButton).toBeFocused();
     }
   }
 });
@@ -1953,7 +1958,9 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   await channel.click();
   await expect(page.locator('.youtube-feed-label h3')).toContainText('('+ (1234).toLocaleString()+')');
   await expect(channel).toHaveAttribute('aria-pressed','true');
-  await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Search videos',exact:true}).click();
+  await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeFocused();
+  await page.getByRole('button',{name:'Close search',exact:true}).click();
   await expect(page.getByRole('button',{name:'Remove from Watch Next',exact:true})).toHaveAttribute('aria-pressed','true');
   const actions=page.getByRole('group',{name:'Channel actions',exact:true});
   await expect(actions.locator('svg').first()).toHaveCSS('color', 'rgb(239, 68, 68)');
@@ -2370,9 +2377,9 @@ test('catalog headers retrace to the originating pane and focused control', asyn
     const sort = header.getByRole('button', { name: /^Sort:/ });
     const search = header.getByRole('searchbox');
     await expect(sort).toBeFocused();
-    await expect(search).toBeVisible();
+    await expect(search).toHaveCount(0);
     // Search is the last toolbar control in DOM and directional order.
-    await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
+    await expect(header.locator('button:enabled').last()).toHaveAccessibleName(/^(Filter |Search videos)/);
     await page.keyboard.press('ArrowLeft');
     await page.keyboard.press('ArrowRight');
     await expect(sort).toBeFocused();
@@ -2961,6 +2968,7 @@ test('compact catalog jumps to item 6000 without replaying rich pages', async ({
   expect(await grid.locator('.card-link').count()).toBeLessThanOrEqual(120);
   const requests=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')));
   expect(requests.length).toBeLessThanOrEqual(2);
+  await page.getByRole('button',{name:'Filter movies',exact:true}).click();
   await page.getByRole('searchbox',{name:'Filter movies'}).fill('5999');
   await expect(last).toBeVisible();
   await expect(grid.locator('.card-link')).toHaveCount(1);
@@ -2987,6 +2995,7 @@ test('oversized catalog jumps directly to final rich window and keeps bounded DO
   const offsets=await page.evaluate(()=>(window as any).a3Test.requests.filter((r:any)=>r.path?.startsWith('/api/v1/catalog?')&&new URL(r.path,location.origin).searchParams.get('window')==='true').map((r:any)=>Number(new URL(r.path,location.origin).searchParams.get('offset'))));
   expect(offsets).toContain(43900);
   expect(offsets.length).toBeLessThanOrEqual(4);
+  await page.getByRole('button',{name:'Filter movies',exact:true}).click();
   await page.getByRole('searchbox',{name:'Filter movies'}).fill('43999');
   await expect(last).toBeVisible();
   await expect(grid.locator('.card-link')).toHaveCount(1);

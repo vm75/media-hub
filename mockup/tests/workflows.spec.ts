@@ -699,16 +699,11 @@ test('browse header returns to the original content on every media screen', asyn
       const header = page.locator('.heading [data-browse-toolbar]');
       const sort = header.getByRole('button', { name: /^Sort:/ });
       await expect(sort).toBeFocused();
-      if (!layout) {
-        await header.locator('.browse-actions > button:last-child').click();
-      }
       const search = header.getByRole('searchbox');
-      await expect(search).toBeVisible();
-      if (!layout) {
-        await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('aria-label', 'Close search');
-      } else {
-        await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
-      }
+      await expect(search).toHaveCount(0);
+      await header.getByRole('button', { name: /^(Filter |Search videos)/ }).click();
+      await expect(search).toBeFocused();
+      await expect(header.locator('button:enabled,input:enabled').last()).toHaveAccessibleName('Close search');
       expect(await search.evaluate(el => {
         const tools = el.closest('.tools')!;
         const group = tools.querySelector('.browse-actions')!.getBoundingClientRect();
@@ -718,9 +713,7 @@ test('browse header returns to the original content on every media screen', asyn
           ((rect.left >= group.right - 2 && rect.left - group.right <= 10) ||
             (rect.top >= group.bottom - 2 && Math.abs(group.right - bounds.right) <= 2));
       })).toBe(true);
-      if (!layout) {
-        await sort.focus();
-      }
+      await sort.focus();
       await page.keyboard.press('ArrowLeft');
       await page.keyboard.press('ArrowRight');
       await expect(sort).toBeFocused();
