@@ -1,6 +1,6 @@
 import { traceUi } from './diagnostics';
 // A2 HTTP contract. Keep provider credentials and raw provider responses on the server.
-export type BaseSort = 'name' | 'name_desc' | 'updated' | 'channel_number' | 'channel_number_desc';
+export type BaseSort = 'name' | 'name_desc' | 'updated' | 'updated_asc' | 'channel_number' | 'channel_number_desc';
 export type BrowseSort = BaseSort | 'recent';
 export type BrowseOrder = BaseSort | `recent_${BaseSort}`;
 export type ServerKind = 'live' | 'movie' | 'series';
@@ -17,6 +17,7 @@ export type ServerItem = {
   progress?: number | null;
   year?: string | null;
   seasons?: number | null;
+  updated?: number | null;
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
@@ -99,9 +100,9 @@ export type ServerEvent = { topic: string; catalog_scope?: CatalogScope; item?: 
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null; episode_title?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
 export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_tracked?: boolean; video_count?: number | null };
-export type YouTubePlaylist = Pick<YouTubeChannel, 'id' | 'title' | 'artwork' | 'favorite' | 'video_count'>;
+export type YouTubePlaylist = Pick<YouTubeChannel, 'id' | 'title' | 'artwork' | 'favorite' | 'video_count'> & { linked?: boolean };
 export type YouTubeVideo = { entry_id?: string; position?: number; played_at?: number | null; channel_played_at?: number | null; channel_favorite?: boolean; id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
-export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
+export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'; updated?: number | null; published?: string | null} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
 export type ParentalStatus = { configured: boolean; unlocked: boolean; can_reset: boolean };
@@ -115,6 +116,7 @@ export interface Transport {
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean, message?: string) {
     super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_client_token' && message ? message : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? message || 'This portal account already has an active stream.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+      code === 'playlist_unavailable' && message ? message :
       code === 'portal_rate_limited' ? 'The IPTV portal is rate limiting requests. Retry after the cooldown.' :
       code === 'catalog_revision_changed' ? 'The catalog changed. Reload the current window.' :
       code === 'portal_busy' ? 'The IPTV portal is handling another request. Retry shortly.' :
@@ -270,6 +272,9 @@ export class ServerApi {
   youtubePlaylists(page?: string, force = false) {
     return this.call<YouTubePage<YouTubePlaylist>>('GET', endpoint('youtube/playlists', { ...(page && { page }), force }));
   }
+  setYouTubePlaylistLink(id: string, add: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('youtube/playlist-link'), { id, add });
+  }
   youtubePlaylistItems(playlist: string, page?: string, force = false) {
     return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/playlist-items', { playlist, ...(page && { page }), force }));
   }
@@ -281,7 +286,7 @@ export class ServerApi {
     return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(force ? { force } : {}), ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));
   }
   youtubeLibrary(view: 'favorites' | 'history', page?: string) { return this.call<YouTubePage<YouTubeLibraryItem>>('GET', endpoint('youtube/library', {view, ...(page ? {page} : {})})); }
-  youtubeQueue() { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue')); }
+  youtubeQueue(channel?: string) { return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/queue', channel ? { after_channel: channel } : undefined)); }
   async changeYouTubeWatchNext(id: string, action: 'hide' | 'add' | 'startfrom', video?: string) {
     const result = await this.call<{updated: boolean}>('PUT', endpoint('youtube/watch-next'), {id, action, video});
     this.invalidate('youtube');
@@ -396,7 +401,9 @@ export class ServerApi {
   favorite(kind: ServerKind, id: string, value: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
   }
-  history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent') { return this.call<HistoryRow[]>('GET', endpoint('history', { view })); }
+  history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent', after?: { after_series: string } | { after_download: string }) {
+    return this.call<HistoryRow[]>('GET', endpoint('history', { view, ...after }));
+  }
   async historyPage(offset: number, kind?: ServerKind) {
     const result = await this.call<{items: HistoryRow[]; next_offset: number | null} | HistoryRow[]>('GET', endpoint('history', {view: 'recent', offset, ...(kind ? {kind} : {})}));
     // Older servers return the legacy fixed-size array.

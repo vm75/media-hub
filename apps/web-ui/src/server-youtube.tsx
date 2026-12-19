@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Grid2X2, Heart, List, ListVideo, RefreshCw, Search } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, Grid2X2, Heart, Link2, List, ListVideo, Plus, RefreshCw, Search, Unlink } from 'lucide-react';
+import { ServerError } from './server-api';
 import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubePlaylist, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
 import { isTv } from './platform';
-import { Tabs, ActionDialog, BrowseLoadMarker, Button, HoldButton, Card, Empty, Filter, Heading, IconButton, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
+import { Tabs, ActionDialog, BrowseLoadMarker, Button, Dialog, HoldButton, Card, Empty, Filter, Heading, IconButton, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
 import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
@@ -12,6 +13,24 @@ type Props = { api: ServerApi; bridge: ServerBridge; grant: SavedGrant; revision
 const message = (e: unknown) => e instanceof Error ? e.message : 'YouTube operation failed';
 const matches = (value: string, filter: string) => value.toLowerCase().includes(filter.trim().toLowerCase());
 const byDate = (a: YouTubeVideo, b: YouTubeVideo) => b.published.localeCompare(a.published);
+
+const libraries = ['Subscriptions', 'Playlists'];
+
+function MobileLibrarySelector({ options, value, change }: { options: string[]; value: string; change: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  const initialFocus = useRef<HTMLButtonElement>(null);
+  useBackLayer(open, close);
+  return <>
+    <Button className="library-selector" aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => setOpen(true)}>{value}<ChevronDown size={16} /></Button>
+    {open && <Dialog title="YouTube library" close={close} initialFocus={initialFocus}>
+      <div className="sort-options">{options.map(name =>
+        <Button key={name} ref={name === value ? initialFocus : undefined} primary={name === value}
+          aria-pressed={name === value} onClick={() => { close(); if (name !== value) change(name); }}>{name}</Button>)}</div>
+    </Dialog>}
+  </>;
+}
 
 function useStatus(api: ServerApi, revision = 0) {
   const [value, setValue] = useState<YouTubeStatus>();
@@ -151,21 +170,59 @@ export function usePage<T extends { id: string }>(key: string, enabled: boolean,
   return { ...current, fetchPage, updateItem };
 }
 
-export async function launchYouTubeVideo(api: ServerApi, bridge: ServerBridge, grant: SavedGrant, video: YouTubeVideo) {
-  await bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id));
-  await api.setYouTubeWatched(video.id, true, video);
+export type PlaylistTail = { id: string; items: YouTubeVideo[]; next?: string | null };
+export type YouTubeReturn = { kind: 'youtube'; video: YouTubeVideo; playlist?: PlaylistTail };
+export type LaunchVideo = (video: YouTubeVideo, playlist?: PlaylistTail) => Promise<void>;
+
+// External players expose no end event. Wait for a real departure and return,
+// even when the watched request resolves after the app regains focus.
+export function useYouTubeLaunch({ api, bridge, grant }: Props, entry: number, onReturn: (target: YouTubeReturn) => void): LaunchVideo {
+  const pending = useRef<AbortController | undefined>(undefined);
+  useEffect(() => () => pending.current?.abort(), [api, entry]);
+  return async (video, playlist) => {
+    pending.current?.abort();
+    const controller = pending.current = new AbortController();
+    const { signal } = controller;
+    let away = false, returned = false, saved = false;
+    const finish = () => {
+      if (!signal.aborted && returned && saved) {
+        controller.abort();
+        onReturn({ kind: 'youtube', video, playlist });
+      }
+    };
+    const leave = () => { away = true; };
+    const onReturnToApp = () => { returned = true; finish(); };
+    const resume = () => { if (away && !document.hidden) onReturnToApp(); };
+    window.addEventListener('blur', leave, { signal });
+    window.addEventListener('focus', resume, { signal });
+    document.addEventListener('visibilitychange', () => document.hidden ? leave() : resume(), { signal });
+    try {
+      await bridge.openExternal(grant.id, 'https://www.youtube.com/watch?v=' + encodeURIComponent(video.id), onReturnToApp, signal);
+      await api.setYouTubeWatched(video.id, true, video);
+      api.invalidate('youtube');
+      saved = true;
+      finish();
+    } catch (error) {
+      controller.abort();
+      throw error;
+    }
+  };
 }
 
-export function ServerYouTube({ api, bridge, grant, settings, revision, initialChannel, initialVideoId, prefKey = 'media-hub-browse:youtube' }: Props & {
-  settings: () => void; revision: number; initialChannel?: YouTubeChannel; initialVideoId?: string; prefKey?: string;
+export function ServerYouTube({ api, bridge, grant, launch, settings, revision, initialChannel, initialVideoId, prefKey = 'media-hub-browse:youtube' }: Props & {
+  launch: LaunchVideo; settings: () => void; revision: number; initialChannel?: YouTubeChannel; initialVideoId?: string; prefKey?: string;
 }) {
   const isMobile = useIsMobile();
+  const LibraryTabs = isMobile ? MobileLibrarySelector : Tabs;
   const status = useStatus(api);
   const connected = status.value?.connected === true;
   const [tab, setTab] = useViewState('youtube-tab', 'Subscriptions');
   const playlists = tab === 'Playlists';
   const [playlist, setPlaylist] = useViewState<YouTubePlaylist | undefined>('youtube-playlist', undefined);
   const [playlistFavorites, setPlaylistFavorites] = useViewState('youtube-playlist-favorites', false);
+  const [adding, setAdding] = useState(false);
+  const linkInput = useRef<HTMLInputElement>(null);
+  const [linkError, setLinkError] = useState('');
   const [channel, setChannel] = useViewState<YouTubeChannel | undefined>('youtube-channel', initialChannel);
   const [search, setSearch] = useViewState('youtube-filter', '');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -179,6 +236,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
   const [menuChannel, setMenuChannel] = useState<YouTubeChannel>();
   const [actionBusy, setActionBusy] = useState(false);
   const launching = useRef(false);
+  useBackLayer(adding, () => { if (!actionBusy) setAdding(false); });
   useBackLayer(!!menuChannel, () => setMenuChannel(undefined));
   useBackLayer(!!selected, () => setSelected(undefined));
   const [scrolledVideo, setScrolledVideo] = useViewState('youtube-target-scrolled', false);
@@ -235,11 +293,32 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
     openedCard.current = undefined;
     if (document.activeElement !== document.body) return;
     const first = document.querySelector<HTMLElement>('.youtube-feed .card-link, .youtube-feed .row-main, .youtube-feed [role="alert"] button');
-    (first ?? document.querySelector<HTMLElement>('.youtube-subscriptions > [aria-pressed="true"]'))?.focus();
+    (first ?? document.querySelector<HTMLElement>('.youtube-choices > [aria-pressed="true"]'))?.focus();
   }, [playlists, playlist, entries.loading]);
   function selectPlaylist(next?: YouTubePlaylist, favorites = false) {
     setPlaylist(next); setPlaylistFavorites(favorites);
     setSearch(''); setSearchOpen(false); setActionError('');
+  }
+  async function changeLink(value: string, add: boolean) {
+    if (actionBusy) return;
+    setActionBusy(true); setLinkError(''); setActionError('');
+    try {
+      const result = await api.setYouTubePlaylistLink(value.trim(), add);
+      if (add && !result.updated) {
+        setLinkError('This playlist is already in your library.');
+        return;
+      }
+      setAdding(false);
+      selectPlaylist();
+      await library.fetchPage();
+    } catch (error) {
+      const showError = add ? setLinkError : setActionError;
+      if (error instanceof ServerError && error.code === 'invalid_request') {
+        showError('Enter a YouTube playlist URL or ID.');
+      } else if (error instanceof ServerError && [404, 405].includes(error.status)) {
+        showError('Playlist linking is unavailable on this server. Update or restart Media Hub and try again.');
+      } else showError(message(error));
+    } finally { setActionBusy(false); }
   }
   async function togglePlaylistFavorite(item: YouTubePlaylist) {
     setActionBusy(true); setActionError('');
@@ -261,11 +340,16 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
     requestAnimationFrame(() => searchButtonRef.current?.focus());
   };
   const videoTitle = (video: YouTubeVideo) => video.position == null ? video.title : (video.position + 1) + '. ' + video.title;
+  function playVideo(video: YouTubeVideo) {
+    const index = entries.items.findIndex(item => item.entry_id === video.entry_id);
+    return launch(video, playlists && playlist && index >= 0
+      ? { id: playlist.id, items: entries.items.slice(index + 1), next: entries.next } : undefined);
+  }
   function openVideo(video: YouTubeVideo) {
     if (launching.current) return;
     launching.current = true;
     setActionError('');
-    void launchYouTubeVideo(api, bridge, grant, video)
+    void playVideo(video)
       .then(() => videos.fetchPage(), e => setActionError(message(e)))
       .finally(() => { launching.current = false; });
   }
@@ -317,9 +401,13 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
       <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions" aria-label={tab}>
         <header className="youtube-tabs" data-browse-toolbar="subscriptions">
-          <Tabs options={['Subscriptions', 'Playlists']} value={tab} forceDropdownOnMobile label="YouTube library"
+          <LibraryTabs options={libraries} value={tab}
             change={value => { setTab(value); setSearch(''); setQuery(''); setSearchOpen(false); setActionError(''); }} />
         </header>
+        {playlists && <Button aria-label="Add playlist" onClick={() => { setLinkError(''); setAdding(true); }}>
+          <Plus size={18}/>{!isMobile && <strong>Add playlist</strong>}
+        </Button>}
+        <div className="youtube-choices" key={tab}>
         {playlists ? <>
           <Button selectOnFocus primary={!playlist && !playlistFavorites} aria-pressed={!playlist && !playlistFavorites} aria-label="All playlists" onClick={() => selectPlaylist()}>
             <ListVideo size={16}/><strong>All playlists</strong><small className="subscription-count">{total}</small>
@@ -330,7 +418,7 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
           {library.items.map(item => <Button selectOnFocus key={item.id} data-focus-id={'playlist:' + item.id}
             primary={playlist?.id === item.id} aria-pressed={playlist?.id === item.id} aria-label={item.title} title={item.title}
             onClick={() => selectPlaylist(item)}>
-            {item.favorite && <Heart size={16} fill="currentColor" className="accent" />}<strong>{item.title}</strong>
+            {item.linked && <Link2 size={16}/>}{item.favorite && <Heart size={16} fill="currentColor" className="accent" />}<strong>{item.title}</strong>
             <small className="subscription-count">{item.video_count?.toLocaleString()}</small>
           </Button>)}
         </> : <>
@@ -348,10 +436,11 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         {categories.error && <p role="alert">{categories.error}</p>}
         {categories.next && <BrowseLoadMarker key={tab} shown={categories.items.length} busy={categories.refreshing} loadMore={() => void categories.fetchPage(true)} />}
         {categories.error && <Button onClick={() => void categories.fetchPage(!!categories.next)}>Retry {tab.toLowerCase()}</Button>}
+        </div>
       </aside><section className="youtube-feed" data-browse-pane="results" aria-label={playlists && !playlist ? 'YouTube playlists' : 'YouTube videos'}>
         {playlists && <div className="youtube-feed-heading">
           <div className="youtube-feed-label"><h3>{currentPlaylist?.title ?? (playlistFavorites ? 'Favorites' : 'All playlists')}</h3>
-            <small>{currentPlaylist ? 'Playlist order' : 'Liked videos and playlists you created'}</small>
+            <small>{currentPlaylist ? (currentPlaylist.linked ? 'Linked · Playlist order' : 'Playlist order') : 'Liked videos and your playlists'}</small>
           </div>
           {currentPlaylist && <div className="youtube-channel-actions" data-browse-toolbar="results">
             <IconButton className={`favorite detail-icon-action ${currentPlaylist.favorite ? 'is-favorite' : ''}`}
@@ -359,6 +448,8 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
               aria-pressed={!!currentPlaylist.favorite} disabled={actionBusy} onClick={() => void togglePlaylistFavorite(currentPlaylist)}>
               <Heart fill={currentPlaylist.favorite ? 'currentColor' : 'none'} />
             </IconButton>
+            {currentPlaylist.linked && <IconButton className="detail-icon-action" label="Remove link from Media Hub"
+              disabled={actionBusy} onClick={() => void changeLink(currentPlaylist.id, false)}><Unlink /></IconButton>}
           </div>}
         </div>}
         {playlists && !playlist && <>
@@ -401,6 +492,15 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         {videos.next && !videos.error && <BrowseLoadMarker key={videos.next} shown={videos.items.length} batchSize={videos.pageSize ?? 50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
         </>}
       </section></div>}
+    {adding && connected && <Dialog title="Add playlist" initialFocus={linkInput} close={() => { if (!actionBusy) setAdding(false); }}>
+      <form className="editor" onSubmit={event => { event.preventDefault(); void changeLink(linkInput.current!.value, true); }}>
+        <label>YouTube playlist URL or ID<input ref={linkInput} required maxLength={2048} autoComplete="off"
+          spellCheck={false} autoCapitalize="none" readOnly={actionBusy} onChange={() => setLinkError('')} /></label>
+        {linkError && <p role="alert">{linkError}</p>}
+        <footer><Button disabled={actionBusy} onClick={() => setAdding(false)}>Cancel</Button>
+          <Button primary type="submit" disabled={actionBusy}>{actionBusy ? 'Adding…' : 'Add'}</Button></footer>
+      </form>
+    </Dialog>}
     {menuChannel && connected && <ActionDialog title={menuChannel.title} subtitle="YouTube subscription"
       busy={actionBusy} error={actionError || menuUploads.error} close={() => setMenuChannel(undefined)} actions={[
         { label: menuChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites', primary: true, remoteColor: 'yellow',
@@ -417,11 +517,11 @@ export function ServerYouTube({ api, bridge, grant, settings, revision, initialC
         subs.updateItem(channel.id, { watch_next_tracked: true });
         setChannel(old => old?.id === channel.id ? { ...old, watch_next_tracked: true } : old);
         refresh();
-      } : undefined} api={api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
+      } : undefined} api={api} launch={playVideo} video={selected} close={() => setSelected(undefined)} queueChanged={() => void videos.fetchPage()} />}
   </>;
 }
 
-export function VideoDetails({ api, bridge, grant, video, close, queued = false, queueChanged, onGoToVideo, startFrom }: Props & {
+export function VideoDetails({ api, launch, video, close, queued = false, queueChanged, onGoToVideo, startFrom }: { api: ServerApi; launch: LaunchVideo;
   video: YouTubeVideo; close: () => void; queued?: boolean; queueChanged?: () => void; onGoToVideo?: () => void; startFrom?: () => Promise<void>;
 }) {
   const [inQueue, setInQueue] = useState(queued);
@@ -439,7 +539,7 @@ export function VideoDetails({ api, bridge, grant, video, close, queued = false,
   async function play() {
     setBusy(true); setError('');
     try {
-      await launchYouTubeVideo(api, bridge, grant, video);
+      await launch(video);
       latest.current.queueChanged?.();
       latest.current.close();
     } catch (e) { setError(message(e)); }

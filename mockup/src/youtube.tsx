@@ -1,28 +1,70 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Eye, EyeOff, Grid2X2, Heart, List, ListVideo, RefreshCw, Search, Smartphone } from 'lucide-react';
+import { ChevronDown, Eye, EyeOff, Grid2X2, Heart, Link2, List, ListVideo, Plus, RefreshCw, Search, Smartphone, Unlink } from 'lucide-react';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { subscriptions, videos } from './catalog';
 import { matches, useSession } from './session';
-import { Tabs, isTvLayout, browsePageSize, ActionDialog, Card, Row, HoldButton, Button, Empty, Filter, Heading, BrowseLoadMarker, IconButton, useIsMobile, WatchNextGlyph } from './ui';
+import { Tabs, isTvLayout, browsePageSize, ActionDialog, Card, Dialog, Row, HoldButton, Button, Empty, Filter, Heading, BrowseLoadMarker, IconButton, useIsMobile, WatchNextGlyph } from './ui';
 
-const collections = [
+const owned = [
   { title: 'Liked videos', items: videos.slice(0, 5) },
   { title: 'Science lectures', items: [videos[3], videos[1], videos[6]] },
   { title: 'Design', items: [videos[4], videos[0]] },
 ];
 
+const libraries = ['Subscriptions', 'Playlists'];
+
+function MobileLibrarySelector({ options, value, change }: { options: string[]; value: string; change: (value: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const close = () => setOpen(false);
+  const initialFocus = useRef<HTMLButtonElement>(null);
+  return <>
+    <Button className="library-selector" aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => setOpen(true)}>{value}<ChevronDown size={16} /></Button>
+    {open && <Dialog title="YouTube library" close={close} initialFocus={initialFocus}>
+      <div className="sort-options">{options.map(name =>
+        <Button key={name} ref={name === value ? initialFocus : undefined} primary={name === value}
+          aria-pressed={name === value} onClick={() => { close(); if (name !== value) change(name); }}>{name}</Button>)}</div>
+    </Dialog>}
+  </>;
+}
+
 export function YouTube() {
   const isTv = isTvLayout();
   const isMobile = useIsMobile();
+  const LibraryTabs = isMobile ? MobileLibrarySelector : Tabs;
   const { route, go, state, profile, updateProfile, setModal } = useSession();
   const [menu, setMenu] = useState<string>();
   const [video, setVideo] = useState<typeof videos[number]>();
   const playlists = route[1] === 'playlists';
   const channel = playlists ? '' : route[1] ?? '';
   const selection = playlists ? route[2] : undefined;
+  const [adding, setAdding] = useState(false);
+  const linkInput = useRef<HTMLInputElement>(null);
+  const [linkError, setLinkError] = useState('');
+  const links = profile.playlistLinks ?? [];
+  const collections = [owned[0], ...links.map(title => ({ title, items: videos.slice(2, 6) })), ...owned.slice(1)];
   const playlist = collections.find(item => item.title === selection);
+  function play(id: string) {
+    const remaining = playlist?.items.slice(playlist.items.findIndex(item => item.id === id) + 1);
+    go(['youtube-player', id, ...(remaining ? ['playlist', ...remaining.map(item => item.id)] : [])].join('/'));
+  }
   const saved = profile.playlistFavorites ?? [];
   const favorite = !!playlist && saved.includes(playlist.title);
+  function addLink() {
+    const input = linkInput.current!.value.trim();
+    const id = input.includes('?') ? new URLSearchParams(input.split('?')[1]).get('list') : input;
+    if (!id || !/^[\w-]{1,128}$/.test(id) || id === 'Favorites') {
+      setLinkError('Enter a public or unlisted YouTube playlist URL or ID.');
+      return;
+    }
+    if (collections.some(item => item.title === id)) {
+      setLinkError('This playlist is already in your library.');
+      return;
+    }
+    updateProfile(p => ({ ...p, playlistLinks: [...links, id] }));
+    setAdding(false);
+    choosePlaylist();
+  }
   function choosePlaylist(name?: string) {
     setText(''); setSearchOpen(false); setPageSize(browsePageSize);
     go(name ? 'youtube/playlists/' + name : 'youtube/playlists');
@@ -130,28 +172,37 @@ export function YouTube() {
       <div className="browse-layout youtube-browse">
         <aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions">
           <header className="youtube-tabs" data-browse-toolbar="subscriptions">
-            <Tabs options={['Subscriptions', 'Playlists']} value={playlists ? 'Playlists' : 'Subscriptions'} forceDropdownOnMobile label="YouTube library"
+            <LibraryTabs options={libraries} value={playlists ? 'Playlists' : 'Subscriptions'}
               change={value => { setText(''); setSearchOpen(false); go(value === 'Playlists' ? 'youtube/playlists' : 'youtube'); }} />
           </header>
+        {playlists && <Button aria-label="Add playlist" onClick={() => { setLinkError(''); setAdding(true); }}>
+          <Plus size={18}/>{!isMobile && <strong>Add playlist</strong>}
+        </Button>}
+        <div className="youtube-choices" key={playlists ? 'playlists' : 'subscriptions'}>
         {playlists ? [undefined, 'Favorites', ...collections.map(item => item.title)].map(name =>
           <Button key={name ?? 'all'} selectOnFocus primary={selection === name} aria-pressed={selection === name} onClick={() => choosePlaylist(name)}>
             {!name ? <ListVideo size={16}/> : name === 'Favorites' || saved.includes(name) ? <Heart size={16}/> : null}
-            <strong>{name ?? 'All playlists'}</strong><small>{name ? collections.find(item => item.title === name)?.items.length : collections.length}</small>
+            {name && links.includes(name) && <Link2 size={16}/>}<strong>{name ?? 'All playlists'}</strong><small>{name ? collections.find(item => item.title === name)?.items.length : collections.length}</small>
           </Button>) : ['', 'Favorites', ...[...subscriptions].sort((a, b) => pinned(favorites.includes(a), favorites.includes(b))
           || (sort === 'recent' ? channelRank(a) - channelRank(b) : 0)
           || (order === 'updated' ? latestIndex(a) - latestIndex(b) : 0)
           || byName(a, b))].map(name => <HoldButton selectOnFocus key={name} onHold={name && name !== 'Favorites' ? () => setMenu(name) : undefined} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setText(''); setSearchOpen(false); setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
             {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : favorites.includes(name) ? <Heart className="accent" fill="currentColor" size={16} aria-hidden="true" /> : null}<strong>{name || 'All subscriptions'}</strong><small className="subscription-count">{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
-        </HoldButton>)}</aside>
+        </HoldButton>)}
+        </div></aside>
         <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
         {playlists && <div className="youtube-feed-heading">
-          <div className="youtube-feed-label"><h3>{selection ?? 'All playlists'}</h3><small>{playlist ? 'Playlist order' : 'Liked videos and playlists you created'}</small></div>
+          <div className="youtube-feed-label"><h3>{selection ?? 'All playlists'}</h3><small>{playlist ? (links.includes(playlist.title) ? 'Linked · Playlist order' : 'Playlist order') : 'Liked videos and your playlists'}</small></div>
           {playlist && <div className="youtube-channel-actions" data-browse-toolbar="results">
             <IconButton className={`favorite detail-icon-action ${favorite ? 'is-favorite' : ''}`} aria-pressed={favorite}
               label={favorite ? 'Remove playlist from favorites' : 'Add playlist to favorites'}
               onClick={() => updateProfile(p => ({ ...p, playlistFavorites: favorite ? saved.filter(name => name !== playlist.title) : [...saved, playlist.title] }))}>
               <Heart fill={favorite ? 'currentColor' : 'none'}/>
             </IconButton>
+            {links.includes(playlist.title) && <IconButton className="detail-icon-action" label="Remove link from Media Hub" onClick={() => {
+              updateProfile(p => ({ ...p, playlistLinks: links.filter(id => id !== playlist.title), playlistFavorites: saved.filter(id => id !== playlist.title) }));
+              choosePlaylist();
+            }}><Unlink /></IconButton>}
           </div>}
         </div>}
         {!playlists && aggregate && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel === 'Favorites' ? 'Favorites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
@@ -171,17 +222,25 @@ export function YouTube() {
           {!cards.length && <Empty>No playlists found</Empty>}
         </div> : filtered.length ? list ? filtered.slice(0, pageSize).map(item => <Row key={item.id} title={item.title}
           detail={`${item.category} · ${item.meta}${profile.progress[item.id] >= 1 ? ' · Watched' : ''}`}
-          open={() => go(`youtube-player/${item.id}`)} onHold={() => setVideo(item)} />)
+          open={() => play(item.id)} onHold={() => setVideo(item)} />)
           : <div className="poster-grid video-grid">{filtered.slice(0, pageSize).map(item => <Card key={item.id} item={item}
-            open={() => go(`youtube-player/${item.id}`)} onHold={() => setVideo(item)} watched={profile.progress[item.id] >= 1}
+            open={() => play(item.id)} onHold={() => setVideo(item)} watched={profile.progress[item.id] >= 1}
             caption={`${item.category} · ${item.meta}${profile.progress[item.id] >= 1 ? ' · Watched' : ''}`} />)}</div> : <Empty />}
+        {adding && <Dialog title="Add playlist" initialFocus={linkInput} close={() => setAdding(false)}>
+          <form className="editor" onSubmit={event => { event.preventDefault(); addLink(); }}>
+            <label>YouTube playlist URL or ID<input ref={linkInput} required maxLength={2048} autoComplete="off"
+              spellCheck={false} autoCapitalize="none" onChange={() => setLinkError('')} /></label>
+            {linkError && <p role="alert">{linkError}</p>}
+            <footer><Button onClick={() => setAdding(false)}>Cancel</Button><Button primary type="submit">Add</Button></footer>
+          </form>
+        </Dialog>}
         {menu && <ActionDialog title={menu} subtitle="YouTube subscription" close={() => setMenu(undefined)} actions={[
           { label: popup.favorite ? 'Remove channel from favorites' : 'Add channel to favorites', run: run(popup.toggleFavorite) },
           { label: popup.watched ? 'Mark latest unwatched' : 'Mark latest watched', disabled: !popup.latest, run: run(popup.toggleWatched) },
           { label: popup.hidden ? 'Add to Watch Next' : 'Remove from Watch Next', run: run(popup.toggleNext) },
         ]} />}
         {video && <ActionDialog title={video.title} subtitle={video.category} close={() => setVideo(undefined)} actions={[
-          { label: 'Play on YouTube', run: () => { setVideo(undefined); go(`youtube-player/${video.id}`); } },
+          { label: 'Play on YouTube', run: () => { setVideo(undefined); play(video.id); } },
           { label: profile.progress[video.id] >= 1 ? 'Mark as unwatched' : 'Mark as watched', run: () => toggleVideo(video.id, profile.progress[video.id] >= 1) },
           ...(!aggregate && video.category === channel ? [{ label: 'Watch from this video', run: () => startFrom(video) }] : []),
         ]} />}

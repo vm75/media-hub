@@ -7,7 +7,7 @@ import type { RemoteBridge, RemoteCommand, RemoteStatus } from './remote-control
 export interface ServerBridge {
   readonly remote?: RemoteBridge;
   readonly platform: 'android' | 'browser';
-  openExternal(grantId: string, url: string): Promise<void>;
+  openExternal(grantId: string, url: string, onClose: () => void, signal: AbortSignal): Promise<void>;
   list(): Promise<SavedGrant[]>;
   save(label: string, url: string, token: string): Promise<SavedGrant[]>;
   login?(label: string, url: string, password: string, client?: string): Promise<SavedGrant[]>;

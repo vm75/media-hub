@@ -4,7 +4,7 @@ import type { EpisodePreview } from './ui';
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, Info, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, SkipBack, SkipForward, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type BaseSort, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
@@ -13,12 +13,13 @@ import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
 import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, clearArtworkScope, BrowseLoadMarker, Button, Card, CatchupDates, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand, useIsMobile } from './ui';
 import { clock, type Media } from './catalog';
-import { launchYouTubeVideo, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
+import { useYouTubeLaunch, type LaunchVideo, type YouTubeReturn, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
 
 type Page = 'Home' | 'Live TV' | 'Catch-up' | 'Movies' | 'TV Shows' | 'Search' | 'Favorites' | 'Watch History' | 'Settings' | 'YouTube' | 'Downloads' | 'Details' | 'Player';
 let nextEntry = 10000;
-type Route = { page: Page; remoteApproval?: RemoteApproval; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtubeChannel?: YouTubeChannel; youtubeVideoId?: string; targetEpisode?: { season: string; episode: string }; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string; liveCategory?: string; returnFromLive?: boolean };
+type Completion = Extract<Selection, { kind: 'series' }> | { kind: 'movie'; id?: string } | { kind: 'download'; id: string } | YouTubeReturn;
+type Route = { page: Page; savedKind?: Transfer['kind']; remoteApproval?: RemoteApproval; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtubeChannel?: YouTubeChannel; youtubeVideoId?: string; targetEpisode?: { season: string; episode: string }; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string; liveCategory?: string; returnFromLive?: boolean };
 type NavigationEntry = { route: Route; entry: number; focus?: ReturnType<typeof captureFocus> };
 type BrowserTrail = { scope: string; entries: NavigationEntry[]; index: number };
 const newHistoryScope = () => Date.now().toString(36) + '-' + (++nextEntry).toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -799,7 +800,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     if (item.kind === 'live') go({ page: 'Live TV', item, liveCategory: route.page === 'Favorites' ? 'favorites' : undefined });
     else if (item.kind === 'movie' || item.kind === 'series') go({ page: 'Details', item, targetEpisode });
   };
-  const play = (item: ServerItem, selection?: Selection, episode?: string, extra?: { goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string }) => {
+  const play: Actions['play'] = (item, selection, episode, extra) => {
     if (item.kind === 'live' && (!selection || selection.kind === 'live')) {
       go({ page: 'Live TV', item, returnFromLive: true, liveCategory: route.page === 'Favorites' ? 'favorites' : undefined });
       return;
@@ -843,7 +844,19 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
       });
     }
   }
-  const action = { api, grantId: grant.id, revisions, retry, refreshTopic, open, play, favorite, playback, back, notice: setNotice, openDownloads: () => go({ page: 'Downloads' }) };
+  // Keep temporary suggestions out of the browser's Back/Forward history.
+  const homeReturn = useRef<{ route: Route; completion: Completion } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (route !== homeReturn.current?.route) homeReturn.current = undefined;
+  }, [route]);
+  function completed(completion: Completion) {
+    const home: Route = { page: 'Home' };
+    homeReturn.current = { route: home, completion };
+    stack.current = [];
+    replaceRoute(home);
+  }
+  const launch = useYouTubeLaunch({ api, bridge, grant }, entry, completed);
+  const action = { launch, api, grantId: grant.id, revisions, retry, refreshTopic, open, play, favorite, playback, back, notice: setNotice, openDownloads: () => go({ page: 'Downloads' }) };
   const links = [['Home', House, 'home'], ['Live TV', Tv, 'live'], ['Catch-up', History, 'live'], ['Movies', Film, 'movies'], ['TV Shows', Clapperboard, 'series'], ['YouTube', Play, 'youtube'],
     ['Search', Search, 'search'], ['Favorites', Heart, 'favorites'], ['Watch History', Clock, 'history'], ['Downloads', House, 'downloads'], ['Settings', Settings, 'settings']] as const;
   const activeNav = route.page === 'Details' ? (route.item?.kind === 'movie' ? 'Movies' : 'TV Shows') : route.page;
@@ -853,17 +866,22 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   if (!info.value && (route.page !== 'Home' || info.error)) content = <><Heading title="Server connection" />
     <Status result={info} retry={() => { setIdentityRevision(value => value + 1); retry(); }} /><Button onClick={chooseGrant}>Choose another connection</Button>{profileId !== undefined && <Button onClick={() => chooseProfile()}>Use default profile</Button>}</>;
   else switch (route.page) {
-    case 'Home': content = <ServerHome {...action} bridge={bridge} grant={grant} openYouTube={(youtubeChannel, youtubeVideoId) => go({ page: 'YouTube', youtubeChannel, youtubeVideoId })} />; break;
-    case 'YouTube': content = <ServerYouTube key={entry} initialChannel={route.youtubeChannel} initialVideoId={route.youtubeVideoId} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
+    case 'Home': content = <ServerHome completion={homeReturn.current?.route === route ? homeReturn.current.completion : undefined} {...action} bridge={bridge} grant={grant} openYouTube={(youtubeChannel, youtubeVideoId) => go({ page: 'YouTube', youtubeChannel, youtubeVideoId })} />; break;
+    case 'YouTube': content = <ServerYouTube launch={launch} key={entry} initialChannel={route.youtubeChannel} initialVideoId={route.youtubeVideoId} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={JSON.stringify([route.page,prefScope,revisions.parental,revisions.portals])} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory} deferPreview={directionalRoute.current}
       returnFromFullscreen={route.returnFromLive ? back : undefined} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
     case 'Catch-up': content = <ServerCatchup key={JSON.stringify([prefScope,revisions.parental,revisions.portals])} {...action} initialChannel={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={`${itemKey(route.item.kind, route.item.id)}:${route.targetEpisode ? `${route.targetEpisode.season}:${route.targetEpisode.episode}` : ''}`} {...action} item={route.item} initialEpisode={route.targetEpisode} episodeOrderKey={`media-hub-episode-order:${prefScope}`} />; break;
-    case 'Player': content = route.item && route.selection && <ServerVideo key={route.remoteApproval?.id ?? route.selection.kind} playback={playback} remote={remote} remoteApproval={route.remoteApproval} selection={route.selection} title={route.item.title} episode={route.episode} subtitle={route.subtitle} footerTitle={route.footerTitle}
+    case 'Player': content = route.item && route.selection && <ServerVideo onEnded={selection => {
+      if (selection.kind === 'series') completed(selection);
+      else if (selection.kind === 'movie') completed({ kind: 'movie', id: selection.id });
+      else if (route.savedKind === 'movie') completed({ kind: 'movie' });
+      else if (route.savedKind === 'episode') completed({ kind: 'download', id: selection.id });
+    }} key={route.remoteApproval?.id ?? route.selection.kind} playback={playback} remote={remote} remoteApproval={route.remoteApproval} selection={route.selection} title={route.item.title} episode={route.episode} subtitle={route.subtitle} footerTitle={route.footerTitle}
       goLive={route.goLiveItem ? () => go({ page: 'Live TV', item: route.goLiveItem }) : undefined} back={back}
       onCycle={route.selection.kind === 'series' ? direction => void cycleEpisode(direction) : undefined}
       backToHome={(browserTrail.current ? browserTrail.current.entries[browserTrail.current.index - 1] : stack.current.at(-1))?.route.page === 'Home'} />; break;
-    case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} bridge={bridge} grant={grant} openChannel={channel=>go({page:'YouTube',youtubeChannel:channel})} />; break;
+    case 'Search': case 'Favorites': case 'Watch History': content = <ServerList key={route.page} {...action} page={route.page} prefKey={`media-hub-browse:${prefScope}:favorites`} bridge={bridge} grant={grant} openChannel={channel=>go({page:'YouTube',youtubeChannel:channel})} />; break;
     case 'Downloads': content = <ServerDownloads {...action} />; break;
     case 'Settings': content = info.value && <ServerSettings api={api} bridge={bridge} grant={grant} portal={info.value.portal.label} profile={info.value.profile} profiles={info.value.profiles} portalId={info.value.portal.id}
       choose={chooseGrant} switchProfile={switchProfile} refreshProfiles={refreshProfiles} initialTab={route.settingsTab} parentalChanged={parentalChanged} revisions={revisions} retry={retry} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} homeColor={homeColor} onChangeHomeColor={changeHomeColor} />; break;
@@ -925,8 +943,8 @@ function useFavoriteState() {
   return (item: ServerItem) => pending.get(itemKey(item.kind, item.id)) ?? item.favorite;
 }
 
-type Actions = { api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string, item?: ServerEvent['item'],scope?:ServerEvent['catalog_scope']) => void; open: (item: ServerItem, targetEpisode?: { season: string; episode: string }) => void;
-  play: (item: ServerItem, selection?: Selection, episode?: string, extra?: { goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string }) => void; favorite: (item: ServerItem) => void;
+type Actions = { launch: LaunchVideo; api: ServerApi; grantId: string; revisions: Revisions; retry: () => void; refreshTopic: (topic: string, item?: ServerEvent['item'],scope?:ServerEvent['catalog_scope']) => void; open: (item: ServerItem, targetEpisode?: { season: string; episode: string }) => void;
+  play: (item: ServerItem, selection?: Selection, episode?: string, extra?: { savedKind?: Transfer['kind']; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string }) => void; favorite: (item: ServerItem) => void;
   playback: ServerPlayback; back: () => boolean; notice: (message: string) => void; openDownloads: () => void };
 
 function ItemCard({ item, grantId, catalogId, open, favorite, onHold, remoteInfo, caption, progress, watched, episodePreview }: {
@@ -946,44 +964,125 @@ function ItemCard({ item, grantId, catalogId, open, favorite, onHold, remoteInfo
     ]} />}</>;
 }
 
-function ServerHome({ bridge, grant, openYouTube, ...actions }: Actions & {
+function ServerHome({ bridge, grant, completion, openYouTube, ...actions }: Actions & {
+  completion?: Completion;
   bridge: ServerBridge; grant: SavedGrant; openYouTube: (channel?: YouTubeChannel, videoId?: string) => void;
 }) {
   const [selected, setSelected] = useState<YouTubeVideo>();
   const launching = useRef(false);
   useBackLayer(!!selected, () => setSelected(undefined));
+  const [dismissed, setDismissed] = useState(false);
+  const continuation = dismissed ? undefined : completion;
+  const live = useLoad('home-live', actions.revisions.history, () => actions.api.history('live'));
+  async function history(view: 'resume' | 'next') {
+    // Player cleanup queues the final checkpoint before Home mounts.
+    if (completion && completion.kind !== 'youtube') await actions.playback.drain();
+    const after = continuation?.kind === 'series' ? { after_series: continuation.id }
+      : continuation?.kind === 'download' ? { after_download: continuation.id } : undefined;
+    return actions.api.history(view, view === 'next' ? after : undefined);
+  }
+  const resume = useLoad('home-resume', actions.revisions.history, () => history('resume'));
+  const next = useLoad('home-next', actions.revisions.history, () => history('next'));
   const queue = useLoad('youtube-home', actions.revisions.youtube, async () => {
     const status = await actions.api.youtubeStatus();
-    if (!status?.connected) return { items: [] };
-    return actions.api.youtubeQueue();
+    if (!status?.connected) return { items: [], connected: false };
+    const channel = continuation?.kind === 'youtube' && !continuation.playlist ? continuation.video.channel_id : undefined;
+    return { ...await actions.api.youtubeQueue(channel ?? undefined), connected: true };
   });
+  const playlist = completion?.kind === 'youtube' ? completion.playlist : undefined;
+  const tail = useLoad('playlist-next', 0, async () => {
+    let remaining = playlist;
+    while (remaining && !remaining.items.length && remaining.next) {
+      const page = await actions.api.youtubePlaylistItems(remaining.id, remaining.next);
+      if (page.next === remaining.next && !page.items.length) return;
+      remaining = { id: remaining.id, ...page };
+    }
+    return remaining;
+  }, !!playlist);
+  const successor = !dismissed && queue.value?.connected ? tail.value?.items[0] : undefined;
+  const videos = queue.value?.items.filter(video => video.id !== successor?.id) ?? [];
+  if (successor) videos.unshift(successor);
+  const pendingFocus = useRef(completion);
+  useEffect(() => {
+    if (!pendingFocus.current) return;
+    const cancel = () => { pendingFocus.current = undefined; };
+    window.addEventListener('keydown', cancel);
+    window.addEventListener('pointerdown', cancel);
+    return () => {
+      window.removeEventListener('keydown', cancel);
+      window.removeEventListener('pointerdown', cancel);
+    };
+  }, []);
+  useEffect(() => {
+    const target = pendingFocus.current;
+    if (!target) return;
+    function focus(shelf: string, id: string) {
+      const card = document.querySelector<HTMLElement>(`.home [aria-label="${shelf}"] .card-link[data-focus-id="${CSS.escape(id)}"]`);
+      if (!card) return false;
+      card.focus({ preventScroll: true });
+      if (document.activeElement !== card) return false;
+      card.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      pendingFocus.current = undefined;
+      return true;
+    }
+    if (target.kind === 'movie') {
+      if (resume.loading) return;
+      const row = resume.value?.find(({ item }) => item.kind !== 'movie' || item.id !== target.id);
+      if (row && focus('Continue Watching', itemKey(row.item.kind, row.item.id))) return;
+    }
+    if (target.kind === 'youtube') {
+      if (queue.loading || tail.loading) return;
+      const video = successor ?? (!playlist && target.video.channel_id
+        ? videos.find(v => v.automatic_next && v.channel_id === target.video.channel_id && v.id !== target.video.id)
+          ?? videos.find(v => v.channel_id === target.video.channel_id && v.id !== target.video.id) : undefined);
+      if (video && focus('Watch Next', 'youtube:' + video.id)) return;
+    }
+    if (next.loading) return;
+    const rows = next.value ?? [];
+    const row = target.kind === 'series'
+      ? rows.find(r => r.catalog_id === target.id && (r.episode?.[1] !== target.season || r.episode?.[2] !== target.episode))
+        ?? rows.find(r => r.catalog_id !== target.id)
+      : rows[0];
+    if (row && focus('Watch Next', itemKey(row.item.kind, row.item.id))) return;
+    if (queue.loading) return;
+    const fallback = videos.find(v => target.kind !== 'youtube' || v.id !== target.video.id);
+    if (fallback) focus('Watch Next', 'youtube:' + fallback.id);
+  });
+  function launch(video: YouTubeVideo) {
+    const list = tail.value;
+    return actions.launch(video, list && video === successor ? { ...list, items: list.items.slice(1) } : undefined);
+  }
   function openVideo(video: YouTubeVideo) {
     if (launching.current) return;
     launching.current = true;
     actions.notice('');
-    void launchYouTubeVideo(actions.api, bridge, grant, video)
+    void launch(video)
       .then(() => actions.refreshTopic('youtube'), e => actions.notice(errorText(e)))
       .finally(() => { launching.current = false; });
   }
-  const cards = queue.value?.items.map(video => <Card key={'youtube:' + video.id} item={{
+  function hideShow(id: string) {
+    if (completion?.kind === 'download' || (completion?.kind === 'series' && completion.id === id)) setDismissed(true);
+  }
+  const cards = videos.map(video => <Card key={'youtube:' + video.id} item={{
     id: 'youtube:' + video.id, title: video.title, kind: 'YouTube', color: '#374958',
     meta: video.channel, category: video.channel,
     artwork: video.artwork ? (bridge.platform === 'android' ? '/artwork?' + new URLSearchParams({ grant: grant.id, url: video.artwork }) : video.artwork) : undefined,
-  }} caption={`${video.channel} · New upload`} open={() => openVideo(video)} onHold={() => setSelected(video)} />);
+  }} caption={video === successor ? 'Next in playlist' : `${video.channel} · New upload`} open={() => openVideo(video)} onHold={() => setSelected(video)} />);
   return <div className="home"><Heading title="Home" />
-    <HomeShelf {...actions} view="live" title="Recently Opened Channels" />
-    <HomeShelf {...actions} view="resume" title="Continue Watching" />
-    <HomeShelf {...actions} view="next" title="Watch Next" extra={cards} extraCount={cards?.length ?? 0} />
+    <HomeShelf {...actions} result={live} view="live" title="Recently Opened Channels" />
+    <HomeShelf {...actions} result={resume} view="resume" title="Continue Watching" />
+    <HomeShelf {...actions} result={next} onHide={hideShow} view="next" title="Watch Next" extra={cards} extraCount={cards.length} />
     {queue.value?.partial && <p role="status">Some YouTube uploads are unavailable. <Button onClick={() => actions.refreshTopic('youtube')}>Retry</Button></p>}
+    {tail.error && <p role="alert">Next playlist video unavailable: {tail.error}</p>}
     {queue.error && <p role="alert">YouTube Watch Next unavailable: {queue.error} <Button onClick={() => actions.refreshTopic('youtube')}>Retry</Button></p>}
-    {selected && <VideoDetails api={actions.api} bridge={bridge} grant={grant} video={selected} close={() => setSelected(undefined)} queued
+    {selected && <VideoDetails api={actions.api} launch={launch} video={selected} close={() => setSelected(undefined)} queued
       onGoToVideo={() => {
         const channel = selected.channel_id ? { id: selected.channel_id, title: selected.channel } : undefined;
         const videoId = selected.id;
         setSelected(undefined);
         openYouTube(channel, videoId);
       }}
-      queueChanged={() => actions.refreshTopic('youtube')} />}
+      queueChanged={() => { if (selected === successor || (completion?.kind === 'youtube' && completion.video.channel_id === selected.channel_id)) setDismissed(true); actions.refreshTopic('youtube'); }} />}
   </div>;
 }
 
@@ -1027,10 +1126,9 @@ function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): str
   return undefined;
 }
 
-function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, favorite, notice, view, title, extra, extraCount = 0 }: Actions & {
-  view: 'live' | 'resume' | 'next'; title: string; extra?: ReactNode; extraCount?: number;
+function HomeShelf({ api, grantId, result, onHide, retry, refreshTopic, open, play, favorite, notice, view, title, extra, extraCount = 0 }: Actions & {
+  onHide?: (id: string) => void; result: ReturnType<typeof useLoad<HistoryRow[]>>; view: 'live' | 'resume' | 'next'; title: string; extra?: ReactNode; extraCount?: number;
 }) {
-  const result = useLoad('home-' + view, revisions.history, () => api.history(view));
   const [menu, setMenu] = useState<HistoryRow>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -1068,7 +1166,7 @@ function HomeShelf({ api, grantId, revisions, retry, refreshTopic, open, play, f
   async function changeNext(row: HistoryRow, action: 'hide' | 'latest') {
     if (!row.catalog_id) return;
     setSaving(true); setError('');
-    try { await api.changeWatchNext(row.catalog_id, action); close(); refreshTopic('watch', { kind: 'series', id: row.catalog_id }); }
+    try { await api.changeWatchNext(row.catalog_id, action); if (action === 'hide') onHide?.(row.catalog_id); close(); refreshTopic('watch', { kind: 'series', id: row.catalog_id }); }
     catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
@@ -2159,7 +2257,7 @@ function ServerDownloads({ api, revisions, retry, play, notice }: Actions) {
   function open(job: Transfer) {
     if (job.state !== 'complete') return;
     const item: ServerItem = { id: String(job.id), kind: 'movie', title: job.title, parent: null, added: null, favorite: false, watched: false, position: 0 };
-    play(item, { kind: 'saved', id: String(job.id) });
+    play(item, { kind: 'saved', id: String(job.id) }, undefined, { savedKind: job.kind });
   }
   const size = (bytes: number) => bytes >= 1024 ** 3 ? (bytes / 1024 ** 3).toFixed(2) + ' GB' : (bytes / 1024 ** 2).toFixed(1) + ' MB';
   const completedCount = allItems.filter(job => job.state === 'complete').length;
@@ -2682,9 +2780,40 @@ function ServerDetails({ api, grantId, revisions, retry, refreshTopic, play, fav
     </>;
 }
 
-function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch History'; bridge: ServerBridge; grant: SavedGrant; openChannel:(channel:YouTubeChannel)=>void }) {
+type UnifiedListEntry =
+  | { source: 'iptv'; key: string; title: string; updated: number | null; playedAt: number; row: HistoryRow }
+  | { source: 'youtube'; key: string; title: string; updated: number | null; playedAt: number; row: YouTubeLibraryItem };
+
+function updatedTimestamp(value: number | null | undefined, published?: string | null): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (published) {
+    const parsed = Date.parse(published);
+    if (Number.isFinite(parsed)) return Math.floor(parsed / 1000);
+  }
+  return null;
+}
+
+function compareFavoriteOrder(
+  a: { title: string; key: string; updated: number | null },
+  b: { title: string; key: string; updated: number | null },
+  sort: BaseSort,
+): number {
+  if (sort === 'updated' || sort === 'updated_asc') {
+    const aHas = a.updated !== null;
+    const bHas = b.updated !== null;
+    if (aHas !== bHas) return aHas ? -1 : 1;
+    if (a.updated !== null && b.updated !== null && a.updated !== b.updated) {
+      return sort === 'updated' ? b.updated - a.updated : a.updated - b.updated;
+    }
+    return a.title.localeCompare(b.title) || a.key.localeCompare(b.key);
+  }
+  if (sort === 'name_desc') return b.title.localeCompare(a.title) || b.key.localeCompare(a.key);
+  return a.title.localeCompare(b.title) || a.key.localeCompare(b.key);
+}
+
+function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch History'; prefKey?: string; bridge: ServerBridge; grant: SavedGrant; openChannel:(channel:YouTubeChannel)=>void }) {
   const isFavorite = useFavoriteState();
-  const { api, grantId, revisions, retry, open, play, favorite, page, bridge, grant, openChannel } = props;
+  const { api, grantId, revisions, retry, open, play, favorite, page, prefKey = 'media-hub-browse:favorites', bridge, grant, openChannel } = props;
   const [text, setText] = useViewState('server-search-text', '');
   const [query, setQuery] = useState(text.trim());
   const [type, setType] = useViewState('server-result-kind', 'All');
@@ -2692,36 +2821,91 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
   const [remoteRevision,setRemoteRevision] = useState(0);
   const [selected,setSelected] = useState<YouTubeVideo>();
   const [actionError,setActionError] = useState('');
+  const [{ sort: favSortPref }, updateFavPrefs] = useBrowsePreferences(prefKey, 'favorites');
+  const favSort = favSortPref as BaseSort;
   useBackLayer(!!selected,()=>setSelected(undefined));
   useEffect(() => { const timer = window.setTimeout(() => setQuery(text.trim()), 350); return () => window.clearTimeout(timer); }, [text]);
   const isSearch=page==='Search';
+  const isHistory=page==='Watch History';
+  const isFavorites=page==='Favorites';
+  const unifiedAll=!isSearch&&type==='All';
+  const activeSort: BaseSort=isFavorites?favSort:'name';
   const status=useLoad('list-youtube-status',revisions.youtube,()=>api.youtubeStatus());
   const connected=status.value?.connected===true;
   const showYouTube=type==='All'||type==='YouTube';
-  const listRevision = page === 'Favorites' ? revisions.favorites : page === 'Watch History' ? revisions.history : revisions.movieCatalog + revisions.liveCatalog + revisions.seriesCatalog + Object.values(revisions.catalogScopes).reduce((a,b)=>a+b,0);
+  const listRevision = isFavorites ? revisions.favorites : isHistory ? revisions.history : revisions.movieCatalog + revisions.liveCatalog + revisions.seriesCatalog + Object.values(revisions.catalogScopes).reduce((a,b)=>a+b,0);
   const filterKind=type==='Live TV'?'live':type==='Movies'?'movie':type==='TV Shows'?'series':undefined;
   const listCapabilities=useLoad('result-window-capabilities',0,()=>api.capabilities());
-  const sparseResults=listCapabilities.value?.result_windows===true&&page!=='Watch History'&&type!=='YouTube'&&(!isSearch||!!query);
+  const sparseResults=listCapabilities.value?.result_windows===true&&!isHistory&&type!=='YouTube'&&(!isSearch||!!query)&&!(isFavorites&&type==='All'&&(connected||status.loading));
   const [localLimit,setLocalLimit]=useState(catalogPageSize);
-  useEffect(()=>setLocalLimit(catalogPageSize),[page,query,type]);
-  const local=useCatalogPages(JSON.stringify([page,query,type,revisions.parental,revisions.portals]),listRevision,localLimit,
-    ()=>false,async(offset,signal)=>page==='Favorites'?api.favorites(filterKind,offset,false,'name',signal,catalogPageSize)
+  useEffect(()=>setLocalLimit(catalogPageSize),[page,query,type,activeSort]);
+  const local=useCatalogPages(JSON.stringify([page,query,type,activeSort,revisions.parental,revisions.portals]),listRevision,localLimit,
+    ()=>false,async(offset,signal)=>isFavorites?api.favorites(filterKind,offset,false,activeSort,signal,catalogPageSize)
       :query?(await api.search(query,offset,catalogPageSize,filterKind,signal)).items:[],
-    type!=='YouTube'&&page!=='Watch History'&&!sparseResults);
+    type!=='YouTube'&&!isHistory&&!sparseResults);
   const [historyPage,setHistoryPage]=useViewState('history-page',{type:'All',offset:0});
   const historyOffset=historyPage.type===type?historyPage.offset:0;
-  const history=useLoad('history:'+type+':'+historyOffset,listRevision,()=>api.historyPage(historyOffset,filterKind),page==='Watch History'&&type!=='YouTube');
-  const result=page==='Watch History'?{...history,value:history.value?.items}:{...local,value:local.value?.map(item=>({item,episode:null,last_played:0} as HistoryRow))};
+  const historyBounds=useRef(new Map<number,number>());
+  useEffect(()=>{historyBounds.current.clear();},[page,type,listRevision]);
+  const history=useLoad('history:'+type+':'+historyOffset,listRevision,()=>api.historyPage(historyOffset,filterKind),isHistory&&type!=='YouTube');
+  if(isHistory&&type==='All'&&history.value?.items.length&&history.value.next_offset!=null){
+    historyBounds.current.set(historyOffset,history.value.items[history.value.items.length-1].last_played);
+  }
+  const result=isHistory?{...history,value:history.value?.items}:{...local,value:local.value?.map(item=>({item,episode:null,last_played:0} as HistoryRow))};
   // Remote search is explicitly submitted, avoiding a quota-expensive
   // YouTube search for each keystroke. Local IPTV search stays incremental.
   const youtubeEnabled=connected&&showYouTube&&(!isSearch||!!remoteQuery&&remoteQuery===text.trim());
   const youtube=usePage<YouTubeLibraryItem>([page,remoteQuery].join(':'),youtubeEnabled,async cursor=>{
-    if(!isSearch)return api.youtubeLibrary(page==='Favorites'?'favorites':'history',cursor);
+    if(!isSearch)return api.youtubeLibrary(isFavorites?'favorites':'history',cursor);
     const response=await api.youtubeVideos(undefined,remoteQuery,cursor);
     return {...response,items:response.items.map(video=>({...video,kind:'video' as const}))};
   }, revisions.youtube + remoteRevision);
   const kinds = ['All', 'Live TV', 'Movies', 'TV Shows', 'YouTube'];
   const rows = type==='YouTube'?[]:result.value?.filter(row => type === 'All' || names[row.item.kind] === type) ?? [];
+  const sortedYouTubeFavorites = isFavorites
+    ? [...youtube.items].sort((a,b)=>compareFavoriteOrder(
+        {title:a.title,key:'youtube:'+a.id,updated:a.kind==='channel'?updatedTimestamp(a.updated,a.published):null},
+        {title:b.title,key:'youtube:'+b.id,updated:b.kind==='channel'?updatedTimestamp(b.updated,b.published):null},
+        favSort))
+    : youtube.items;
+  const unifiedRows: UnifiedListEntry[] = (() => {
+    if (!unifiedAll) return [];
+    const entries: UnifiedListEntry[] = rows.map(row => ({
+      source: 'iptv',
+      key: itemKey(row.item.kind, row.item.id),
+      title: row.item.title,
+      updated: updatedTimestamp(row.item.updated ?? (typeof row.item.added === 'number' ? row.item.added : null)),
+      playedAt: row.last_played ?? 0,
+      row,
+    }));
+    if (connected) {
+      let ytList = isFavorites ? sortedYouTubeFavorites : youtube.items;
+      if (isHistory) {
+        const prevBoundary = historyOffset > 0 ? historyBounds.current.get(historyOffset - 50) : undefined;
+        const maxTime = prevBoundary !== undefined ? prevBoundary : (historyOffset > 0 && rows.length ? rows[0].last_played : undefined);
+        const minTime = history.value?.next_offset != null && rows.length ? rows[rows.length - 1].last_played : undefined;
+        ytList = ytList.filter(item => {
+          const playedAt = item.kind === 'video' ? (item.watched_at ?? 0) : 0;
+          if (maxTime !== undefined && (prevBoundary !== undefined ? playedAt >= maxTime : playedAt > maxTime)) return false;
+          if (minTime !== undefined && playedAt < minTime) return false;
+          return true;
+        });
+      }
+      for (const item of ytList) {
+        entries.push({
+          source: 'youtube',
+          key: 'youtube:' + item.id,
+          title: item.title,
+          updated: item.kind === 'channel' ? updatedTimestamp(item.updated, item.published) : null,
+          playedAt: item.kind === 'video' ? (item.watched_at ?? 0) : 0,
+          row: item,
+        });
+      }
+    }
+    if (isFavorites) entries.sort((a, b) => compareFavoriteOrder(a, b, favSort));
+    else if (isHistory) entries.sort((a, b) => b.playedAt - a.playedAt);
+    return entries;
+  })();
   function submit(){
     const value=text.trim();
     if(!value||new TextEncoder().encode(value).length>200)return;
@@ -2744,9 +2928,20 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
       detail={media(item,grantId).meta||names[item.kind]}
       leading={<RowArtwork src={image} fallback={logoArtwork(item)} kind={item.kind}/>}
       open={()=>{if(item.kind==='episode'&&episode&&catalog_id)play(item,{kind:'series',id:catalog_id,season:episode[1],episode:episode[2]});else open(item);}}
-      trailing={item.kind!=='episode'&&(page==='Watch History'?<FavoriteIndicator active={item.favorite||!!item.portal_favorite}/>:<Favorite keyboard title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>)}/>;
+      trailing={item.kind!=='episode'&&(isHistory?<FavoriteIndicator active={item.favorite||!!item.portal_favorite}/>:<Favorite keyboard title={item.title} active={isFavorite(item)} action={()=>favorite(item)}/>)}/>;
   };
-  return <div className="list-page"><Heading title={page} />
+  const renderYouTube=(row:YouTubeLibraryItem)=><Row key={'youtube:'+row.id} focusId={'youtube:'+row.id} title={row.title}
+    detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(isHistory&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
+    leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
+    open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
+    trailing={row.kind === 'channel' && !isHistory ? <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/> : undefined}/>;
+  const youtubeItemsForTab = isFavorites ? sortedYouTubeFavorites : youtube.items;
+  return <div className="list-page"><Heading title={page} browseToolbar={isFavorites ? 'results' : undefined}>
+    {isFavorites && <div className="browse-actions" role="group" aria-label="Browse actions">
+      <BrowseOrderControls kind="favorites" sort={favSort} pinFavorites={false} favoritesOnly hidePin iconOnly={!isTv}
+        changeSort={sort => updateFavPrefs({ sort })} changePin={() => {}} />
+    </div>}
+  </Heading>
     {isSearch && <div className="library-search" data-browse-toolbar="results"><form className="global-search-form" onSubmit={e=>{e.preventDefault();submit();}}>
       <Filter label="Search all media..." value={text} change={setText} />
       {connected&&showYouTube&&<Button type="submit" disabled={!text.trim()||new TextEncoder().encode(text.trim()).length>200}>Search YouTube</Button>}
@@ -2754,41 +2949,43 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
     <div className="library-tabs" data-browse-toolbar="results"><Tabs options={kinds} value={type} label={`Filter ${page}`} change={value=>{setType(value);setHistoryPage({type:value,offset:0});}} /></div>
     <div data-browse-pane="library">
     {showLocal&&<>{sparseResults?<div className="rows"><VirtualCatalog
-      key={JSON.stringify([page,type,query,revisions.parental,revisions.portals])}
+      key={JSON.stringify([page,type,query,activeSort,revisions.parental,revisions.portals])}
       index={{bounded:false,complete:true,items:[]}} titles={[]} list kind={filterKind??'movie'} api={api}
-      category="" sort="name" pinFavorites={false} revision={listRevision} grantId={grantId}
-      scopeName={'results:'+page+':'+type} remoteQuery={query}
-      windowLoader={(offset,token,signal)=>api.resultWindow(page==='Favorites'?'favorites':'search',filterKind,query,offset,'name',token,signal)}
+      category="" sort={activeSort} pinFavorites={false} revision={listRevision} grantId={grantId}
+      scopeName={'results:'+page+':'+type+':'+activeSort} remoteQuery={query}
+      windowLoader={(offset,token,signal)=>api.resultWindow(isFavorites?'favorites':'search',filterKind,query,offset,activeSort,token,signal)}
       renderItem={item=>renderLocal({item,episode:null,last_played:0})} open={open} favorite={favorite} retry={retry}/></div>:<>
       <Status result={result} retry={retry}/>
-      <div className="rows"><WindowedRows items={rows} identify={row=>itemKey(row.item.kind,row.item.id)} render={renderLocal}/></div>
-      {page==='Watch History'&&(historyOffset>0||history.value?.next_offset!=null||history.loading&&historyPage.offset>0)&&<div role="group" aria-label="History page" className="browse-actions">
+      {unifiedAll&&connected&&youtube.error&&<Status result={youtube} retry={()=>void youtube.fetchPage()}/>}
+      {unifiedAll&&actionError&&<p role="alert">{actionError}</p>}
+      <div className="rows">{unifiedAll
+        ?<WindowedRows items={unifiedRows} identify={entry=>entry.key} render={entry=>entry.source==='iptv'?renderLocal(entry.row):renderYouTube(entry.row)}/>
+        :<WindowedRows items={rows} identify={row=>itemKey(row.item.kind,row.item.id)} render={renderLocal}/>}</div>
+      {isHistory&&(historyOffset>0||history.value?.next_offset!=null||history.loading&&historyPage.offset>0)&&<div role="group" aria-label="History page" className="browse-actions">
         <Button disabled={history.loading||historyOffset===0} onClick={()=>setHistoryPage({type,offset:Math.max(0,historyOffset-50)})}>Previous page</Button>
         <span role="status">Page {Math.floor(historyOffset/50)+1}</span>
         <Button disabled={history.loading||history.value?.next_offset==null} onClick={()=>setHistoryPage({type,offset:history.value?.next_offset??historyOffset})}>Next page</Button>
       </div>}
-      {page!=='Watch History'&&!local.done&&!local.error&&!!local.value?.length&&<Button disabled={local.loading} onClick={()=>setLocalLimit(n=>n+catalogPageSize)}>More IPTV results</Button>}
-      {!rows.length&&!result.loading&&!result.error&&<Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
+      {!isHistory&&!local.done&&!local.error&&!!local.value?.length&&<Button disabled={local.loading} onClick={()=>setLocalLimit(n=>n+catalogPageSize)}>More IPTV results</Button>}
+      {unifiedAll&&connected&&youtube.next&&<Button disabled={youtube.loading} onClick={()=>void youtube.fetchPage(true)}>More YouTube results</Button>}
+      {unifiedAll?!unifiedRows.length&&!result.loading&&!result.error&&!(connected&&youtube.loading&&!youtube.error)&&<Empty>No matches found</Empty>
+        :!rows.length&&!result.loading&&!result.error&&<Empty>{isSearch&&!query?'Enter a title to search':type==='All'?'No IPTV matches found':'No matches found'}</Empty>}
       </>}</>}
-    {showYouTube&&(connected||type==='YouTube')&&<section className={page==='Watch History'?'youtube-history youtube-list-section':'youtube-list-section'} aria-label="YouTube results">
+    {!unifiedAll&&showYouTube&&(connected||type==='YouTube')&&<section className={isHistory?'youtube-history youtube-list-section':'youtube-list-section'} aria-label="YouTube results">
       {type==='All'&&<h3>YouTube</h3>}
       {status.error?<Status result={status} retry={retry}/>:!connected?(!status.loading&&<Empty>Connect YouTube in Settings for this profile.</Empty>):<>
         {isSearch&&!text.trim()?<Empty>Enter a title to search YouTube.</Empty>:waitingForSubmit?<p className="muted">Select Search YouTube or press Enter to find videos.</p>:<>
           <Status result={youtube} retry={()=>void youtube.fetchPage()}/>
           {actionError&&<p role="alert">{actionError}</p>}
-          {page==='Watch History'&&<p className="muted">Videos marked watched in Media Hub. External YouTube history is not imported.</p>}
-          <div className="rows"><WindowedRows items={youtube.items} identify={row=>'youtube:'+row.id} render={row=><Row key={'youtube:'+row.id} focusId={'youtube:'+row.id} title={row.title}
-            detail={row.kind==='channel'?'YouTube · Subscription':row.channel+' · YouTube'+(row.watched?' · Watched':'')+(page==='Watch History'&&row.watched_at?' · '+new Date(row.watched_at*1000).toLocaleDateString():'')}
-            leading={<RowArtwork src={imageFor(row)} kind={row.kind} />}
-            open={()=>row.kind==='channel'?openChannel(row):setSelected(row)}
-            trailing={row.kind === 'channel' && page !== 'Watch History' ? <Favorite keyboard title={row.title} active={!!row.favorite} action={()=>void toggleYouTube(row)}/> : undefined}/>}/></div>
-          {!youtube.items.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {page==='Favorites'?'favorites':page==='Watch History'?'watch history':'matches'} found</Empty>}
+          {isHistory&&<p className="muted">Videos marked watched in Media Hub. External YouTube history is not imported.</p>}
+          <div className="rows"><WindowedRows items={youtubeItemsForTab} identify={row=>'youtube:'+row.id} render={renderYouTube}/></div>
+          {!youtubeItemsForTab.length&&!youtube.loading&&!youtube.error&&<Empty>No YouTube {isFavorites?'favorites':isHistory?'watch history':'matches'} found</Empty>}
           {youtube.next&&<Button disabled={youtube.loading} onClick={()=>void youtube.fetchPage(true)}>More YouTube results</Button>}
         </>}
       </>}
     </section>}
     </div>
-    {selected&&<VideoDetails key={selected.id} api={api} bridge={bridge} grant={grant} video={selected} close={()=>setSelected(undefined)} queueChanged={refreshYouTube}/>}
+    {selected&&<VideoDetails key={selected.id} api={api} launch={props.launch} video={selected} close={()=>setSelected(undefined)} queueChanged={refreshYouTube}/>}
   </div>;
 }
 
@@ -3265,9 +3462,9 @@ function useFullscreenState() {
   return active;
 }
 
-function ServerVideo({ playback, selection, title, episode, subtitle, footerTitle, goLive, live, back, onCycle, remote, remoteApproval }: {
+function ServerVideo({ onEnded, playback, selection, title, episode, subtitle, footerTitle, goLive, live, back, onCycle, remote, remoteApproval }: {
   remote?: RemotePlaybackController; remoteApproval?: RemoteApproval;
-  playback: ServerPlayback; selection: Selection; title: string; episode?: string; subtitle?: string; footerTitle?: string;
+  onEnded?: (selection: Selection) => void; playback: ServerPlayback; selection: Selection; title: string; episode?: string; subtitle?: string; footerTitle?: string;
   goLive?: () => void; back?: () => boolean; backToHome?: boolean;
   onCycle?: (direction: -1 | 1) => void;
   live?: { full: boolean; currentProgram?: string; openFullscreen: (button?: HTMLElement | null) => void; exitFullscreen: () => void; cycle: (direction: -1 | 1, preserveButton?: boolean) => void; guide: ReactNode; actions?: ReactNode };
@@ -3283,7 +3480,9 @@ function ServerVideo({ playback, selection, title, episode, subtitle, footerTitl
   const [controlsVisible, setControlsVisible] = useState(true);
   const hideTimer = useRef<number | undefined>(undefined);
   const source = useMemo(() => playback.source(selection, remoteApproval), [playback, remoteApproval, selection.kind, selection.id, selection.kind === 'series' ? selection.season : '', selection.kind === 'series' ? selection.episode : '', selection.kind === 'catchup' ? selection.date : '', selection.kind === 'catchup' ? selection.program : '']);
-  const player = usePlayback(selection.kind === 'live' ? 'live' : 'video', selection.id, ref, full, 0, undefined, source, adapter);
+  const player = usePlayback(selection.kind === 'live' ? 'live' : 'video', selection.id, ref, full, 0, state => {
+    if (state.status === 'ended') onEnded?.(selection);
+  }, source, adapter);
   const state = player?.state;
   const send = player?.send;
   const remoteOwner = useRef({});

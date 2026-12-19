@@ -22,13 +22,13 @@ For production local builds use `cargo build --release --locked -p media-hub-ser
 
 After installing dependencies with `npm --prefix apps/web-ui ci`, run `make run-server-dev` and open the URL printed when the server is ready. Stop it with Ctrl+C. It uses the same `MEDIA_HUB_CONFIG` (default `~/.config/media-hub/server.json`), database and server environment as `make run-server`. Stop the regular server first or use an isolated config with a different port, database and download directory. Keep private configuration outside `apps/web-ui` and set `web_ui` for browser playback. No prebuilt UI is required.
 
-Rust loads the same `.env` and private server JSON as `make run-server`. Vite uses the configured `listen` address and port and forwards API requests and event sockets to Rust on loopback. Restrict access to trusted developers because Vite serves source files without login, particularly when `listen` binds all interfaces.
+Both `make run-server` and `make run-server-dev` load `.env` and bind to `listen` in `server.json`. Only Compose uses `MEDIA_HUB_BIND_ADDRESS` and `MEDIA_HUB_BIND_PORT`. In development, Vite owns the configured address and port and forwards API requests and event sockets to Rust on loopback. Restrict access to trusted developers because Vite serves source files without login, particularly when `listen` binds all interfaces.
 
 CSS updates in place and React Fast Refresh preserves state where possible. Some edits reload the page. Run `npm --prefix apps/web-ui run build:browser` separately to type-check and build for production.
 
 Changes to Rust, SQL and TOML files under `crates/` or the workspace Cargo manifest and lockfile trigger a rebuild. A failed build leaves the previous server running until a successful edit. A successful build restarts Rust, which can interrupt playback. Restart the command after changing server configuration.
 
-For a trusted HTTPS reverse proxy, set `MEDIA_HUB_DEV_ORIGIN=https://your-dev-host.example`. Forward all paths to Vite, preserve the Host header and support WebSocket upgrades for `/__vite_hmr` and `/api/v1/browser/events`.
+Vite automatically accepts the HTTPS hostname configured in `MEDIA_HUB_REMOTE_HOST`. If your trusted HTTPS reverse proxy uses a different hostname or you have no remote host configured, set `MEDIA_HUB_DEV_ORIGIN=https://your-dev-host.example` to override the default. Forward all paths to Vite, preserve the Host header and support WebSocket upgrades for `/__vite_hmr` and `/api/v1/browser/events`.
 
 ## Android TV build and install
 

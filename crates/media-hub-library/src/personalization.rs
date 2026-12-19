@@ -478,6 +478,10 @@ impl Library {
 
     pub fn server_favorite_entries_sorted(&self, profile: i64, kind: Option<&str>, portal_only: bool,
                                    limit: u32, offset: u32, order: impl Into<BrowseOrder>) -> Result<Vec<Entry>> {
+        Ok(self.favorite_entries_filtered(profile,kind,portal_only,limit,offset,order.into(),"")?.into_iter().map(|(entry,_)|entry).collect())
+    }
+    pub fn server_favorite_entries_with_updated(&self, profile: i64, kind: Option<&str>, portal_only: bool,
+                                   limit: u32, offset: u32, order: impl Into<BrowseOrder>) -> Result<Vec<(Entry, Option<i64>)>> {
         self.favorite_entries_filtered(profile,kind,portal_only,limit,offset,order.into(),"")
     }
     fn favorite_entries_sql(&self,kind:Option<&str>,portal_only:bool,order:BrowseOrder,compact:bool)->Result<String>{
@@ -500,7 +504,7 @@ impl Library {
         let portal_flag=if portal_only {portal_favorite_sql()} else {"0".into()};
         let projection=if compact{"m.id,m.kind,m.title".to_owned()}else{
             format!("m.id,m.kind,m.parent,m.title,m.raw,m.added,f.id IS NOT NULL,{},COALESCE(w.position,0),{portal_flag},
-                CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END",series_watched_sql("p.id"))
+                CASE WHEN m.kind='live' THEN {CHANNEL_NUMBER} END,{BROWSE_UPDATED}",series_watched_sql("p.id"))
         };
         let watch=if compact{""}else{"LEFT JOIN watch w ON w.profile=p.id AND w.kind=m.kind AND w.id=m.id"};
         Ok(format!("WITH {played}candidates AS MATERIALIZED ({candidates})
@@ -512,17 +516,21 @@ impl Library {
           WHERE {visible} AND {adult} AND (?6='' OR instr(lower(m.title),lower(?6))>0)
           ORDER BY {recent}{order},m.kind LIMIT ?4 OFFSET ?5"))
     }
-    fn favorite_entries_filtered(&self,profile:i64,kind:Option<&str>,portal_only:bool,limit:u32,offset:u32,order:BrowseOrder,filter:&str)->Result<Vec<Entry>>{
+    fn favorite_entries_filtered(&self,profile:i64,kind:Option<&str>,portal_only:bool,limit:u32,offset:u32,order:BrowseOrder,filter:&str)->Result<Vec<(Entry, Option<i64>)>>{
         let account=self.profile_account(profile)?;
         let sql=self.favorite_entries_sql(kind,portal_only,order,false)?;
         let mut stmt=self.db.prepare_cached(&sql)?;
-        let rows=stmt.query_map(params![account,kind,profile,limit,offset,filter],|r|Ok(Entry {
+        let rows=stmt.query_map(params![account,kind,profile,limit,offset,filter],|r|Ok((Entry {
             item:Item{id:r.get(0)?,kind:r.get(1)?,parent:r.get(2)?,title:r.get(3)?,raw:r.get(4)?,added:r.get(5)?},
             favorite:r.get(6)?,watched:r.get(7)?,position:r.get(8)?,portal_favorite:r.get(9)?,channel_number:r.get(10)?
-        }))?;
+        }, r.get(11)?)))?;
         rows.collect()
     }
     pub fn server_favorite_window(&self,profile:i64,kind:Option<&str>,filter:&str,limit:u32,offset:u32,order:BrowseOrder)->Result<(Vec<Entry>,usize,String)>{
+        let (rows,total,digest)=self.server_favorite_window_with_updated(profile,kind,filter,limit,offset,order)?;
+        Ok((rows.into_iter().map(|(entry,_)|entry).collect(),total,digest))
+    }
+    pub fn server_favorite_window_with_updated(&self,profile:i64,kind:Option<&str>,filter:&str,limit:u32,offset:u32,order:BrowseOrder)->Result<(Vec<(Entry, Option<i64>)>,usize,String)>{
         let key=serde_json::json!(["favorites",kind,filter,format!("{order:?}")]).to_string();
         self.projected_window(profile,key,||{
             let account=self.profile_account(profile)?;
@@ -752,7 +760,12 @@ impl Library {
         Ok(true)
     }
     pub fn watch_next_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
-        if !self.watch_next_tracked(profile,series)? || !self.series_visible(profile,series)? {return Ok(None);}
+        if !self.watch_next_tracked(profile,series)? {return Ok(None);}
+        self.following_episode(profile,series)
+    }
+    /// A one-visit continuation does not change Watch Next membership.
+    pub fn following_episode(&self,profile:i64,series:&str)->Result<Option<PersonalItem>>{
+        if !self.series_visible(profile,series)? {return Ok(None);}
         let status=self.series_status(profile,series)?;
         if self.db.query_row("SELECT EXISTS(SELECT 1 FROM profiles p JOIN episode_identity i ON i.account=p.account
             JOIN watch w ON w.profile=p.id AND w.kind='episode' AND w.id=i.watch_id

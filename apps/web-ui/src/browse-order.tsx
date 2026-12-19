@@ -4,7 +4,7 @@ import { useBackLayer } from './navigation';
 import type { BaseSort, BrowseSort, ServerKind } from './server-api';
 import { Button, Dialog, IconButton, MaterialIcon } from './ui';
 
-type BrowseKind = ServerKind | 'youtube';
+type BrowseKind = ServerKind | 'youtube' | 'favorites';
 export type BrowsePreferences = {
   list: boolean;
   sort: BrowseSort;
@@ -14,6 +14,7 @@ export type BrowsePreferences = {
 
 function allowedBrowseSorts(kind: BrowseKind): BrowseSort[] {
   if (kind === 'live') return ['recent', 'name', 'name_desc', 'channel_number', 'channel_number_desc'];
+  if (kind === 'favorites') return ['name', 'name_desc', 'updated', 'updated_asc'];
   return kind === 'movie' ? ['name', 'name_desc', 'updated'] : ['recent', 'name', 'name_desc', 'updated'];
 }
 
@@ -29,10 +30,11 @@ function readBrowsePreferences(storageKey: string, kind: BrowseKind): BrowsePref
     if (!parsed || typeof parsed !== 'object') return defaultPreferences;
     const sort = parsed.sort && options.includes(parsed.sort) ? parsed.sort : defaultPreferences.sort;
     const fallback = parsed.fallback && options.includes(parsed.fallback) ? parsed.fallback : defaultPreferences.fallback;
+    const hasRecent = options.includes('recent');
     return {
       list: typeof parsed.list === 'boolean' ? parsed.list : defaultPreferences.list,
       // Older preferences contain just the order to use for unplayed titles.
-      sort: parsed.fallback || kind === 'movie' ? sort : 'recent',
+      sort: parsed.fallback || !hasRecent ? sort : 'recent',
       fallback: sort === 'recent' ? fallback : sort,
       pinFavorites: typeof parsed.pinFavorites === 'boolean'
         ? parsed.pinFavorites
@@ -62,11 +64,13 @@ export function useBrowsePreferences(storageKey: string, kind: BrowseKind) {
 }
 
 const labels: Record<BrowseSort, string> = {
-  recent: 'Recently played', name: 'Alphabetical (A–Z)', name_desc: 'Reverse alphabetical (Z–A)', updated: 'Last update (newest first)',
+  recent: 'Recently played', name: 'Alphabetical (A–Z)', name_desc: 'Reverse alphabetical (Z–A)',
+  updated: 'Last update (newest first)', updated_asc: 'Last update (oldest first)',
   channel_number: 'Channel number (ascending)', channel_number_desc: 'Channel number (descending)',
 };
 const short: Record<BrowseSort, string> = {
-  recent: 'Recent', name: 'A–Z', name_desc: 'Z–A', updated: 'Last update', channel_number: 'Ch.', channel_number_desc: 'Ch.',
+  recent: 'Recent', name: 'A–Z', name_desc: 'Z–A', updated: 'Last update', updated_asc: 'Last update',
+  channel_number: 'Ch.', channel_number_desc: 'Ch.',
 };
 
 export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, hidePin = false, iconOnly = false, changeSort, changePin }: {
@@ -83,7 +87,7 @@ export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, h
     {iconOnly
       ? <IconButton data-browse-default label={'Sort: ' + labels[sort]} aria-haspopup="dialog" aria-expanded={open}
           onClick={() => setOpen(true)}><ArrowUpDown /></IconButton>
-      : <Button data-browse-default onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{sort === 'channel_number' && <> <MaterialIcon name="arrow_upward" /></>}{sort === 'channel_number_desc' && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>}
+      : <Button data-browse-default onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{(sort === 'channel_number' || sort === 'updated_asc') && <> <MaterialIcon name="arrow_upward" /></>}{(sort === 'channel_number_desc' || sort === 'updated') && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>}
     {!hidePin && (iconOnly
       ? <IconButton label="Pin favorites" aria-pressed={pinFavorites} disabled={favoritesOnly}
           onClick={() => changePin(!pinFavorites)}><Pin fill={pinFavorites ? 'currentColor' : 'none'} /></IconButton>

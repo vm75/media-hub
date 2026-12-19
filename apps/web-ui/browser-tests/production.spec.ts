@@ -431,6 +431,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   await expect(page.locator('.subscriptions')).toBeVisible();
   await expect(page.locator('.subscriptions input')).toHaveCount(0);
   await expect(page.locator('.subscriptions')).toHaveClass(/categories/);
+  await page.getByRole('button', {name:'Search videos', exact:true}).click();
   await expect(page.getByRole('searchbox',{name:'Search videos',exact:true})).toBeVisible();
   for(const width of [390,900,1440]){
     await page.setViewportSize({width,height:900});
@@ -455,6 +456,8 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   // Return to the IPTV tab before checking its refreshed UI in Firefox.
   await target.close();
   expect(watchedUpdate.ok()).toBe(true);
+  await expect(page.locator('.home')).toBeVisible();
+  await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
   await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
@@ -972,3 +975,18 @@ if (process.env.MEDIA_HUB_BROWSER_TEST_FORMAT !== 'webm') {
     expect(workers).toBe(1);
   });
 }
+
+test('a natural movie end closes the browser lease and returns Home', async ({ page }) => {
+  await signIn(page);
+  await page.getByRole('link', {name:'Movies', exact:true}).click();
+  await page.getByRole('button', {name:'Movie', exact:true}).click();
+  await page.getByRole('button', {name:'Play movie', exact:true}).click();
+  const video = page.locator('video');
+  await expect.poll(() => video.evaluate(v => v.currentTime)).toBeGreaterThan(0);
+  const released = page.waitForResponse(response => response.request().method() === 'DELETE' && /\/api\/v1\/playback\/\d+$/.test(response.url()));
+  await video.evaluate(v => { v.currentTime = v.duration - 0.3; });
+  await expect(page.locator('.home')).toBeVisible();
+  await expect(video).toHaveCount(0);
+  expect((await released).ok()).toBe(true);
+  await expect(page.getByRole('region', {name:'Continue Watching'}).getByRole('button', {name:'Movie'})).toHaveCount(0);
+});

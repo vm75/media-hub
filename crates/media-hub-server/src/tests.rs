@@ -474,6 +474,13 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
         assert_eq!(request(&router,"GET",&format!("/api/v1/catalog?kind=movie&sort={sort}"),Some(A),None).await.0,StatusCode::BAD_REQUEST);
     }
     assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    assert_eq!(request(&router,"GET","/api/v1/catalog?kind=live&sort=updated_asc",Some(A),None).await.0,StatusCode::BAD_REQUEST);
+    for sort in ["updated","updated_asc"] {
+        let (status, favs) = request(&router,"GET",&format!("/api/v1/favorites?kind=movie&sort={sort}"),Some(A),None).await;
+        assert_eq!(status,StatusCode::OK);
+        assert!(favs[0]["updated"].as_i64().is_some());
+        assert_eq!(request(&router,"GET",&format!("/api/v1/favorites?kind=live&sort={sort}"),Some(A),None).await.0,StatusCode::OK);
+    }
     let account = app.portals["one"].key.clone();
     app.store.run(move |db| db.replace_guide(&account,"10",1,&[])).await.unwrap();
     for force in [false,true] {
@@ -1325,6 +1332,11 @@ async fn opening_partial_series_completes_hierarchy_before_marking() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(next.as_array().unwrap().len(), 1);
     assert_eq!(next[0]["catalog_id"], "show-1");
+
+    let temporary = "/api/v1/history?view=next&after_series=show-1";
+    assert_eq!(request(&router,"GET",temporary,Some(A),None).await.1, next);
+    assert_eq!(request(&router,"GET",temporary,Some(B),None).await.1[0]["catalog_id"], "show-1");
+    assert_eq!(request(&router,"GET","/api/v1/history?view=next",Some(B),None).await.1,json!([]));
 
     let browse="/api/v1/series?id=show-1&browse=true";
     let (status,cached)=request(&router,"GET",browse,Some(A),None).await;

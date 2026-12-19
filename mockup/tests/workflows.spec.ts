@@ -984,12 +984,20 @@ test('Home channel history can be cleared using its context menu', async ({ page
 test('YouTube mobile library selector shares the category row and uses toolbar icons', async ({page}) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#youtube');
-  const library = page.getByRole('combobox',{name:'YouTube library'});
-  await expect(library).toHaveValue('Subscriptions');
+  const library = page.locator('.youtube-tabs > button');
+  await expect(library).toHaveText('Subscriptions');
   for (const name of [/^Sort:/, 'Pin favorites', 'Unwatched only', 'Search videos']) {
     await expect(page.getByRole('button',{name}).locator('svg')).toBeVisible();
   }
-  await library.selectOption('Playlists');
+  await library.click();
+  const chooser = page.getByRole('dialog', { name: 'YouTube library' });
+  await expect(chooser.getByRole('button', { name: 'Subscriptions', pressed: true })).toBeFocused();
+  await chooser.getByRole('button', { name: 'Playlists' }).click();
+  await expect(library).toHaveText('Playlists');
+  await library.click();
+  await expect(chooser.getByRole('button', { name: 'Playlists', pressed: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(library).toBeFocused();
   const all = page.getByRole('button',{name:/All playlists/});
   await expect(all).toBeVisible();
   const left = (await library.boundingBox())!;
@@ -999,4 +1007,16 @@ test('YouTube mobile library selector shares the category row and uses toolbar i
   await page.locator('.youtube-feed .card-link').nth(1).click();
   await expect(page.locator('.youtube-feed h3')).toHaveText('Science lectures');
   await expect(page.locator('.youtube-feed .card-link')).toHaveCount(3);
+});
+
+test('finishing an episode returns Home with the next episode focused', async ({ page }) => {
+  await page.goto('/?layout=tv#video/stranger/S3%20E2');
+  const seek = page.getByRole('slider', { name: 'Playback position' });
+  await seek.focus();
+  await page.keyboard.press('End');
+  await expect(page).toHaveURL(/#home$/);
+  const next = page.getByRole('region', { name: 'Watch Next' }).locator('.card-link', {hasText: 'Stranger Things'});
+  await expect(next).toBeFocused();
+  await expect(next).toHaveCSS('outline-style', 'solid');
+  await expect(next).toContainText('S3 E3');
 });

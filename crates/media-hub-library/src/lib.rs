@@ -117,6 +117,7 @@ pub enum BrowseSort {
     Name,
     NameDescending,
     Updated,
+    UpdatedAscending,
     ChannelNumber,
     ChannelNumberDescending,
 }
@@ -151,6 +152,7 @@ impl BrowseSort {
             Self::Name => format!("{alias}title COLLATE NOCASE,{alias}id"),
             Self::NameDescending => format!("{alias}title COLLATE NOCASE DESC,{alias}id DESC"),
             Self::Updated => format!("{updated} DESC,{alias}id"),
+            Self::UpdatedAscending => format!("{updated} ASC,{alias}id"),
             Self::ChannelNumber => format!("{missing},{number},{alias}id"),
             Self::ChannelNumberDescending => format!("{missing},{number} DESC,{alias}id"),
         }
@@ -160,7 +162,7 @@ impl BrowseSort {
     }
     fn index(self) -> &'static str {
         match self {
-            Self::Updated => "media_browse_updated",
+            Self::Updated | Self::UpdatedAscending => "media_browse_updated",
             Self::ChannelNumber => "media_browse_channel_asc",
             Self::ChannelNumberDescending => "media_browse_channel_desc",
             _ => "media_browse_name",
@@ -917,8 +919,8 @@ impl Library {
         }
         Ok((total,format!("{:x}",digest.finalize())))
     }
-    fn projected_window(&self,profile:i64,key:String,project:impl FnOnce()->Result<(usize,String)>,
-        hydrate:impl FnOnce()->Result<Vec<Entry>>)->Result<(Vec<Entry>,usize,String)>{
+    fn projected_window<T>(&self,profile:i64,key:String,project:impl FnOnce()->Result<(usize,String)>,
+        hydrate:impl FnOnce()->Result<T>)->Result<(T,usize,String)>{
         let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
         let tx=self.db.unchecked_transaction()?;
         let account=self.profile_account(profile)?;
@@ -1312,6 +1314,9 @@ mod tests {
             db.favorite(a,kind,"a",true).unwrap();
             assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::NameDescending).unwrap()[0].item.id,"z");
             assert_eq!(db.server_favorite_entries_sorted(a,Some(kind),false,1,0,BrowseSort::Updated).unwrap()[0].item.id,"z");
+            let asc=db.server_favorite_entries_with_updated(a,Some(kind),false,2,0,BrowseSort::UpdatedAscending).unwrap();
+            assert_eq!(asc.iter().map(|(entry,_)|entry.item.id.as_str()).collect::<Vec<_>>(),["a","z"]);
+            assert!(asc[0].1.unwrap() <= asc[1].1.unwrap());
             if kind=="series" {
                 db.db.execute("INSERT INTO episode_identity VALUES('portal','a','1','2','episode-a')",[]).unwrap();
                 let session=db.begin_session(a,"episode","episode-a","Episode 2").unwrap();

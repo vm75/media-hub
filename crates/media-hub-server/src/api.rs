@@ -24,6 +24,7 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/youtube/status", get(crate::youtube::status))
         .route("/api/v1/youtube/connect", post(crate::youtube::connect).delete(crate::youtube::disconnect))
         .route("/api/v1/youtube/playlists", get(crate::youtube::playlists))
+        .route("/api/v1/youtube/playlist-link", put(crate::youtube::playlist_link))
         .route("/api/v1/youtube/playlist-items", get(crate::youtube::playlist_items))
         .route("/api/v1/youtube/playlist-favorite", put(crate::youtube::playlist_favorite))
         .route("/api/v1/youtube/subscriptions", get(crate::youtube::subscriptions))
@@ -138,6 +139,10 @@ impl Error {
     pub(crate) fn forbidden() -> Self { Self(StatusCode::FORBIDDEN, "forbidden", "Scope is not authorized".into(), false, None) }
     pub(crate) fn invalid_token() -> Self { Self(StatusCode::FORBIDDEN, "invalid_client_token", "Invalid client token".into(), false, None) }
     pub(crate) fn invalid() -> Self { Self(StatusCode::BAD_REQUEST, "invalid_request", "Invalid request".into(), false, None) }
+    pub(crate) fn playlist_unavailable() -> Self {
+        Self(StatusCode::UNPROCESSABLE_ENTITY, "playlist_unavailable",
+            "YouTube did not return a public or unlisted playlist for this ID.".into(), false, None)
+    }
     pub(crate) fn internal() -> Self { Self(StatusCode::INTERNAL_SERVER_ERROR, "storage_error", "Library operation failed".into(), true, None) }
     pub(crate) fn playing() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "playback_active", "This portal account is in use. Stop playback on the other device or tab, or wait for the active recording or download to finish. A disconnected player's session may take about two minutes to expire.".into(), false, None) }
     pub(crate) fn busy() -> Self { Self(StatusCode::TOO_MANY_REQUESTS, "portal_busy", "The IPTV portal is handling another request. Retry shortly.".into(), true, None) }
@@ -470,12 +475,21 @@ struct CatalogQuery {
 }
 
 pub(crate) fn browse_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseOrder> {
+    parse_sort(value, kind, false)
+}
+
+pub(crate) fn favorite_sort(value: Option<&str>, kind: Option<&str>) -> Result<BrowseOrder> {
+    parse_sort(value, kind, true)
+}
+
+fn parse_sort(value: Option<&str>, kind: Option<&str>, favorites: bool) -> Result<BrowseOrder> {
     let base = value.and_then(|v| v.strip_prefix("recent_"));
     if base.is_some() && !matches!(kind, Some("live" | "series")) { return Err(Error::invalid()); }
     let fallback = match base.or(value) {
         None | Some("name") => Ok(BrowseSort::Name),
         Some("name_desc") => Ok(BrowseSort::NameDescending),
-        Some("updated") if kind != Some("live") => Ok(BrowseSort::Updated),
+        Some("updated") if favorites || kind != Some("live") => Ok(BrowseSort::Updated),
+        Some("updated_asc") if favorites => Ok(BrowseSort::UpdatedAscending),
         Some("channel_number") if kind == Some("live") => Ok(BrowseSort::ChannelNumber),
         Some("channel_number_desc") if kind == Some("live") => Ok(BrowseSort::ChannelNumberDescending),
         _ => Err(Error::invalid()),
@@ -1142,7 +1156,7 @@ async fn mark(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<M
 }
 
 #[derive(Deserialize)]
-struct HistoryQuery { view: Option<String>, offset: Option<u32>, kind: Option<String> }
+struct HistoryQuery { after_series: Option<String>, after_download: Option<i64>, view: Option<String>, offset: Option<u32>, kind: Option<String> }
 
 async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<HistoryQuery>) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
@@ -1173,13 +1187,38 @@ async fn history(State(app): State<Shared>, headers: HeaderMap, Query(query): Qu
         let watch_next = matches!(view, PersonalView::ContinueSeries);
         let mut seen_series = std::collections::HashSet::new();
         let candidate_limit = if watch_next { u32::MAX } else if paged { 51 } else { 50 };
-        for mut row in db.personal_items_page(grant.catalog_profile(), view, candidate_limit, offset, kind)? {
+        let profile = grant.catalog_profile();
+        let mut candidates = db.personal_items_page(profile, view, candidate_limit, offset, kind)?;
+        // Put the just-finished show ahead of the shelf limit, without subscribing.
+        let mut continuation = None;
+        if watch_next {
+            let catalog_id = if let Some(id) = query.after_download {
+                match db.transfer(grant.catalog_account(), id) {
+                    Ok(job) => match job.target {
+                        media_hub_library::TransferTarget::Episode { movie, .. } => db.series_catalog_id(profile, &movie)?,
+                        _ => None,
+                    },
+                    Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                    Err(error) => return Err(error),
+                }
+            } else { query.after_series };
+            if let Some(id) = catalog_id {
+                if let Some(entry) = db.entry(profile, "series", &id)? {
+                    continuation = Some(crate::media::series_id(&entry));
+                    candidates.insert(0, media_hub_library::PersonalItem { entry, episode: None, last_played: 0 });
+                }
+            }
+        }
+        for mut row in candidates {
             let mut known_catalog_id = None;
             let mut episode_title = None;
             if matches!(view, PersonalView::ContinueSeries) {
                 let series = crate::media::series_id(&row.entry);
                 if !seen_series.insert(series.clone()) { continue; }
-                let Some(mut next) = db.watch_next_episode(grant.catalog_profile(), &series)? else { continue; };
+                let next = if continuation.as_ref() == Some(&series) {
+                    db.following_episode(profile, &series)?
+                } else { db.watch_next_episode(profile, &series)? };
+                let Some(mut next) = next else { continue; };
                 known_catalog_id = db.series_catalog_id(grant.catalog_profile(), &series)?;
                 if let Some(id) = &known_catalog_id {
                     if let Some(entry) = db.entry(grant.catalog_profile(), "series", id)? { row.entry = entry; }

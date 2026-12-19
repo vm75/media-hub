@@ -49,7 +49,7 @@ h4 { font-size: 15px; font-weight: 650; }
 small { color: var(--muted); font-size: 14px; }
 strong { font-weight: 650; }
 svg { width: 19px; height: 19px; flex: none; vertical-align: middle; }
-:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; position: relative; z-index: 2; }
+:focus-visible, .home .card-link:focus { outline: 3px solid var(--accent); outline-offset: 2px; position: relative; z-index: 2; }
 /* Selected automatic navigation already has a filled state; no second focus box.
    Unselected keyboard targets (including Tab navigation) keep the focus ring. */
 [data-navigation="select-on-focus"]:is([aria-current="page"], [aria-pressed="true"]):focus-visible,
@@ -185,7 +185,7 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .categories header { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 8px; border-bottom: 1px solid var(--line); gap: 4px; }
 .categories header h3 { font-size: 19px; }
 .categories header .icon-button { background: var(--sidebar); color: var(--muted); }
-.categories > .button { border-color: transparent; width: 100%; min-height: 48px; margin-top: 5px; padding: 6px 11px; }
+:is(.categories, .youtube-choices) > .button { border-color: transparent; width: 100%; min-height: 48px; margin-top: 5px; padding: 6px 11px; }
 .categories .button small { margin-left: auto; }
 .poster-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 29px 16px; padding-right: 6px; }
 .poster-grid .artwork { aspect-ratio: 202 / 260; }
@@ -616,7 +616,7 @@ dialog.title-info {
   .categories, .browse-layout .categories { display: flex; align-items: center; overflow: auto; gap: 4px; height: auto; margin-top: 0; padding: 6px; }
   .categories > header { border: 0; padding: 0; }
   .categories > header h3, .categories .button small { display: none; }
-  .categories > .button { width: auto; min-height: 38px; margin: 0; white-space: nowrap; }
+  :is(.categories, .youtube-choices) > .button { width: auto; min-height: 38px; margin: 0; white-space: nowrap; }
   .poster-grid { gap: 14px 10px; }
   .rail .card { width: 112px; }
   .rail .landscape { width: 221px; }
@@ -703,6 +703,7 @@ dialog.title-info {
 .heading:has(.browse-actions) { align-items: center; flex-wrap: wrap; gap: 10px 16px; }
 .heading:has(.browse-actions) > div:first-child { flex: none; }
 .heading:has(.browse-actions) .tools { flex: 1 1 500px; min-width: 0; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.list-page .heading:has(.browse-actions) .tools { flex: 1 1 auto; }
 .heading:has(.browse-actions) .tools .filter { flex: 0 1 230px; width: auto; max-width: 230px; }
 .heading:has(.browse-actions) .tools > .filter { min-width: min(112px, 100%); }
 .browse-actions { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; gap: 8px; max-width: 100%; }
@@ -1015,7 +1016,11 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .youtube-tabs .tabs { width: 100%; flex-wrap: nowrap; gap: 3px; }
 .youtube-tabs .tabs .button { flex: 1 0 auto; min-width: 0; justify-content: center; min-height: 40px; padding: 5px; font-size: 14px; }
 .youtube-subscriptions > .youtube-tabs { padding-inline: 0; }
+.youtube-choices { display: contents; }
 @media (max-width: 650px) {
-  .youtube-subscriptions > .youtube-tabs { flex: none; }
-  .youtube-tabs .tabs-select { padding-inline: 6px; font-size: 14px; }
+  .youtube-browse .youtube-subscriptions { overflow: hidden; }
+  .youtube-subscriptions > .youtube-tabs, .youtube-subscriptions > .button { flex: none; }
+  .youtube-choices { display: flex; align-items: center; gap: inherit; min-width: 0; overflow-x: auto; }
+  .youtube-choices > .button { flex: none; }
+  .youtube-tabs > .library-selector { min-height: 38px; padding: 6px 10px; font-size: 14px; }
 }
