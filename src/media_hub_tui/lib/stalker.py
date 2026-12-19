@@ -738,7 +738,7 @@ class StalkerPortal:
         payload = self.safe_json_parse(response)
         ids = payload.get("js") if isinstance(payload, dict) else None
         if not isinstance(ids, list) or not all(re.fullmatch(r"[0-9]+", str(value)) for value in ids):
-            raise StalkerPortalError("The portal did not return its channel favorite IDs.")
+            raise StalkerPortalError("The portal did not return its channel favourite IDs.")
         return [str(value) for value in ids]
 
     def _write_favorite(self, module, action, **params):
@@ -751,18 +751,18 @@ class StalkerPortal:
                 allow_redirects=False,
             )
         except requests.RequestException:
-            raise StalkerPortalError("The portal favorite write could not be confirmed. Press r to refresh before retrying.") from None
+            raise StalkerPortalError("The portal favourite write could not be confirmed. Press r to refresh before retrying.") from None
         if reply.status_code != 200:
-            raise StalkerPortalError(f"Portal favorite write returned HTTP {reply.status_code}.")
+            raise StalkerPortalError(f"Portal favourite write returned HTTP {reply.status_code}.")
 
     @staticmethod
     def _verify_favorite_change(read_ids, expected_ids):
         try:
             verified = read_ids()
         except StalkerPortalError:
-            raise StalkerPortalError("Could not verify the portal favorite change. Press r to refresh before retrying.") from None
+            raise StalkerPortalError("Could not verify the portal favourite change. Press r to refresh before retrying.") from None
         if set(verified) != set(expected_ids):
-            raise StalkerPortalError("The portal did not confirm the favorite change. Press r to refresh before retrying.")
+            raise StalkerPortalError("The portal did not confirm the favourite change. Press r to refresh before retrying.")
         return verified
 
     def toggle_portal_favorite(self, channel_id) -> tuple[bool, list[str]]:
@@ -786,17 +786,17 @@ class StalkerPortal:
             if page == 1:
                 last_page = max(total, 1)
             if total not in (last_page, 0) or (not items and (page > 1 or total > 1)):
-                raise StalkerPortalError("The portal returned an incomplete VOD favorites list.")
+                raise StalkerPortalError("The portal returned an incomplete VOD favourites list.")
             for item in items:
                 key = favorite_key(item)
                 if key is None or key[1] in ids:
-                    raise StalkerPortalError("The portal returned invalid VOD favorite IDs.")
+                    raise StalkerPortalError("The portal returned invalid VOD favourite IDs.")
                 ids.add(key[1])
             page += 1
         return sorted(ids)
 
     def toggle_vod_favorite(self, video_id) -> tuple[bool, list[str]]:
-        """Toggle a movie or series title on the portal's VOD favorites list."""
+        """Toggle a movie or series title on the portal's VOD favourites list."""
         video_id = str(video_id)
         if not re.fullmatch(r"[0-9]+", video_id):
             raise StalkerPortalError("This title has no valid portal ID.")
@@ -917,7 +917,7 @@ class StalkerPortal:
         if fav and type_param == "vod" and any(
             not isinstance(row, dict) or not enabled_flag(row.get("fav")) for row in data
         ):
-            raise OrderedListError("The portal did not return a filtered VOD favorites list.")
+            raise OrderedListError("The portal did not return a filtered VOD favourites list.")
 
         try:
             total_items = int(js_data.get("total_items", len(data)))

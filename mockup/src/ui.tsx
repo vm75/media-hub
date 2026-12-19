@@ -299,19 +299,17 @@ export function Meter({ value }: { value: number }) {
 export function Artwork({ item, progress, badge, watched }: { item: Media; progress?: number; badge?: boolean; watched?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
     {badge && item.kind === 'YouTube' && item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}
-    {watched && (item.kind === 'YouTube'
-      ? <span className="watched-badge watched-icon" role="img" aria-label="Watched"><Eye size={16} aria-hidden="true" /></span>
-      : <span className="watched-badge">Watched</span>)}
+    {watched && <span className="watched-badge" role="img" aria-label="Watched"><Eye size={16} aria-hidden="true" /></span>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }
 
 export function FavoriteIndicator({ active }: { active: boolean }) {
-  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favorite' : 'Not a favorite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
+  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favourite' : 'Not a favourite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
 }
 
 export function Favorite({ title, active, action }: { title: string; active: boolean; action: () => void }) {
-  return <IconButton tabIndex={-1} onMouseDown={event => event.preventDefault()} className={`favorite ${active ? 'is-favorite' : ''}`} label={`${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} favorites`} aria-pressed={active} onClick={action}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>;
+  return <IconButton tabIndex={-1} onMouseDown={event => event.preventDefault()} className={`favorite ${active ? 'is-favorite' : ''}`} label={`${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} favourites`} aria-pressed={active} onClick={action}><Heart fill={active ? 'currentColor' : 'none'} /></IconButton>;
 }
 
 export function Card({ item, open, favorite, active, progress, caption, watched, onHold, passiveFavorite }: {

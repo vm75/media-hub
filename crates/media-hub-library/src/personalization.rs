@@ -1191,7 +1191,7 @@ mod tests {
             id: "10".into(),
             kind: "movie".into(),
             parent: None,
-            title: "Favorite title".into(),
+            title: "Favourite title".into(),
             raw: r#"{"movie_id":"20"}"#.into(),
             added: None,
         };
@@ -1207,7 +1207,7 @@ mod tests {
         assert!(db.personal_items(other, PersonalView::AllFavorites, 100).unwrap().is_empty());
         db.register_categories("portal", profile, "movie", vec![("3".into(), "Movies".into())]).unwrap();
         db.cache_portal_favorites("portal", true, &["20".into()], &[(movie, vec!["3".into()])]).unwrap();
-        assert!(db.search(profile, "Favorite title", 100, 0).unwrap()[0].portal_favorite);
+        assert!(db.search(profile, "Favourite title", 100, 0).unwrap()[0].portal_favorite);
         db.favorite(profile, "movie", "10", true).unwrap();
         assert_eq!(db.personal_items(profile, PersonalView::AllFavorites, 100).unwrap().len(), 1);
         db.exclude(profile, "movie", "3", true).unwrap();
@@ -1314,10 +1314,10 @@ mod collection_crud_tests {
         let first = db.profile("portal", "First").unwrap();
         let second = db.profile("portal", "Second").unwrap();
         assert!(db.create_collection(first, "  ").is_err());
-        let id = db.create_collection(first, "  Favorites  ").unwrap();
-        assert_eq!(db.collections(first).unwrap()[0].name, "Favorites");
+        let id = db.create_collection(first, "  Favourites  ").unwrap();
+        assert_eq!(db.collections(first).unwrap()[0].name, "Favourites");
         assert!(db.collections(second).unwrap().is_empty());
-        assert_ne!(id, db.create_collection(second, "Favorites").unwrap());
+        assert_ne!(id, db.create_collection(second, "Favourites").unwrap());
     }
 }
 

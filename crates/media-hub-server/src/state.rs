@@ -201,9 +201,9 @@ impl App {
         for grant in &grants {
             if migrated.insert(grant.account.clone()) {
                 library.migrate_shared_favorites(&accounts[&grant.account].0, grant.base_profile)
-                    .map_err(|_| "Cannot migrate shared favorites")?;
+                    .map_err(|_| "Cannot migrate shared favourites")?;
                 library.migrate_collection_favorites(&accounts[&grant.account].0)
-                    .map_err(|_| "Cannot migrate collection favorites")?;
+                    .map_err(|_| "Cannot migrate collection favourites")?;
             }
         }
         let bindings = grants.iter().map(|grant|

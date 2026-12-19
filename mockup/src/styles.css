@@ -170,8 +170,9 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .artwork { position: relative; overflow: hidden; border-radius: var(--radius); background: var(--art); }
 .artwork .meter { position: absolute; inset: auto 0 0; border-radius: 0; background: #14171f50; height: 5px; }
 .duration, .watched-badge { position: absolute; padding: 3px 6px; background: var(--bg); border-radius: 4px; font-size: 12px; }
-.duration, .watched-badge { right: 8px; bottom: 8px; }
-.watched-icon { display: grid; place-items: center; top: 8px; bottom: auto; }
+.duration { right: 8px; bottom: 8px; }
+.artwork:has(.watched-badge) .duration { right: auto; left: 8px; }
+.watched-badge { display: grid; place-items: center; right: 8px; bottom: 8px; }
 .favorite { color: inherit; }
 .favorite.is-favorite, .rows .favorite { color: var(--accent); }
 .card > .favorite { position: absolute; z-index: 3; top: 7px; right: 7px; background: var(--bg); border-radius: 50%; }
@@ -200,7 +201,7 @@ main { overflow: auto; scrollbar-width: thin; min-width: 0; padding: 20px var(--
 .actions .button:first-child { min-width: 173px; }
 .detail-actions .icon-button { width: 46px; min-width: 46px; height: 46px; padding: 0; }
 .detail-actions .icon-button:first-child { min-width: 46px; }
-.detail-actions .watched-icon { display: grid; place-items: center; top: 8px; bottom: auto; }
+.detail-actions .watched-badge { display: grid; place-items: center; right: 8px; bottom: 8px; }
 .favorite { color: inherit; }
 .detail-actions .favorite.is-favorite { color: var(--accent); }
 .detail-icon-action { position: relative; }
@@ -1004,7 +1005,7 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 
 /* Android remote hints in the TV layout. */
 :where(.tv button[data-tv-color]) { position: relative; }
-.tv button[data-tv-color]::after {
+.tv button[data-tv-color]::before {
   content: ''; position: absolute; inset: 3px 3px auto auto; width: 7px; height: 7px;
   border-radius: 50%; background: var(--remote-key); pointer-events: none;
 }

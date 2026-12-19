@@ -24,8 +24,8 @@ android {
         applicationId 'top.aalay.mediahub'
         minSdk 26
         targetSdk 36
-        versionCode 19
-        versionName '0.2.11'
+        versionCode 20
+        versionName '0.2.12'
         if (!splitAbis) {
             ndk {
                 if (emulatorAbi != null) {

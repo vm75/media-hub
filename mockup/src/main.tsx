@@ -18,7 +18,7 @@ if (new URLSearchParams(window.location.search).get('layout') === 'tv') document
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['catchup', 'Catch-up', History], ['movies', 'Movies', Film],
   ['series', 'TV Shows', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
-  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
+  ['favorites', 'Favourites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
 ] as const;
 
@@ -57,7 +57,7 @@ function Sidebar({ active, routeKey }: { active: string; routeKey: string }) {
   }, [expanded]);
   const mobileTitle = ({
     home: 'Home', live: 'Live TV', catchup: 'Live TV / Catch-up', movies: 'Movies', series: 'TV Shows',
-    youtube: 'YouTube', pair: 'Connect YouTube', search: 'Search', favorites: 'Favorites', history: 'Watch History',
+    youtube: 'YouTube', pair: 'Connect YouTube', search: 'Search', favorites: 'Favourites', history: 'Watch History',
     downloads: 'Downloads', settings: 'Settings', profiles: 'Settings', portals: 'Settings', categories: 'Settings',
   } as Record<string, string>)[active] ?? 'Home';
   const mobileTitleFallback = mobileTitle === 'Live TV / Catch-up' ? 'Catch-up' : undefined;
@@ -219,7 +219,7 @@ function App() {
     case 'live': content = <Live focusChannels={previousPage.current === 'catchup' && !document.activeElement?.closest('.sidebar nav')} />; break;
     case 'catchup': content = <Catchup />; break;
     case 'movies': case 'series': content = route[1] ? <Details key={route.slice(1, 4).join('/')} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
-    case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favorites' : 'Watch History'} />; break;
+    case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favourites' : 'Watch History'} />; break;
     case 'categories': content = <ManageCategories />; break;
     case 'profiles': case 'portals': case 'settings': content = <SettingsPage />; break;
     case 'downloads': content = <Downloads />; break;

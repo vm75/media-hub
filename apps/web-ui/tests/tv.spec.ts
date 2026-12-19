@@ -237,7 +237,7 @@ test('preview places sort and pin next to both view buttons in the top toolbar',
     await expect(group.getByRole('button', { name: 'List view' })).toBeVisible();
     await expect(group.getByRole('button', { name: 'Grid view' })).toBeVisible();
     await expect(group.getByRole('button', { name: /Sort:/ })).toBeVisible();
-    await expect(group.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+    await expect(group.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
     expect(await group.evaluate(node => {
       const centers = [...node.querySelectorAll(':scope > button, :scope > label')].map(el => {
         const r = el.getBoundingClientRect(); return r.top + r.height / 2;

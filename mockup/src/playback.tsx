@@ -286,7 +286,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
       </section>
     </div>
     {actionChannel && <ActionDialog title={actionChannel.title} subtitle="Live TV · Channel" close={() => setActionChannel(null)} actions={[
-      { label: profile.favorites.includes(actionChannel.id) ? 'Remove from favorites' : 'Add to favorites', primary: true, run: () => { favorite(actionChannel.id); setActionChannel(null); } },
+      { label: profile.favorites.includes(actionChannel.id) ? 'Remove from favourites' : 'Add to favourites', primary: true, run: () => { favorite(actionChannel.id); setActionChannel(null); } },
     ]} />}
   </div>;
 }

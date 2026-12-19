@@ -125,7 +125,7 @@ bash scripts/container-smoke.sh docker
 bash scripts/container-smoke.sh podman
 ```
 
-The differential fixture compares actual Rust and Python request traces against the same synthetic portal, including query-key order and decoded values, not proof of exact HTTP byte parity. Check Generic and MAG520 authentication, fallback, request order, headers/cookies, pagination, series hierarchy, playback/release, favorite reconciliation, cancellation, profile isolation and migrations. Use authorized provisioned accounts for opt-in live checks only; record no credentials or raw media links. For server live smoke, build/start a test server with a private config then run `uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media` against that config; choose authorized available media only.
+The differential fixture compares actual Rust and Python request traces against the same synthetic portal, including query-key order and decoded values, not proof of exact HTTP byte parity. Check Generic and MAG520 authentication, fallback, request order, headers/cookies, pagination, series hierarchy, playback/release, favourite reconciliation, cancellation, profile isolation and migrations. Use authorized provisioned accounts for opt-in live checks only; record no credentials or raw media links. For server live smoke, build/start a test server with a private config then run `uv run --no-project python tests/a2_server_smoke.py /path/to/server.json tv --media` against that config; choose authorized available media only.
 
 ### Physical and performance qualification
 
@@ -321,7 +321,7 @@ Capture only traffic from your own authorized devices/accounts. Raw captures, ex
 
 Anonymized, sanitized protocol references extracted from private baseline captures live under `docs/reference/stalker/`. Both documents separate observed wire behavior (headers, parameter order, response envelopes, schemas, and timing/concurrency measurements) from inferred Media Hub strategies:
 
-- [StbEmu anonymized Stalker protocol reference](reference/stalker/stbemu-protocol-reference.md) — portal shell redirect bootstrap, `prehash` authentication, bulk/favorite live channels, short EPG, VOD/series drill-down, playback teardown (`vod/del_link`, `vod/set_not_ended`), and `stb/log` telemetry.
+- [StbEmu anonymized Stalker protocol reference](reference/stalker/stbemu-protocol-reference.md) — portal shell redirect bootstrap, `prehash` authentication, bulk/favourite live channels, short EPG, VOD/series drill-down, playback teardown (`vod/del_link`, `vod/set_not_ended`), and `stb/log` telemetry.
 - [OTT Navigator anonymized Stalker protocol reference](reference/stalker/ott-navigator-protocol-reference.md) — direct API handshake/profile flow, warm handshake epochs, category-scoped VOD pagination, bulk vs per-channel EPG fallback ordering, series traversal, and concurrent request profiles.
 
 Use only these sanitized documents or synthetic fixtures for regression comparisons; keep raw PCAPs (`captures/`, `capture/`) private and out of Git.

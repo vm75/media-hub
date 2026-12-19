@@ -847,7 +847,7 @@ pub async fn maintain_favorites(app: Shared, grant: Grant) {
             if *shutdown.borrow() { return; }
             match reconcile_once(&app,&bound,kind).await {
                 Ok(done)=>complete &= done,
-                Err(_)=>{ complete=false; media_hub_core::diagnostics::log(format_args!("portal favorites sync deferred")); }
+                Err(_)=>{ complete=false; media_hub_core::diagnostics::log(format_args!("portal favourites sync deferred")); }
             }
         }
         delay=if complete {std::time::Duration::from_secs(300)} else {

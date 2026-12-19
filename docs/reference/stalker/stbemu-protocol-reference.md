@@ -4,7 +4,7 @@
 
 - Source: `stbemu_baseline.pcap`. Raw PCAPs remain private and untracked.
 - Capture context and client metadata: STBEmu Free (`com.mvas.stb.emu.free`) captured on Chromecast with Google TV (Android 14, `armeabi-v7a`) via PCAPdroid local VPN without TLS decryption. On the wire, the client advertises emulated STB strings: `User-Agent` `MAG200 stbapp ver: 2 rev: 250`, `X-User-Agent: Model: MAG520; Link: WiFi`, `ver` (`ImageDescription: 2.20.02-pub-520; ImageDate: Thu Apr 29 15:17:55 EEST 2021; PORTAL version: 5.6.10; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x588`), `image_version=220`, `hw_version=1.7-BD-00`, `client_type=STB`, and `api_signature=262`. These are client-supplied emulation strings, not proof of portal software versions.
-- Capture scenario: portal root discovery (`302` -> `/stalker_portal/c/index.html`) and JS/UI asset bootstrap, startup authentication and module/favorites initialization, live TV playback and channel switching (HLS HTTP/HTTPS), VOD/series browsing and episode MP4 playback (`200` + `206` range seeks), and playback teardown (`vod/del_link`, `vod/set_not_ended`, `stb/log`).
+- Capture scenario: portal root discovery (`302` -> `/stalker_portal/c/index.html`) and JS/UI asset bootstrap, startup authentication and module/favourites initialization, live TV playback and channel switching (HLS HTTP/HTTPS), VOD/series browsing and episode MP4 playback (`200` + `206` range seeks), and playback teardown (`vod/del_link`, `vod/set_not_ended`, `stb/log`).
 - Baseline duration: approximately 120 seconds (`120.530 s`); 193 reconstructed HTTP requests and responses each, including 87 paired portal GET requests.
 - Method: raw-IP PCAP parsing, TCP sequence reassembly with retransmission overlap removal, HTTP/1.x framing, chunked decoding and JSON parsing. Requests paired with responses in stream order. Timing uses first observed request/response header bytes, not complete body transfer.
 - Privacy: hosts, addresses, cookies, MACs, credentials, tokens, signatures, actual IDs, account values, media titles, descriptions, exact timestamps and stream URLs are omitted or replaced with consistent synthetic placeholders. Aggregate sizes/counts and protocol constants are retained. The examples are not replayable credentials.
@@ -44,10 +44,10 @@ The profile query includes `metrics` (JSON object with keys `mac`, `sn`, `model`
 ## 3. Observed workflows
 
 ### Startup and portal UI
-- ~7.1–8.4 s: type check, handshake, profile, localization, preload images, modules, bulk EPG, all channels, favorites, watchdog and recording metadata. The capture also includes portal JavaScript/static UI assets.
-- `itv/get_all_channels` returns 1,998 rows despite advertising 2,026 total items and `max_page_items=14`; `get_all_fav_channels` returns all 54 favorites despite the same page size. Do not treat bulk actions as paged list actions.
+- ~7.1–8.4 s: type check, handshake, profile, localization, preload images, modules, bulk EPG, all channels, favourites, watchdog and recording metadata. The capture also includes portal JavaScript/static UI assets.
+- `itv/get_all_channels` returns 1,998 rows despite advertising 2,026 total items and `max_page_items=14`; `get_all_fav_channels` returns all 54 favourites despite the same page size. Do not treat bulk actions as paged list actions.
 - `itv/get_epg_info&period=5` returns a map of 2,045 channel keys, ~3.54 MB decoded body.
-- Favorites, radio, downloads, weather and account actions are observed later in startup/UI exploration. Watchdog calls occur roughly 59 s apart.
+- Favourites, radio, downloads, weather and account actions are observed later in startup/UI exploration. Watchdog calls occur roughly 59 s apart.
 
 ### Live TV and VOD
 - Five live `itv/create_link` calls, each accompanied near the same time by `itv/set_last_id`; `stb/log` play/stop writes and `itv/set_fav_status` writes are also observed. Two `itv/get_short_epg` requests with `size=10` returned empty arrays.

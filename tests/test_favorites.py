@@ -1,4 +1,4 @@
-"""Offline tests for portal-backed favorites."""
+"""Offline tests for portal-backed favourites."""
 
 import json
 from tempfile import TemporaryDirectory
@@ -94,7 +94,7 @@ class PortalFavoriteTests(TestCase):
 
     def test_never_writes_vod_if_the_favorite_filter_was_ignored(self):
         self.portal.make_request_with_retries = Mock(return_value=response({"data": [{"id": 4, "fav": 0}]}))
-        with self.assertRaisesRegex(StalkerPortalError, "filtered VOD favorites"):
+        with self.assertRaisesRegex(StalkerPortalError, "filtered VOD favourites"):
             self.portal.toggle_vod_favorite(4)
         self.portal.session.get.assert_not_called()
 

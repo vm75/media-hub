@@ -466,7 +466,7 @@ async fn vod_favorites_verify_mutations_and_refuse_unfiltered_reads() {
     assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["9"]);
     assert!(matches!(
         portal.toggle_favorite(Kind::Movie, "8").await,
-        Err(Error::Response("invalid VOD favorites list"))
+        Err(Error::Response("invalid VOD favourites list"))
     ));
     assert!(
         matches!(portal.toggle_favorite(Kind::Live,"9").await, Err(Error::Http(status)) if status.as_u16() == 503)

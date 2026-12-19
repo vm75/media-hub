@@ -10,26 +10,26 @@ import { Button, Empty, Filter, Heading, Tabs } from './ui';
 export function YouTube() {
   const { route, go, state, profile, updateProfile, setModal } = useSession();
   const card = useCards();
-  const channel = route[1] ?? '';
+  const channel = route[1] === 'Favorites' ? 'Favourites' : route[1] ?? '';
   const [text, setText] = useState('');
   const [filter, setFilter] = useState('All videos');
   const [oldest, setOldest] = useState(false);
   const [pageSize, setPageSize] = useState(6);
-  const channelActive = channel && channel !== 'Favorites';
+  const channelActive = channel && channel !== 'Favourites';
   const filtered = videos.filter(item => matches(item.title, text) &&
-    (!channel || (channel === 'Favorites' ? profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category) : item.category === channel)) &&
+    (!channel || (channel === 'Favourites' ? profile.favorites.includes(item.id) || profile.channelFavorites.includes(item.category) : item.category === channel)) &&
     (filter === 'All videos' || (filter === 'Unwatched' ? !profile.progress[item.id] : filter === 'Watched' ? profile.progress[item.id] >= 1 : profile.progress[item.id] > 0 && profile.progress[item.id] < 1)));
   if (oldest) filtered.reverse();
   return <><Heading title="YouTube"><Filter label="Filter videos..." value={text} change={setText} /><Button onClick={() => go('pair')}>Link with TV code</Button><Button onClick={() => go('settings/YouTube')}>Account</Button></Heading>
     {!state.google ? <section className="panel connection-empty"><h2>Connect YouTube</h2><p>Sign in with one Google account to load your subscriptions.</p><Button primary onClick={() => setModal({ type: 'google' })}>Connect Google</Button></section> :
       <div className="youtube-layout"><aside className="panel subscriptions"><h3>Subscriptions (42)</h3>
         <small>Unwatched videos</small>
-        {['', 'Favorites', ...subscriptions].map(name => <Button selectOnFocus aria-pressed={channel === name} primary={channel === name} key={name} onClick={() => { setFilter('All videos'); setPageSize(6); go(name ? `youtube/${name}` : 'youtube', isDirectionalSelection()); }}>
-          <span className="monogram">{!name ? <ListVideo /> : name === 'Favorites' ? <Heart /> : name[0]}</span><strong>{name || 'All subscriptions'}</strong><small>{name ? ({ Favorites: 8, Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
+        {['', 'Favourites', ...subscriptions].map(name => <Button selectOnFocus aria-pressed={channel === name} primary={channel === name} key={name} onClick={() => { setFilter('All videos'); setPageSize(6); go(name ? `youtube/${name}` : 'youtube', isDirectionalSelection()); }}>
+          <span className="monogram">{!name ? <ListVideo /> : name === 'Favourites' ? <Heart /> : name[0]}</span><strong>{name || 'All subscriptions'}</strong><small>{name ? ({ Favourites: 8, Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </Button>)}</aside>
         <section className="youtube-feed"><div className="feed-title">
-          {channelActive && <span className="avatar">{channel[0]}</span>}<div><h2>{channel || 'All subscriptions'}</h2><small>{channelActive ? 'Subscribed · 3 unwatched videos' : channel ? 'Favorite videos and channels' : '42 channels · newest uploads first'}</small></div>
-          {channelActive && <Button tabIndex={-1} aria-pressed={profile.channelFavorites.includes(channel)} onClick={() => updateProfile(current => ({ ...current, channelFavorites: toggle(current.channelFavorites, channel) }))}><Heart fill="currentColor" />{profile.channelFavorites.includes(channel) ? 'Favorited' : 'Favorite'}</Button>}
+          {channelActive && <span className="avatar">{channel[0]}</span>}<div><h2>{channel || 'All subscriptions'}</h2><small>{channelActive ? 'Subscribed · 3 unwatched videos' : channel ? 'Favourite videos and channels' : '42 channels · newest uploads first'}</small></div>
+          {channelActive && <Button tabIndex={-1} aria-pressed={profile.channelFavorites.includes(channel)} onClick={() => updateProfile(current => ({ ...current, channelFavorites: toggle(current.channelFavorites, channel) }))}><Heart fill="currentColor" />{profile.channelFavorites.includes(channel) ? 'Favourited' : 'Favourite'}</Button>}
         </div><div className="feed-controls"><Tabs options={['All videos', 'Unwatched', channelActive ? 'Watched' : 'In progress']} value={filter} change={setFilter} />
           <select aria-label="Sort videos" value={oldest ? 'old' : 'new'} onChange={event => setOldest(event.target.value === 'old')}><option value="new">Newest first</option><option value="old">Oldest first</option></select>
         </div>

@@ -125,7 +125,7 @@ class BrowserScreen(Screen):
     BINDINGS = [
         Binding("d", "show_downloads", "Downloads"),
         Binding("o", "show_download_options", "Download opts"),
-        Binding("f", "toggle_favorite", "♥ Toggle favorite"),
+        Binding("f", "toggle_favorite", "♥ Toggle favourite"),
         Binding("r", "reload_categories", "Refresh catalog"),
         Binding("s", "show_setup", "Settings"),
         Binding("q", "app.quit", "Quit"),
@@ -359,7 +359,7 @@ class BrowserScreen(Screen):
         cat_type = CONTENT_TABS[tab][0]
         rows = [
             {"name": "🔍 Search...", "category_type": cat_type, "virtual": "search", "category_id": "*"},
-            {"name": "♥ Favorites", "category_type": cat_type, "virtual": "fav", "category_id": "*"},
+            {"name": "♥ Favourites", "category_type": cat_type, "virtual": "fav", "category_id": "*"},
         ]
         categories = [row for row in categories if isinstance(row, dict) and row.get("name") and "category_id" in row]
         if cat_type == "Series" and not any(str(cat["category_id"]) == "*" for cat in categories):
@@ -598,12 +598,12 @@ class BrowserScreen(Screen):
     def _toggle_favorite(self, item, on_complete=None):
         key = favorite_key(item)
         if key is None:
-            self._set_status("This item has no portal favorite ID.")
+            self._set_status("This item has no portal favourite ID.")
             return
         if self._portal_favorite_pending:
             return
         self._portal_favorite_pending = True
-        self._set_status("Updating portal favorites…")
+        self._set_status("Updating portal favourites…")
         self._write_portal_favorite(self._active_tab(), item, key, on_complete)
 
     @work(thread=True)

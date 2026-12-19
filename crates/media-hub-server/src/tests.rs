@@ -259,8 +259,8 @@ async fn refresh_uses_existing_provider_worker_and_keeps_committed_snapshot() {
                     "get_genres" => json!([{"id":"6","title":"Live"}]),
                     "get_ordered_list" if query.get("fav").is_some_and(|v| v == "1") =>
                         json!({"total_items":2,"max_page_items":2,"data":[
-                            {"id":"71","movie_id":"700","name":"Portal movie favorite","fav":1,"category_id":"4"},
-                            {"id":"93","movie_id":"900","name":"Portal series favorite","is_series":1,"fav":1,"category_id":"5"}
+                            {"id":"71","movie_id":"700","name":"Portal movie favourite","fav":1,"category_id":"4"},
+                            {"id":"93","movie_id":"900","name":"Portal series favourite","is_series":1,"fav":1,"category_id":"5"}
                         ]}),
                     "get_ordered_list" if query.get("movie_id").is_some_and(|id| id == "9") && query.get("season_id").is_some_and(|id| id == "0") =>
                         json!({"total_items":1,"max_page_items":1,"data":[{"id":"91","season_id":"91","name":"Season 1","is_season":true}]}),

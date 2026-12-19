@@ -67,7 +67,7 @@ impl FavoriteWork {
                     .await?;
                 if !imported {
                     return Err(
-                        "Provider favorites contain unresolved titles; retry without removing them"
+                        "Provider favourites contain unresolved titles; retry without removing them"
                             .into(),
                     );
                 }
@@ -81,7 +81,7 @@ impl FavoriteWork {
                 store
                     .run(move |db| db.desired_portal_favorites(&key, vod))
                     .await?
-                    .ok_or("Favorite titles missing from the catalog")?,
+                    .ok_or("Favourite titles missing from the catalog")?,
             );
         }
         let Some((actual, complete)) = self
