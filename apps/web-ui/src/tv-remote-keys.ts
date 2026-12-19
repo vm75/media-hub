@@ -36,12 +36,6 @@ if (isTv) {
     if (button) {
       event.preventDefault();
       button.click();
-    } else if (color === 'blue') {
-      const info = scope.querySelector<HTMLButtonElement>('button[data-tv-info]');
-      if (info && info.closest('[data-tv-color-scope]') === scope && !info.disabled && info.getClientRects().length) {
-        event.preventDefault();
-        info.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, detail: 0 }));
-      }
     }
   });
 }

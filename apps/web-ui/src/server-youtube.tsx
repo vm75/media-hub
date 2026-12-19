@@ -5,7 +5,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubePlaylist, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
 import { isTv } from './platform';
-import { Tabs, ActionDialog, BrowseLoadMarker, Button, Dialog, HoldButton, Card, Empty, Filter, Heading, IconButton, RefreshIndicator, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
+import { Tabs, ActionDialog, BrowseLoadMarker, Button, Dialog, HoldButton, Card, Empty, Filter, Heading, IconButton, RefreshIndicator, runRemoteColor, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
 import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
@@ -321,6 +321,7 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
     } finally { setActionBusy(false); }
   }
   async function togglePlaylistFavorite(item: YouTubePlaylist) {
+    if (actionBusy) return;
     setActionBusy(true); setActionError('');
     try {
       await api.setYouTubePlaylistFavorite(item.id, !item.favorite);
@@ -353,14 +354,16 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
       .then(() => videos.fetchPage(), e => setActionError(message(e)))
       .finally(() => { launching.current = false; });
   }
-  async function channelAction(channel: YouTubeChannel, action: 'tracking' | 'watched' | 'favorite', latest = latestUpload) {
+  async function channelAction(channel: YouTubeChannel, action: 'tracking' | 'watched' | 'favorite', latest?: YouTubeVideo) {
     if (actionBusy) return;
     setActionBusy(true); setActionError('');
     try {
       if (action === 'favorite') {
         await api.setYouTubeChannelFavorite(channel.id, !channel.favorite);
+        subs.updateItem(channel.id, { favorite: !channel.favorite });
         setChannel(old => old?.id === channel.id ? { ...old, favorite: !channel.favorite } : old);
       } else if (action === 'watched') {
+        latest ??= (await api.youtubeVideos(channel.id)).items.sort(byDate)[0];
         if (!latest || latest.channel_id !== channel.id) return;
         await api.setYouTubeWatched(latest.id, !latest.watched);
       } else {
@@ -373,6 +376,24 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
       refresh();
     } catch (e) { setActionError(message(e)); }
     finally { setActionBusy(false); }
+  }
+  async function toggleVideoWatched(video: YouTubeVideo) {
+    if (actionBusy) return;
+    setActionBusy(true); setActionError('');
+    try {
+      await api.setYouTubeWatched(video.id, !video.watched);
+      videos.updateItem(video.id, { watched: !video.watched });
+      if (playlists) await entries.fetchPage();
+      else refresh();
+    } catch (e) { setActionError(message(e)); }
+    finally { setActionBusy(false); }
+  }
+  function videoFavorite(video: YouTubeVideo) {
+    if (currentPlaylist) return () => void togglePlaylistFavorite(currentPlaylist);
+    if (!video.channel_id) return undefined;
+    const source = subs.items.find(item => item.id === video.channel_id) ??
+      { id: video.channel_id, title: video.channel, favorite: video.channel_favorite };
+    return () => void channelAction(source, 'favorite');
   }
   return <>
     <Heading title="YouTube" browseToolbar="results">{connected && <>
@@ -413,22 +434,27 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
           <Button selectOnFocus primary={!playlist && !playlistFavorites} aria-pressed={!playlist && !playlistFavorites} aria-label="All playlists" onClick={() => selectPlaylist()}>
             <ListVideo size={16}/><strong>All playlists</strong><small className="subscription-count">{total}</small>
           </Button>
-          <Button selectOnFocus primary={playlistFavorites} aria-pressed={playlistFavorites} aria-label="Favorites" onClick={() => selectPlaylist(undefined, true)}>
-            <Heart size={16}/><strong>Favorites</strong>
+          <Button selectOnFocus primary={playlistFavorites} aria-pressed={playlistFavorites} aria-label="Favourites" onClick={() => selectPlaylist(undefined, true)}>
+            <Heart size={16}/><strong>Favourites</strong>
           </Button>
           {library.items.map(item => <Button selectOnFocus key={item.id} data-focus-id={'playlist:' + item.id}
             primary={playlist?.id === item.id} aria-pressed={playlist?.id === item.id} aria-label={item.title} title={item.title}
+            onKeyDown={event => runRemoteColor(event, { ColorF2Yellow: () => void togglePlaylistFavorite(item) })}
             onClick={() => selectPlaylist(item)}>
             {item.linked && <Link2 size={16}/>}{item.favorite && <Heart size={16} fill="currentColor" className="accent" />}<strong>{item.title}</strong>
             <small className="subscription-count">{item.video_count?.toLocaleString()}</small>
           </Button>)}
         </> : <>
         <Button selectOnFocus primary={!channel && !favoritesOnly} aria-pressed={!channel && !favoritesOnly} aria-label="All subscriptions" onClick={() => { if (!channel && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(); }}><ListVideo size={16}/><strong>All subscriptions</strong><small className="subscription-count">{total}</small></Button>
-        <Button selectOnFocus primary={favoritesOnly} aria-pressed={favoritesOnly} aria-label="Favorites" onClick={() => { if (favoritesOnly) return; setFavoritesOnly(true); selectChannel(); }}><Heart size={16}/><strong>Favorites</strong></Button>
+        <Button selectOnFocus primary={favoritesOnly} aria-pressed={favoritesOnly} aria-label="Favourites" onClick={() => { if (favoritesOnly) return; setFavoritesOnly(true); selectChannel(); }}><Heart size={16}/><strong>Favourites</strong></Button>
         {[...subs.items].sort((a, b) => pinned(a.favorite, b.favorite) || recent(a.played_at, b.played_at)
           || (fallback === 'updated' ? (dates.get(b.id) ?? '').localeCompare(dates.get(a.id) ?? '') : 0)
           || byName(a.title, b.title)).map(c =>
-          <HoldButton selectOnFocus key={c.id} onHold={() => { setActionError(''); setMenuChannel(c); }} data-focus-id={'subscription:' + c.id} primary={channel?.id === c.id && !favoritesOnly} aria-pressed={channel?.id === c.id && !favoritesOnly} aria-label={c.title} title={c.title} onClick={() => { if (channel?.id === c.id && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(c); }}>
+          <HoldButton selectOnFocus key={c.id} onHold={() => { setActionError(''); setMenuChannel(c); }}
+            onKeyDownCapture={event => runRemoteColor(event, {
+              ColorF1Green: () => void channelAction(c, 'watched', channel?.id === c.id && !uploads.refreshing ? latestUpload : undefined),
+              ColorF2Yellow: () => void channelAction(c, 'favorite'),
+            })} data-focus-id={'subscription:' + c.id} primary={channel?.id === c.id && !favoritesOnly} aria-pressed={channel?.id === c.id && !favoritesOnly} aria-label={c.title} title={c.title} onClick={() => { if (channel?.id === c.id && !favoritesOnly) return; setFavoritesOnly(false); selectChannel(c); }}>
             {c.favorite && <Heart size={16} fill="currentColor" className="accent" aria-hidden="true" />}<strong>{c.title}</strong>
             <small className="subscription-count" title={c.video_count == null ? 'Video count unavailable' : 'Public videos'} aria-label={c.video_count == null ? 'Video count unavailable' : c.video_count.toLocaleString() + ' public videos'}>{c.video_count == null ? '—' : c.video_count.toLocaleString()}</small>
           </HoldButton>)}
@@ -439,12 +465,12 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
         </div>
       </aside><section className="youtube-feed" data-browse-pane="results" aria-busy={videos.refreshing || undefined} aria-label={playlists && !playlist ? 'YouTube playlists' : 'YouTube videos'}>
         {playlists && <div className="youtube-feed-heading">
-          <div className="youtube-feed-label"><h3>{currentPlaylist?.title ?? (playlistFavorites ? 'Favorites' : 'All playlists')}</h3>
+          <div className="youtube-feed-label"><h3>{currentPlaylist?.title ?? (playlistFavorites ? 'Favourites' : 'All playlists')}</h3>
             <small>{currentPlaylist ? (currentPlaylist.linked ? 'Linked · Playlist order' : 'Playlist order') : 'Liked videos and your playlists'}</small>
           </div>
-          {currentPlaylist && <div className="youtube-channel-actions" data-browse-toolbar="results">
-            <IconButton className={`favorite detail-icon-action ${currentPlaylist.favorite ? 'is-favorite' : ''}`}
-              label={currentPlaylist.favorite ? 'Remove playlist from favorites' : 'Add playlist to favorites'}
+          {currentPlaylist && <div className="youtube-channel-actions" data-tv-color-scope data-browse-toolbar="results">
+            <IconButton data-tv-color="yellow" className={`favorite detail-icon-action ${currentPlaylist.favorite ? 'is-favorite' : ''}`}
+              label={currentPlaylist.favorite ? 'Remove playlist from favourites' : 'Add playlist to favourites'}
               aria-pressed={!!currentPlaylist.favorite} disabled={actionBusy} onClick={() => void togglePlaylistFavorite(currentPlaylist)}>
               <Heart fill={currentPlaylist.favorite ? 'currentColor' : 'none'} />
             </IconButton>
@@ -457,21 +483,21 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
             const detail = item.video_count == null ? 'YouTube' : item.video_count.toLocaleString() + (item.video_count === 1 ? ' video' : ' videos');
             const open = () => { openedCard.current = item.id; selectPlaylist(item); };
             return list ? <Row key={item.id} focusId={'playlist-card:' + item.id} title={item.title} detail={detail}
-              leading={<RowArtwork src={artwork(item.artwork)} kind="video" />} open={open} />
+              leading={<RowArtwork src={artwork(item.artwork)} kind="video" />} open={open} remoteFavorite={() => void togglePlaylistFavorite(item)} />
               : <Card key={item.id} item={{ id: 'playlist-card:' + item.id, title: item.title, category: 'Playlist',
-                kind: 'YouTube', color: '#374958', meta: detail, artwork: artwork(item.artwork) }} open={open} caption={detail} />;
+                kind: 'YouTube', color: '#374958', meta: detail, artwork: artwork(item.artwork) }} open={open} caption={detail} remoteFavorite={() => void togglePlaylistFavorite(item)} />;
           })}</div>
           {!playlistCards.length && !library.refreshing && !library.next && !library.error && <Empty>No playlists found</Empty>}
           {library.next && <BrowseLoadMarker shown={library.items.length} busy={library.refreshing} loadMore={() => void library.fetchPage(true)} />}
         </>}
-        {!playlists && !currentChannel && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{favoritesOnly ? 'Favorites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
+        {!playlists && !currentChannel && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{favoritesOnly ? 'Favourites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
         {!playlists && currentChannel && <div className="youtube-feed-heading">
           <div className="youtube-feed-label"><h3>{currentChannel.title}{currentChannel.video_count != null && !query ? ' (' + currentChannel.video_count.toLocaleString() + ')' : ''}</h3>
             <small>{query ? 'YouTube search results' : 'Channel uploads'}</small>
           </div>
           <div className="youtube-channel-actions" data-tv-color-scope data-browse-toolbar="results" role="group" aria-label="Channel actions">
-            <IconButton data-tv-color="yellow" className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={!!currentChannel.favorite} disabled={actionBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
-            <IconButton data-tv-color="green" className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={actionBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched')}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
+            <IconButton data-tv-color="yellow" className={`favorite detail-icon-action ${currentChannel.favorite ? 'is-favorite' : ''}`} label={currentChannel.favorite ? 'Remove channel from favourites' : 'Add channel to favourites'} aria-pressed={!!currentChannel.favorite} disabled={actionBusy} onClick={() => void channelAction(currentChannel, 'favorite')}><Heart fill={currentChannel.favorite ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton data-tv-color="green" className={`detail-icon-action ${latestUpload?.watched ? 'selected' : ''}`} label={latestUpload?.watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={!!latestUpload?.watched} disabled={actionBusy || uploads.refreshing || !latestUpload} onClick={() => void channelAction(currentChannel, 'watched', latestUpload)}>{latestUpload?.watched ? <Eye /> : <EyeOff />}</IconButton>
             <IconButton data-focus-id="youtube-watch-next" className={`detail-icon-action ${currentChannel.watch_next_tracked ? 'selected' : ''}`}
               label={currentChannel.watch_next_tracked ? 'Remove from Watch Next' : 'Add to Watch Next'}
               aria-pressed={!!currentChannel.watch_next_tracked} aria-disabled={actionBusy} aria-busy={actionBusy}
@@ -483,11 +509,11 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
         {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={itemKey(v)} focusId={'youtube:' + itemKey(v)} title={videoTitle(v)} detail={v.channel + (v.watched ? ' · Watched' : '')}
           leading={<RowArtwork src={artwork(v.artwork)} kind="video" />}
-          open={() => openVideo(v)} remoteInfo={() => setSelected(v)} onHold={() => setSelected(v)} />)}</div>
+          open={() => openVideo(v)} remoteWatched={() => void toggleVideoWatched(v)} remoteFavorite={videoFavorite(v)} onHold={() => setSelected(v)} />)}</div>
         : <div className="poster-grid video-grid">{filtered.map(v => <Card key={itemKey(v)} item={{
           id: 'youtube:' + itemKey(v), title: videoTitle(v), category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: artwork(v.artwork),
-        }} open={() => openVideo(v)} remoteInfo={() => setSelected(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.channel} />)}</div> : !videos.loading && !videos.next && !videos.error && <Empty>No videos found</Empty>}
+        }} open={() => openVideo(v)} remoteWatched={() => void toggleVideoWatched(v)} remoteFavorite={videoFavorite(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.channel} />)}</div> : !videos.loading && !videos.next && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && !videos.error && <BrowseLoadMarker key={videos.next} shown={videos.items.length} batchSize={videos.pageSize ?? 50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
         </>}
       </section></div>}
@@ -502,7 +528,7 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
     </Dialog>}
     {menuChannel && connected && <ActionDialog title={menuChannel.title} subtitle="YouTube subscription"
       busy={actionBusy} error={actionError || menuUploads.error} close={() => setMenuChannel(undefined)} actions={[
-        { label: menuChannel.favorite ? 'Remove channel from favorites' : 'Add channel to favorites', primary: true, remoteColor: 'yellow',
+        { label: menuChannel.favorite ? 'Remove channel from favourites' : 'Add channel to favourites', primary: true, remoteColor: 'yellow',
           run: () => void channelAction(menuChannel, 'favorite') },
         { label: menuLatest?.watched ? 'Mark latest unwatched' : 'Mark latest watched', remoteColor: 'green',
           disabled: !menuLatest || menuLatest.channel_id !== menuChannel.id || (menuChannel.id === channel?.id ? uploads.refreshing : menuUploads.refreshing),

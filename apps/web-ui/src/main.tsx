@@ -21,7 +21,7 @@ import './tv-remote-keys';
 const links = [
   ['home', 'Home', House], ['live', 'Live TV', Tv], ['movies', 'Movies', Film],
   ['series', 'TV Series', Clapperboard], ['youtube', 'YouTube', Play], ['search', 'Search', Search],
-  ['favorites', 'Favorites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
+  ['favorites', 'Favourites', Heart], ['history', 'Watch History', Clock], ['downloads', 'Downloads', House],
   ['settings', 'Settings', Settings],
 ] as const;
 
@@ -46,7 +46,7 @@ function Sidebar({ page, libraryOpen, setLibraryOpen }: { page: string; libraryO
   const active = ({ catchup: 'live', pair: 'youtube', profiles: 'settings', portals: 'settings', categories: 'settings' } as Record<string, string>)[page] ?? page;
   const mobileTitle = ({
     home: 'Home', live: 'Live TV', catchup: 'Live TV / Catch-up', movies: 'Movies', series: 'TV Shows',
-    youtube: 'YouTube', pair: 'Connect YouTube', search: 'Search', favorites: 'Favorites', history: 'Watch History',
+    youtube: 'YouTube', pair: 'Connect YouTube', search: 'Search', favorites: 'Favourites', history: 'Watch History',
     downloads: 'Downloads', settings: 'Settings', profiles: 'Profiles', portals: 'Portals', categories: 'Categories',
   } as Record<string, string>)[page] ?? 'Home';
   const mobileTitleFallback = mobileTitle === 'Live TV / Catch-up' ? 'Catch-up' : undefined;
@@ -242,7 +242,7 @@ function App() {
     case 'live': content = <Live />; break;
     case 'catchup': content = <Catchup />; break;
     case 'movies': case 'series': content = route[1] ? <Details key={route[1]} item={getMedia(route[1])} /> : <Browse key={page} section={page === 'movies' ? 'Movies' : 'TV Series'} />; break;
-    case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favorites' : 'Watch History'} />; break;
+    case 'search': case 'favorites': case 'history': content = <LibraryList key={route.join('/')} mode={page === 'search' ? 'Search' : page === 'favorites' ? 'Favourites' : 'Watch History'} />; break;
     case 'categories': content = <ManageCategories />; break;
     case 'profiles': case 'portals': case 'settings': content = <SettingsPage />; break;
     case 'downloads': content = <Downloads />; break;

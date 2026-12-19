@@ -36,8 +36,8 @@ export function YouTube() {
   const [menu, setMenu] = useState<string>();
   const [video, setVideo] = useState<typeof videos[number]>();
   const playlists = route[1] === 'playlists';
-  const channel = playlists ? '' : route[1] ?? '';
-  const selection = playlists ? route[2] : undefined;
+  const channel = playlists ? '' : route[1] === 'Favorites' ? 'Favourites' : route[1] ?? '';
+  const selection = playlists ? (route[2] === 'Favorites' ? 'Favourites' : route[2]) : undefined;
   const [adding, setAdding] = useState(false);
   const linkInput = useRef<HTMLInputElement>(null);
   const [linkError, setLinkError] = useState('');
@@ -53,7 +53,7 @@ export function YouTube() {
   function addLink() {
     const input = linkInput.current!.value.trim();
     const id = input.includes('?') ? new URLSearchParams(input.split('?')[1]).get('list') : input;
-    if (!id || !/^[\w-]{1,128}$/.test(id) || id === 'Favorites') {
+    if (!id || !/^[\w-]{1,128}$/.test(id) || id === 'Favourites') {
       setLinkError('Enter a public or unlisted YouTube playlist URL or ID.');
       return;
     }
@@ -104,7 +104,7 @@ export function YouTube() {
     setVideo(undefined);
   }
   const favorites = subscriptions.filter(name => profile.channelFavorites.includes(name));
-  const aggregate = !channel || channel === 'Favorites';
+  const aggregate = !channel || channel === 'Favourites';
   const [unwatchedOnly, setUnwatchedOnly] = useState(false);
   const [text, setText] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
@@ -126,9 +126,9 @@ export function YouTube() {
   };
   const byName = (a: string, b: string) => a.localeCompare(b) * (order === 'name_desc' ? -1 : 1);
   const source = aggregate
-    ? videos.filter((item, index) => subscriptions.includes(item.category) && videos.findIndex(v => v.category === item.category) === index && (channel !== 'Favorites' || favorites.includes(item.category)))
+    ? videos.filter((item, index) => subscriptions.includes(item.category) && videos.findIndex(v => v.category === item.category) === index && (channel !== 'Favourites' || favorites.includes(item.category)))
     : videos.filter(item => item.category === channel);
-  const cards = collections.filter(item => matches(item.title, text) && (selection !== 'Favorites' || saved.includes(item.title)));
+  const cards = collections.filter(item => matches(item.title, text) && (selection !== 'Favourites' || saved.includes(item.title)));
   const filtered = playlists ? (playlist?.items ?? []).map((item, index) => ({ ...item, title: (index + 1) + '. ' + item.title }))
     .filter(item => matches(item.title + ' ' + item.category, text)) : source.filter(item => matches(item.title + ' ' + item.category, text) && (!aggregate || !unwatchedOnly || (profile.progress[item.id] ?? 0) < 1))
     .sort((a, b) => (aggregate
@@ -156,7 +156,7 @@ export function YouTube() {
       <IconButton label={refreshing ? 'Refreshing…' : 'Refresh'} aria-busy={refreshing} onClick={() => { setRefreshing(true); window.setTimeout(() => setRefreshing(false), 650); }}><RefreshCw /></IconButton>
       <IconButton label="List view" aria-pressed={list} onClick={() => updatePrefs({ list: true })}><List /></IconButton>
       <IconButton label="Grid view" aria-pressed={!list} onClick={() => updatePrefs({ list: false })}><Grid2X2 /></IconButton>
-      {!playlists && <BrowseOrderControls kind="youtube" sort={sort} pinFavorites={pinFavorites} favoritesOnly={channel === 'Favorites'} hidePin={!aggregate} iconOnly={!isTv}
+      {!playlists && <BrowseOrderControls kind="youtube" sort={sort} pinFavorites={pinFavorites} favoritesOnly={channel === 'Favourites'} hidePin={!aggregate} iconOnly={!isTv}
         changeSort={value => { updatePrefs({ sort: value }); setPageSize(browsePageSize); }}
         changePin={value => { updatePrefs({ pinFavorites: value }); setPageSize(browsePageSize); }} />}
       {!playlists && aggregate && (!isTv
@@ -179,15 +179,15 @@ export function YouTube() {
           <Plus size={18}/>{!isMobile && <strong>Add playlist</strong>}
         </Button>}
         <div className="youtube-choices" key={playlists ? 'playlists' : 'subscriptions'}>
-        {playlists ? [undefined, 'Favorites', ...collections.map(item => item.title)].map(name =>
+        {playlists ? [undefined, 'Favourites', ...collections.map(item => item.title)].map(name =>
           <Button key={name ?? 'all'} selectOnFocus primary={selection === name} aria-pressed={selection === name} onClick={() => choosePlaylist(name)}>
-            {!name ? <ListVideo size={16}/> : name === 'Favorites' || saved.includes(name) ? <Heart size={16}/> : null}
+            {!name ? <ListVideo size={16}/> : name === 'Favourites' || saved.includes(name) ? <Heart size={16}/> : null}
             {name && links.includes(name) && <Link2 size={16}/>}<strong>{name ?? 'All playlists'}</strong><small>{name ? collections.find(item => item.title === name)?.items.length : collections.length}</small>
-          </Button>) : ['', 'Favorites', ...[...subscriptions].sort((a, b) => pinned(favorites.includes(a), favorites.includes(b))
+          </Button>) : ['', 'Favourites', ...[...subscriptions].sort((a, b) => pinned(favorites.includes(a), favorites.includes(b))
           || (sort === 'recent' ? channelRank(a) - channelRank(b) : 0)
           || (order === 'updated' ? latestIndex(a) - latestIndex(b) : 0)
-          || byName(a, b))].map(name => <HoldButton selectOnFocus key={name} onHold={name && name !== 'Favorites' ? () => setMenu(name) : undefined} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setText(''); setSearchOpen(false); setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
-            {name === '' ? <ListVideo size={16} /> : name === 'Favorites' ? <Heart size={16} /> : favorites.includes(name) ? <Heart className="accent" fill="currentColor" size={16} aria-hidden="true" /> : null}<strong>{name || 'All subscriptions'}</strong><small className="subscription-count">{name === 'Favorites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
+          || byName(a, b))].map(name => <HoldButton selectOnFocus key={name} onHold={name && name !== 'Favourites' ? () => setMenu(name) : undefined} primary={channel === name} aria-pressed={channel === name} onClick={() => { if (channel === name) return; setText(''); setSearchOpen(false); setPageSize(browsePageSize); go(name ? `youtube/${name}` : 'youtube'); }}>
+            {name === '' ? <ListVideo size={16} /> : name === 'Favourites' ? <Heart size={16} /> : favorites.includes(name) ? <Heart className="accent" fill="currentColor" size={16} aria-hidden="true" /> : null}<strong>{name || 'All subscriptions'}</strong><small className="subscription-count">{name === 'Favourites' ? favorites.length : name ? ({ Veritasium: 3, 'Technology Connections': 2, 'Linus Tech Tips': 5, 'Marques Brownlee': 1, '3Blue1Brown': 1, 'Smarter Every Day': 2, Computerphile: 4, 'Tom Scott': 0 } as Record<string, number>)[name] : 42}</small>
         </HoldButton>)}
         </div></aside>
         <section className="youtube-feed" data-browse-pane="results" aria-label="YouTube videos">
@@ -195,7 +195,7 @@ export function YouTube() {
           <div className="youtube-feed-label"><h3>{selection ?? 'All playlists'}</h3><small>{playlist ? (links.includes(playlist.title) ? 'Linked · Playlist order' : 'Playlist order') : 'Liked videos and your playlists'}</small></div>
           {playlist && <div className="youtube-channel-actions" data-browse-toolbar="results">
             <IconButton className={`favorite detail-icon-action ${favorite ? 'is-favorite' : ''}`} aria-pressed={favorite}
-              label={favorite ? 'Remove playlist from favorites' : 'Add playlist to favorites'}
+              label={favorite ? 'Remove playlist from favourites' : 'Add playlist to favourites'}
               onClick={() => updateProfile(p => ({ ...p, playlistFavorites: favorite ? saved.filter(name => name !== playlist.title) : [...saved, playlist.title] }))}>
               <Heart fill={favorite ? 'currentColor' : 'none'}/>
             </IconButton>
@@ -205,10 +205,10 @@ export function YouTube() {
             }}><Unlink /></IconButton>}
           </div>}
         </div>}
-        {!playlists && aggregate && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel === 'Favorites' ? 'Favorites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
+        {!playlists && aggregate && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel === 'Favourites' ? 'Favourites' : 'All subscriptions'}</h3><small>Latest upload per channel · Newest first</small></div></div>}
         {!aggregate && <div className="youtube-feed-heading"><div className="youtube-feed-label"><h3>{channel}</h3><small>Channel uploads</small>{hidden && <small className="youtube-next-status">Hidden from Watch Next</small>}</div>
           <div className="youtube-channel-actions" data-browse-toolbar="results" role="group" aria-label="Channel actions">
-            <IconButton className={`favorite detail-icon-action ${channelFavorite ? 'is-favorite' : ''}`} label={channelFavorite ? 'Remove channel from favorites' : 'Add channel to favorites'} aria-pressed={channelFavorite} onClick={actions.toggleFavorite}><Heart fill={channelFavorite ? 'currentColor' : 'none'} /></IconButton>
+            <IconButton className={`favorite detail-icon-action ${channelFavorite ? 'is-favorite' : ''}`} label={channelFavorite ? 'Remove channel from favourites' : 'Add channel to favourites'} aria-pressed={channelFavorite} onClick={actions.toggleFavorite}><Heart fill={channelFavorite ? 'currentColor' : 'none'} /></IconButton>
             <IconButton className={`detail-icon-action ${watched ? 'selected' : ''}`} label={watched ? 'Mark latest unwatched' : 'Mark latest watched'} aria-pressed={watched} disabled={!latest} onClick={actions.toggleWatched}>{watched ? <Eye /> : <EyeOff />}</IconButton>
             <IconButton className="detail-icon-action" label={hidden ? 'Add to Watch Next' : 'Remove from Watch Next'} onClick={actions.toggleNext}><WatchNextGlyph /></IconButton>
           </div></div>}
@@ -235,7 +235,7 @@ export function YouTube() {
           </form>
         </Dialog>}
         {menu && <ActionDialog title={menu} subtitle="YouTube subscription" close={() => setMenu(undefined)} actions={[
-          { label: popup.favorite ? 'Remove channel from favorites' : 'Add channel to favorites', run: run(popup.toggleFavorite) },
+          { label: popup.favorite ? 'Remove channel from favourites' : 'Add channel to favourites', run: run(popup.toggleFavorite) },
           { label: popup.watched ? 'Mark latest unwatched' : 'Mark latest watched', disabled: !popup.latest, run: run(popup.toggleWatched) },
           { label: popup.hidden ? 'Add to Watch Next' : 'Remove from Watch Next', run: run(popup.toggleNext) },
         ]} />}

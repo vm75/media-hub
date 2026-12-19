@@ -75,7 +75,7 @@ test('browses real catalogs with mouse and keyboard, then plays and closes a med
   })).status()).toBe(404);
   await page.getByRole('button', { name: /^Sort:/ }).click();
   await page.getByRole('button', { name: 'Last update (newest first)' }).click();
-  const pin = page.getByRole('button', { name: 'Pin favorites', exact: true });
+  const pin = page.getByRole('button', { name: 'Pin favourites', exact: true });
   await pin.click();
   await expect(pin).toHaveAttribute('aria-pressed', 'false');
   const searchTrigger = page.getByRole('button', { name: 'Filter movies', exact: true });
@@ -170,7 +170,7 @@ test('browser Back and Forward restore routes and catalog state without adding e
   const startLength = await page.evaluate(()=>history.length);
   await page.getByRole('link',{name:'Movies',exact:true}).click();
   await expect(page).toHaveURL(/#movies$/);
-  await page.getByRole('button', { name: 'Pin favorites', exact: true }).click();
+  await page.getByRole('button', { name: 'Pin favourites', exact: true }).click();
   const movie=page.getByRole('button',{name:'Movie',exact:true});
   await movie.focus();
   await page.keyboard.press('Enter');
@@ -180,7 +180,7 @@ test('browser Back and Forward restore routes and catalog state without adding e
   await expect(page).toHaveURL(/#movies$/);
   await expect(movie).toBeVisible();
   await expect(movie).toBeFocused();
-  await expect(page.getByRole('button', { name: 'Pin favorites', exact: true })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: 'Pin favourites', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await page.goForward();
   await expect(page.getByRole('heading',{name:'Movie',exact:true}).first()).toBeVisible();
   await page.goBack();
@@ -396,7 +396,7 @@ test('mobile browser screens keep top bar titles, menu order, single-row toolbar
   });
   expect(showActionsOneRow).toBe(true);
 
-  for (const linkName of ['Favorites', 'Watch History'] as const) {
+  for (const linkName of ['Favourites', 'Watch History'] as const) {
     await page.getByRole('button', { name: 'Open navigation' }).click();
     await page.getByRole('link', { name: linkName, exact: true }).click();
     await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText(linkName);
@@ -443,7 +443,7 @@ test('YouTube external browser handoff uses a new tab and persists watched', asy
   const dialog = page.getByRole('dialog', { name: video.title });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Play on YouTube', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Add to favourites', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   const [target, watchedUpdate] = await Promise.all([
@@ -842,6 +842,7 @@ test('series episode, season menu, show menu and Back navigate vertically', asyn
   await signIn(page, 'b'.repeat(64));
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await page.getByRole('button', { name: 'Series', exact: true }).click();
+  await expect(page.locator('[data-focus-id="detail-play"]')).toBeFocused();
   const episode = page.locator('.episode-list .episode > button:first-child').first();
   const seasonMenu = page.locator('.season-actions button:enabled');
   const showMenu = page.locator('.detail-hero .actions button:enabled');

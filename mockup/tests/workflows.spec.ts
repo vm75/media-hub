@@ -55,7 +55,7 @@ test('Home fits three independent shelves at reference size', async ({ page }) =
   await expect(page.getByRole('region', { name: 'Recently Opened Channels' }).locator('.card-link').last()).toBeFocused();
 });
 
-test('browse, hide categories, search, favorite and switch profile', async ({ page }) => {
+test('browse, hide categories, search, favourite and switch profile', async ({ page }) => {
   await page.goto('/#movies');
   await page.getByRole('button', { name: 'Filter movies', exact: true }).click();
   await page.getByRole('searchbox', { name: 'Filter movies' }).fill('dune');
@@ -66,8 +66,8 @@ test('browse, hide categories, search, favorite and switch profile', async ({ pa
   await expect(page.getByRole('button', { name: 'Dune: Part Two', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: 'Search' }).click();
   await page.getByRole('searchbox').fill('inception');
-  await page.getByRole('button', { name: 'Remove Inception from favorites' }).click();
-  await page.getByRole('link', { name: 'Favorites' }).click();
+  await page.getByRole('button', { name: 'Remove Inception from favourites' }).click();
+  await page.getByRole('link', { name: 'Favourites' }).click();
   await expect(page.getByRole('button', { name: /Inception/ })).toHaveCount(0);
   await page.getByRole('button', { name: /Personal/ }).click();
   await page.getByRole('button', { name: 'Family', exact: true }).click();
@@ -127,11 +127,11 @@ test('live guide, replay and media watch progress survive reload', async ({ page
   await expect(page.getByText(/S3 E2 · 70%/)).toBeVisible();
 });
 
-test('browse toolbar sorts both favorite groups and restores focus when closed', async ({ page }) => {
+test('browse toolbar sorts both favourite groups and restores focus when closed', async ({ page }) => {
   await page.goto('/#live/sky');
   const toolbar = page.getByRole('group', { name: 'Browse actions' });
   const sort = toolbar.getByRole('button', { name: /^Sort:/ });
-  const pin = toolbar.getByRole('button', { name: 'Pin favorites', exact: true });
+  const pin = toolbar.getByRole('button', { name: 'Pin favourites', exact: true });
   const dialog = page.getByRole('dialog', { name: 'Sort titles' });
   const channelRows = page.locator('.channel-list .channel-row > button:not(.favorite)');
   await sort.focus();
@@ -151,7 +151,7 @@ test('browse toolbar sorts both favorite groups and restores focus when closed',
   await expect(channelRows.nth(0)).toContainText('Dune Extra');
   await expect(channelRows).toHaveCount(15);
   await channelRows.last().scrollIntoViewIfNeeded();
-  await expect(page.getByRole('button', { name: 'Remove BBC One HD from favorites' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove BBC One HD from favourites' })).toBeVisible();
 
   await page.goto('/#movies');
   await sort.click();
@@ -500,7 +500,7 @@ test('automatic navigation uses selected fill rather than a focus box', async ({
   await expect(movies).toHaveAttribute('aria-current', 'page');
   await expect(movies).toHaveCSS('outline-style', 'none');
   await page.keyboard.press('ArrowRight');
-  const favorites = page.locator('.categories').getByRole('button', { name: /^Favorites/ });
+  const favorites = page.locator('.categories').getByRole('button', { name: /^Favourites/ });
   await page.keyboard.press('ArrowDown');
   await expect(favorites).toBeFocused();
   await expect(favorites).toHaveAttribute('aria-pressed', 'true');
@@ -740,7 +740,7 @@ test('YouTube channel icons and Watch Next popup match the shared UI', async ({ 
   await page.keyboard.press('ArrowRight');
   await expect(video).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(actions.getByRole('button', { name: 'Add channel to favorites' })).toBeFocused();
+  await expect(actions.getByRole('button', { name: 'Add channel to favourites' })).toBeFocused();
   await actions.getByRole('button', { name: 'Mark latest watched' }).click();
   await expect(actions.getByRole('button', { name: 'Mark latest unwatched' })).toBeVisible();
   await actions.getByRole('button', { name: 'Mark latest unwatched' }).click();
@@ -803,7 +803,7 @@ test('YouTube subscription menus apply watch from this video by publication orde
   const channel = page.locator('.subscriptions button').filter({hasText:'Veritasium'});
   const menu = page.getByRole('dialog');
   await channel.click({button:'right'});
-  await expect(menu.getByRole('button', {name:'Add channel to favorites'})).toBeEnabled();
+  await expect(menu.getByRole('button', {name:'Add channel to favourites'})).toBeEnabled();
   await page.keyboard.press('Escape');
   await channel.click();
   await feed.locator('.card-link').filter({hasText:'An unexpected discovery'}).click({button:'right'});
@@ -815,16 +815,16 @@ test('YouTube subscription menus apply watch from this video by publication orde
   await expect(page.getByRole('region', {name:'Watch Next'}).getByRole('button', {name:/An unexpected discovery/})).toBeVisible();
 });
 
-test('YouTube aggregate views show one latest upload per channel and no video favorites', async ({page}) => {
+test('YouTube aggregate views show one latest upload per channel and no video favourites', async ({page}) => {
   await page.goto('/#youtube');
   const feed=page.locator('.youtube-feed');
   await expect(feed.locator('.card-link').filter({hasText:'The science of light'})).toBeVisible();
   await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).toHaveCount(0);
   await page.locator('.subscriptions button').filter({hasText:'Veritasium'}).click();
   await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).toBeVisible();
-  await page.getByRole('button',{name:'Add channel to favorites',exact:true}).click();
+  await page.getByRole('button',{name:'Add channel to favourites',exact:true}).click();
   await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
-  await page.locator('.subscriptions button').filter({hasText:'Favorites'}).click();
+  await page.locator('.subscriptions button').filter({hasText:'Favourites'}).click();
   await expect(feed.locator('.card-link')).toHaveCount(1);
   await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
   await expect(feed.locator('.card-link')).toHaveCount(0);
@@ -870,7 +870,7 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(page.getByRole('button', { name: 'Sort: Recently played' })).toBeVisible();
   await page.goto('/#youtube');
   await expect(page.getByRole('button', { name: 'Sort: Recently played' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Pin favorites' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Pin favourites' })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto('/#home');
   await page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link', { hasText: 'Dune' }).click({ button: 'right' });
@@ -986,7 +986,7 @@ test('YouTube mobile library selector shares the category row and uses toolbar i
   await page.goto('/#youtube');
   const library = page.locator('.youtube-tabs > button');
   await expect(library).toHaveText('Subscriptions');
-  for (const name of [/^Sort:/, 'Pin favorites', 'Unwatched only', 'Search videos']) {
+  for (const name of [/^Sort:/, 'Pin favourites', 'Unwatched only', 'Search videos']) {
     await expect(page.getByRole('button',{name}).locator('svg')).toBeVisible();
   }
   await library.click();

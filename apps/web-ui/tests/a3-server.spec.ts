@@ -17,7 +17,7 @@ test.beforeEach(async ({ page }) => {
     let holdPlayback = false;
     let heldWatched: (() => void) | undefined;
     let holdWatched = false;
-    let watchedMovie = false;
+    let watchedMovie = localStorage.getItem('test-watched-titles') === '1';
     let liveHistoryCleared = false;
     let passwordConfigured = false;
     let parentalPin = '', adultUnlocked = false;
@@ -26,7 +26,7 @@ test.beforeEach(async ({ page }) => {
       mag520: false, allow_http_media: false, active: true, connected: false, busy: false, can_manage: true,
       configured: { serial: false, device_id: false, device_id2: false, signature: false, prehash: false, hw_version_2: false, adid: false },
     }];
-    let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
+    let ytWatched = false, ytConnected = localStorage.getItem('test-youtube-connected') === '1', ytFail = false, ytQueued = false;
     let ytReauthorizationRequired = false;
     let ytChannelTracked = true, ytChannelFavorite = false;
     let playlistFavorite = false;
@@ -36,7 +36,7 @@ test.beforeEach(async ({ page }) => {
     let scopedSeasonsLoaded = false, scopedEpisodeLoaded = false;
     const movie = () => ({ kind: 'movie', id: 'm/1', title: 'Authorized test movie', parent: null, position: 43, watched: watchedMovie, favorite,
       artwork: 'https://media.example.test/movie.png' });
-    const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: false, favorite: false };
+    const series = { kind: 'series', id: 's1', title: 'Authorized test series', parent: null, position: 0, watched: localStorage.getItem('test-watched-titles') === '1', favorite: false };
     const channel = { kind: 'live', id: 'l1', title: 'Authorized test channel', parent: null, position: 0, watched: false, favorite: false, portal_favorite: true, channel_number: 247, logo_available: true, catchup: true };
     let archiveScanRunning = false;
     const downloadJobs = [
@@ -457,13 +457,13 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'search') data = { items: [movie(), series, channel], limit: 100 };
       else if (path === 'live/adjacent') {
         data = url.searchParams.get('category') === 'favorites' && url.searchParams.get('sort') === 'channel_number_desc'
-          ? url.searchParams.get('id') === 'l2' ? channel : { ...channel, id: 'l2', title: 'Second favorite channel', channel_number: 248 }
+          ? url.searchParams.get('id') === 'l2' ? channel : { ...channel, id: 'l2', title: 'Second favourite channel', channel_number: 248 }
           : null;
       }
       else if (path === 'favorites') {
         if (request.method === 'PUT') { favorite = request.body.value; data = { updated: true }; }
         else if (localStorage.getItem('test-cycle-favorites')) {
-          const second = { ...channel, id: 'l2', title: 'Second favorite channel', channel_number: 248 };
+          const second = { ...channel, id: 'l2', title: 'Second favourite channel', channel_number: 248 };
           data = url.searchParams.get('sort') === 'channel_number_desc' ? [second, channel] : [channel, second];
         }
         else {
@@ -523,7 +523,7 @@ test('remove a channel from Recently Opened Channels', async ({ page }) => {
   await expect(page.getByRole('button', { name: /Authorized test channel/ }).first()).toBeVisible();
 });
 
-test('native A3 uses server data, sends favorite, and resumes and closes a lease', async ({ page }) => {
+test('native A3 uses server data, sends favourite, and resumes and closes a lease', async ({ page }) => {
   await page.goto('/');
   await expect(page.getByText('Authorized test movie', { exact: true })).toBeVisible();
   await expect(page.getByText('Oppenheimer')).toHaveCount(0);
@@ -540,7 +540,7 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   const menu = page.getByRole('dialog', { name: 'Authorized test movie' });
   await expect(menu).toBeVisible();
   await page.keyboard.up('Enter');
-  await menu.getByRole('button', { name: 'Add to favorites' }).click();
+  await menu.getByRole('button', { name: 'Add to favourites' }).click();
   await expect(indicator).toHaveClass(/is-favorite/);
   await expect(indicator.locator('svg')).toHaveAttribute('fill', 'currentColor');
   await expect(card).toBeFocused();
@@ -642,7 +642,7 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect(page.getByRole('heading', { name: 'All Channels (1)' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Test category', exact: true }).locator('small')).toHaveText('1');
   await expect(page.locator('.channel-number')).toHaveText('247');
-  const portalFavorite = page.locator('.channel-list').getByRole('button', { name: 'Add Authorized test channel to favorites' });
+  const portalFavorite = page.locator('.channel-list').getByRole('button', { name: 'Add Authorized test channel to favourites' });
   await expect(portalFavorite.locator('svg')).toHaveAttribute('fill', 'none');
   await expect(portalFavorite).toHaveAttribute('aria-pressed', 'false');
   const channel = page.getByRole('button', { name: 'Authorized test channel', exact: true });
@@ -700,31 +700,31 @@ test('server search, series and live guide are not fixture data', async ({ page 
   await expect.poll(async () => (await loads()).length).toBe(4);
 });
 
-test('fullscreen Live TV cycles through Favorites in the last Live TV sort order', async ({ page }) => {
+test('fullscreen Live TV cycles through Favourites in the last Live TV sort order', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('test-cycle-favorites', '1'));
   await page.goto('/');
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('button', { name: 'Channel number (descending)' }).click();
   await expect(page.getByRole('button', { name: 'Sort: Channel number (descending)' })).toBeVisible();
-  await page.getByRole('link', { name: 'Favorites', exact: true }).click();
-  await page.locator('.rows').getByRole('button', { name: /Second favorite channel/ }).first().click();
+  await page.getByRole('link', { name: 'Favourites', exact: true }).click();
+  await page.locator('.rows').getByRole('button', { name: /Second favourite channel/ }).first().click();
   const player = page.locator('.live-video.tv-fullscreen');
-  await expect(player.getByRole('heading')).toContainText('Second favorite channel');
+  await expect(player.getByRole('heading')).toContainText('Second favourite channel');
   await expect(player.getByRole('button', { name: 'Back', exact: true })).toHaveAttribute('tabindex', '-1');
   await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(player.getByRole('heading')).toContainText('Authorized test channel');
   await page.keyboard.press('ArrowUp');
-  await expect(player.getByRole('heading')).toContainText('Second favorite channel');
+  await expect(player.getByRole('heading')).toContainText('Second favourite channel');
   await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await player.getByRole('button', { name: 'Next channel' }).click();
   await expect(player.getByRole('heading')).toContainText('Authorized test channel');
   await expect(player.getByRole('button', { name: 'Next channel' })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(player.getByRole('heading')).toContainText('Second favorite channel');
+  await expect(player.getByRole('heading')).toContainText('Second favourite channel');
   await page.keyboard.press('Escape');
-  await expect(page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.categories').getByRole('button', { name: 'Favourites', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
 
 test('player arrows navigate without cycling and episode buttons and media keys switch episodes', async ({ page }) => {
@@ -1040,7 +1040,7 @@ test('all four Home media menus share the same layout and first action focus', a
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.evaluate(() => (window as any).a3Test.event('youtube'));
   const cases=[
-    ['Recently Opened Channels','Authorized test channel', /favorites/,2],
+    ['Recently Opened Channels','Authorized test channel', /favourites/,2],
     ['Continue Watching','Authorized test movie', /Mark as watched/,4],
     ['Watch Next','Next test episode', /Mark current episode as watched/,4],
     ['Watch Next','Test YouTube upload', /Mark as watched/,3],
@@ -1177,10 +1177,24 @@ test('profile management creates and switches profiles without another connectio
   await expect(page.getByRole('region', { name: 'Continue Watching' }).getByText('Authorized test movie')).toBeVisible();
 });
 
-test('Movies and TV Shows favorites request only the requested kind and refresh on demand', async ({ page }) => {
+test('watched movie and show thumbnails use a bottom-right eye', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('test-watched-titles', '1'));
+  await page.goto('/');
+  await page.reload();
+  await expect(page.getByText('Next test episode', { exact: true })).toBeVisible();
+  for (const [tab, title] of [['Movies', 'Authorized test movie'], ['TV Shows', 'Authorized test series']]) {
+    await page.getByRole('link', { name: tab, exact: true }).click();
+    const badge = page.locator('.poster-grid').getByRole('button', { name: title, exact: true }).getByRole('img', { name: 'Watched' });
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveCSS('bottom', '8px');
+    await expect(badge).toHaveCSS('right', '8px');
+  }
+});
+
+test('Movies and TV Shows favourites request only the requested kind and refresh on demand', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
-  await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
+  await page.locator('.categories').getByRole('button', { name: 'Favourites', exact: true }).click();
   const requested = (kind: string, force = false) => page.evaluate(({ kind, force }) =>
     (window as any).a3Test.requests.some((r: any) => {
       if (!r.path?.startsWith('/api/v1/favorites?')) return false;
@@ -1188,10 +1202,10 @@ test('Movies and TV Shows favorites request only the requested kind and refresh 
       return q.get('kind') === kind && q.get('sync') === 'true' && (!force || q.get('force') === 'true');
     }), { kind, force });
   await expect.poll(() => requested('movie')).toBe(true);
-  await page.getByRole('button', { name: 'Refresh favorites' }).click();
+  await page.getByRole('button', { name: 'Refresh favourites' }).click();
   await expect.poll(() => requested('movie', true)).toBe(true);
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
-  await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
+  await page.locator('.categories').getByRole('button', { name: 'Favourites', exact: true }).click();
   await expect.poll(() => requested('series')).toBe(true);
 });
 
@@ -1208,21 +1222,43 @@ test('series navigation separates actions from seasons and episodes', async ({ p
   await edit.focus();
   await page.keyboard.press('ArrowDown');
   await expect(firstCategory).toBeFocused();
-  await page.getByRole('button', { name: 'Authorized test series', exact: true }).click();
+  const show = page.getByRole('button', { name: 'Authorized test series', exact: true });
+  const blue = () => page.evaluate(() => window.mediaHubRemoteKey?.('ColorF3Blue'));
+  const info = page.locator('dialog.title-info');
+  await show.focus();
+  await blue();
+  await expect(info).toHaveAccessibleName('Authorized test series');
+  await page.keyboard.press('Escape');
+  await expect(show).toBeFocused();
+  await show.click();
   const play = page.getByRole('button', { name: 'Resume Real episode', exact: true });
+  await expect(play).toBeFocused();
+  await blue();
+  await expect(info).toHaveAccessibleName('Authorized test series');
+  await page.keyboard.press('Escape');
+  await expect(play).toBeFocused();
   const refresh = page.getByRole('button', { name: 'Refresh episodes', exact: true });
   const seriesWatched = page.getByRole('button', { name: 'Mark series watched', exact: true });
   const season = page.getByRole('button', { name: 'Season 1 1 episode', exact: true });
   const episode = page.getByRole('button', { name: 'Real episode', exact: true });
   await expect(page.getByRole('button', { name: 'Download series', exact: true })).toBeEnabled();
   await expect(seriesWatched).toBeEnabled();
+  await episode.focus();
+  await blue();
+  await expect(info).toHaveAccessibleName('Authorized test series');
+  await page.keyboard.press('Escape');
+  await expect(episode).toBeFocused();
+  expect(await episode.evaluate(button => getComputedStyle(button, '::before').content)).toBe('none');
+  const watched = page.getByRole('button', { name: 'Mark Real episode watched' });
+  expect(await watched.evaluate(button => getComputedStyle(button, '::before').backgroundColor)).toBe('rgb(102, 187, 106)');
+
   const order = page.getByRole('button', { name: 'Oldest first', exact: true });
   await order.click();
   await expect(episode).toBeFocused();
   await expect(page.getByRole('button', { name: 'Newest first', exact: true })).toHaveAttribute('aria-pressed', 'false');
   await page.getByRole('button', { name: 'Newest first', exact: true }).click();
   await play.focus();
-  for (const name of ['Add Authorized test series to favorites', 'Download series', 'Mark series watched']) {
+  for (const name of ['Add Authorized test series to favourites', 'Download series', 'Mark series watched']) {
     await page.keyboard.press('ArrowRight');
     await expect(page.getByRole('button', { name, exact: true })).toBeFocused();
   }
@@ -1290,7 +1326,7 @@ test('series navigation separates actions from seasons and episodes', async ({ p
 test('catalog sort and pinning are remote-friendly and scoped to server queries', async ({ page }) => {
   await page.goto('/');
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
-  const pin = page.getByRole('checkbox', { name: 'Pin favorites' });
+  const pin = page.getByRole('checkbox', { name: 'Pin favourites' });
   await expect(pin).toBeChecked();
   await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
   await expect(page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Alphabetical (A–Z)' })).toBeFocused();
@@ -1306,7 +1342,7 @@ test('catalog sort and pinning are remote-friendly and scoped to server queries'
         && (pin === undefined || q.get('pin_favorites') === pin);
     }), { path, sort, pin });
   await expect.poll(() => requested('catalog','name_desc','false')).toBe(true);
-  await page.locator('.categories').getByRole('button', { name: 'Favorites', exact: true }).click();
+  await page.locator('.categories').getByRole('button', { name: 'Favourites', exact: true }).click();
   await expect(pin).toBeDisabled();
   await page.getByRole('button', { name: 'Sort: Reverse alphabetical (Z–A)' }).click();
   await expect(page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' })).toBeFocused();
@@ -1318,7 +1354,7 @@ test('Live TV sorting and pinning sit in the header with channel-number options'
   await page.goto('/');
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
   const toolbar = page.locator('.heading .tools');
-  await expect(toolbar.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(toolbar.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
   await expect(toolbar.getByRole('button', { name: 'Refresh categories' })).toBeVisible();
   await expect(toolbar.getByRole('button', { name: 'List view' })).toBeVisible();
   await toolbar.getByRole('button', { name: 'Sort: Recently played' }).click();
@@ -1374,32 +1410,32 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Channel number (ascending)' }).click();
-  await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
+  await page.getByRole('checkbox', { name: 'Pin favourites' }).uncheck();
 
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Alphabetical (A–Z)' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
-  await page.getByRole('checkbox', { name: 'Pin favorites' }).uncheck();
+  await page.getByRole('checkbox', { name: 'Pin favourites' }).uncheck();
 
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Reverse alphabetical (Z–A)' }).click();
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
   await expect(page.getByRole('button', { name: 'Unwatched only', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'List view', exact: true }).click();
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await page.getByRole('button', { name: 'Sort: Recently played' }).click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (newest first)' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toHaveCount(0);
 
   await page.reload();
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
@@ -1407,23 +1443,23 @@ test('Live TV, Movies, TV Shows, and YouTube remember view, sort, and pin per sc
   await page.getByRole('link', { name: 'Live TV', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Channel number (ascending)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).not.toBeChecked();
 
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Last update (newest first)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).not.toBeChecked();
 
   await page.getByRole('link', { name: 'TV Shows', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Grid view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Sort: Reverse alphabetical (Z–A)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toBeChecked();
 
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await expect(page.getByRole('button', { name: 'List view', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Sort: Last update (newest first)' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toHaveCount(0);
+  await expect(page.getByRole('checkbox', { name: 'Pin favourites' })).toHaveCount(0);
 });
 
 test('scoped server events suppress redundant reloads and preserve focus on Live TV and YouTube', async ({ page }) => {
@@ -1492,7 +1528,7 @@ test('server browse toolbar stays on one action row at TV widths', async ({ page
       await page.getByRole('link', { name: section, exact: true }).click();
       const group = page.locator('.heading .tools').getByRole('group', { name: 'Browse actions' });
       await expect(group.getByRole('button', { name: /Sort:/ })).toBeVisible();
-      await expect(group.getByRole('checkbox', { name: 'Pin favorites' })).toBeVisible();
+      await expect(group.getByRole('checkbox', { name: 'Pin favourites' })).toBeVisible();
       const geometry = await group.evaluate(node => {
         const controls = [...node.querySelectorAll(':scope > button, :scope > label')].map(el => el.getBoundingClientRect());
         const header = node.closest('.heading')!.getBoundingClientRect();
@@ -1539,7 +1575,7 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   const video = page.getByRole('button', { name: /Test YouTube upload/ }).first();
   await video.click({ button: 'right' });
   const dialog = page.getByRole('dialog', { name: 'Test YouTube upload' });
-  await expect(dialog.getByRole('button', { name: 'Add to favorites', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Add to favourites', exact: true })).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Add to Watch Next' }).click();
   await expect(dialog.getByRole('button', { name: 'Remove from Watch Next' })).toBeVisible();
   await page.evaluate(() => (window as any).a3Test.failYouTube(true));
@@ -1675,10 +1711,10 @@ test('profile menu opens on current profile and Down selects the next profile', 
   await expect(toggle).toBeFocused();
 });
 
-test('Favorites has one profile-owned list and no collection navigation', async ({ page }) => {
+test('Favourites has one profile-owned list and no collection navigation', async ({ page }) => {
   await page.goto('/');
-  await page.getByRole('link', { name: 'Favorites', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Favorites', exact: true })).toBeVisible();
+  await page.getByRole('link', { name: 'Favourites', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Favourites', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Collections', exact: true })).toHaveCount(0);
 });
 
@@ -1860,9 +1896,9 @@ test('YouTube context menus scope subscription and start-from actions to individ
   await channel.click({ button: 'right' });
   await expect(menu.getByRole('button', { name: 'Mark latest watched' })).toBeEnabled();
   await expect(menu.getByRole('button', { name: 'Remove from Watch Next' })).toBeEnabled();
-  await menu.getByRole('button', { name: 'Add channel to favorites' }).click();
+  await menu.getByRole('button', { name: 'Add channel to favourites' }).click();
   await expect(menu).toHaveCount(0);
-  for (const name of ['Favorites', 'All subscriptions']) {
+  for (const name of ['Favourites', 'All subscriptions']) {
     const aggregate = subs.getByRole('button', { name, exact: true });
     await aggregate.click();
     await aggregate.click({ button: 'right' });
@@ -1909,7 +1945,7 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   await expect(all.locator('.subscription-count')).toHaveText('3');
   await expect(subs.getByRole('button',{name:'Subscriptions',exact:true})).toBeVisible();
   await expect(subs.locator('.subscription-row')).toHaveCount(0);
-  await expect(subs.getByRole('button',{name:/favorites/})).toHaveCount(0);
+  await expect(subs.getByRole('button',{name:/favourites/})).toHaveCount(0);
   const channel=subs.getByRole('button',{name:'Test YouTube channel',exact:true});
   await expect(channel.locator('.subscription-count')).toHaveText((1234).toLocaleString());
   await expect(subs.getByRole('button',{name:'Empty channel',exact:true}).locator('.subscription-count')).toHaveText('0');
@@ -1927,10 +1963,10 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   await page.keyboard.press('ArrowRight');
   await expect(firstVideo).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(actions.getByRole('button',{name:'Add channel to favorites'})).toBeFocused();
+  await expect(actions.getByRole('button',{name:'Add channel to favourites'})).toBeFocused();
   await expect(actions.getByRole('button',{name:'Add to Watch Next',exact:true})).toHaveCount(0);
-  await actions.getByRole('button',{name:'Add channel to favorites'}).click();
-  await expect(actions.getByRole('button',{name:'Remove channel from favorites'})).toHaveAttribute('aria-pressed','true');
+  await actions.getByRole('button',{name:'Add channel to favourites'}).click();
+  await expect(actions.getByRole('button',{name:'Remove channel from favourites'})).toHaveAttribute('aria-pressed','true');
   await actions.getByRole('button',{name:'Mark latest watched',exact:true}).click();
   await expect(actions.getByRole('button',{name:'Mark latest unwatched',exact:true})).toHaveAttribute('aria-pressed','true');
   await actions.getByRole('button',{name:'Mark latest unwatched',exact:true}).click();
@@ -1950,9 +1986,11 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
 });
 
 
-test('YouTube favorites contain channels only and watched latest uploads never fall back', async ({page})=>{
+test('YouTube favourites contain channels only and watched latest uploads never fall back', async ({page})=>{
+  await page.addInitScript(() => localStorage.setItem('test-youtube-connected', '1'));
   await page.goto('/');
-  await page.evaluate(()=> (window as any).a3Test.connectYouTube());
+  await page.reload();
+  await expect(page.getByText('Authorized test movie', { exact: true })).toBeVisible();
   await page.getByRole('link',{name:'YouTube',exact:true}).click();
   const subs=page.getByRole('complementary',{name:'Subscriptions',exact:true});
   const channel=subs.getByRole('button',{name:'Test YouTube channel',exact:true});
@@ -1961,9 +1999,19 @@ test('YouTube favorites contain channels only and watched latest uploads never f
   await expect(feed.getByRole('button',{name:/Older upload/})).toHaveCount(0);
   await channel.click();
   await expect(feed.locator('.card-link')).toHaveCount(2);
-  await page.getByRole('button',{name:'Add channel to favorites',exact:true}).click();
-  await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
-  await subs.getByRole('button',{name:'Favorites',exact:true}).click();
+  const video = feed.getByRole('button', { name: 'Test YouTube upload', exact: true });
+  await video.focus();
+  for (const key of ['ColorF0Red', 'ColorF3Blue']) {
+    expect(await page.evaluate(key => window.mediaHubRemoteKey?.(key), key)).toBe(false);
+    await expect(video).toBeFocused();
+  }
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await page.evaluate(() => window.mediaHubRemoteKey?.('ColorF2Yellow'));
+  await expect(page.getByRole('button', { name: 'Remove channel from favourites' })).toBeVisible();
+  await page.evaluate(() => window.mediaHubRemoteKey?.('ColorF1Green'));
+  await expect(video.getByRole('img', { name: 'Watched' })).toBeVisible();
+  await expect(video.locator('.watched-badge')).toHaveCSS('bottom', '8px');
+  await subs.getByRole('button',{name:'Favourites',exact:true}).click();
   await expect(feed.locator('.card-link')).toHaveCount(1);
   await expect(feed.getByRole('img', { name: 'Watched' })).toBeVisible();
   await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
@@ -1971,9 +2019,9 @@ test('YouTube favorites contain channels only and watched latest uploads never f
   await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
   await expect(feed.locator('.card-link')).toHaveCount(1);
   await feed.locator('.card-link').first().click({button:'right'});
-  await expect(page.getByRole('dialog').getByRole('button',{name:/favorites/i})).toHaveCount(0);
+  await expect(page.getByRole('dialog').getByRole('button',{name:/favourites/i})).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await page.getByRole('link',{name:'Favorites',exact:true}).click();
+  await page.getByRole('link',{name:'Favourites',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
   const results=page.getByRole('region',{name:'YouTube results'});
   await expect(results.locator('.row-main').filter({hasText:'Test YouTube channel'})).toBeVisible();
@@ -1981,7 +2029,7 @@ test('YouTube favorites contain channels only and watched latest uploads never f
   await page.getByRole('link',{name:'Watch History',exact:true}).click();
   await page.getByRole('button',{name:'YouTube',exact:true}).click();
   await expect(results.getByRole('button',{name:/Test YouTube upload/})).toBeVisible();
-  await expect(results.getByRole('button',{name:/favorites/i})).toHaveCount(0);
+  await expect(results.getByRole('button',{name:/favourites/i})).toHaveCount(0);
 });
 
 
@@ -2218,7 +2266,7 @@ test('directional menu selection keeps focus and does not activate actions', asy
   await page.keyboard.press('ArrowRight');
   const categories = page.locator('.categories');
   const all = categories.getByRole('button', { name: 'All Movies', exact: true });
-  const favorites = categories.getByRole('button', { name: 'Favorites', exact: true });
+  const favorites = categories.getByRole('button', { name: 'Favourites', exact: true });
   await expect(all).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(favorites).toBeFocused();
@@ -2490,15 +2538,15 @@ test('Watch Next remains a focused toggle when removed and added', async ({page}
   await expect(toggle).toBeFocused();
 });
 
-test('a stalled portal details request leaves navigation and favorites usable', async ({page}) => {
+test('a stalled portal details request leaves navigation and favourites usable', async ({page}) => {
   await page.addInitScript(() => localStorage.setItem('test-slow-failing-details','1'));
   await page.goto('/');
   await page.getByRole('link',{name:'Movies',exact:true}).click();
   await page.getByRole('button',{name:'Authorized test movie',exact:true}).click();
   await expect(page.getByText('Still waiting for title details. You can continue browsing.')).toBeVisible();
-  const favorite=page.getByRole('button',{name:'Add Authorized test movie to favorites',exact:true});
+  const favorite=page.getByRole('button',{name:'Add Authorized test movie to favourites',exact:true});
   await favorite.click();
-  await expect(page.getByRole('button',{name:'Remove Authorized test movie from favorites',exact:true})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Remove Authorized test movie from favourites',exact:true})).toBeFocused();
   await expect(page.getByRole('alert').filter({hasText:'The IPTV portal did not respond in time.'})).toBeVisible();
   await page.getByRole('button',{name:'Back',exact:true}).click();
   await expect(page.getByRole('button',{name:'Authorized test movie',exact:true})).toBeVisible();
@@ -3020,10 +3068,10 @@ test('Android hardware transport and scoped color shortcuts', async ({ page }) =
   await page.keyboard.press('Escape');
   await page.getByRole('link', { name: 'Movies', exact: true }).click();
   await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
-  const favorite = page.getByRole('button', { name: 'Add Authorized test movie to favorites' });
+  const favorite = page.getByRole('button', { name: 'Add Authorized test movie to favourites' });
   await favorite.focus();
   await key('ColorF2Yellow');
-  const selectedFavorite = page.getByRole('button', { name: 'Remove Authorized test movie from favorites' });
+  const selectedFavorite = page.getByRole('button', { name: 'Remove Authorized test movie from favourites' });
   await expect(selectedFavorite).toBeVisible();
   await selectedFavorite.focus();
   await key('ColorF1Green');
@@ -3035,7 +3083,7 @@ test('Android hardware transport and scoped color shortcuts', async ({ page }) =
   await expect(page.getByRole('dialog', { name: 'Authorized test movie' })).toBeVisible();
   await key('ColorF2Yellow'); // must not change the favorite behind the modal
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favorites' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove Authorized test movie from favourites' })).toBeVisible();
 });
 
 test('sidebar shows actual server version and refreshes it after reconnect', async ({ page }) => {
@@ -3100,7 +3148,7 @@ test('Continue Watching renders show artwork through Android artwork endpoint', 
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
 });
 
-test('YouTube playlist tabs support remote navigation, favorites and repeated videos', async ({page}) => {
+test('YouTube playlist tabs support remote navigation, favourites and repeated videos', async ({page}) => {
   await page.goto('/');
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.getByRole('link',{name:'YouTube',exact:true}).click();
@@ -3118,9 +3166,9 @@ test('YouTube playlist tabs support remote navigation, favorites and repeated vi
   await expect(results.locator('.card-link')).toHaveCount(2);
   await expect(results.locator('.card-link').first()).toBeFocused();
   await expect(results.locator('.card-link').first()).toContainText('1. Test YouTube upload');
-  await results.getByRole('button',{name:'Add playlist to favorites'}).click();
-  await expect(results.getByRole('button',{name:'Remove playlist from favorites'})).toBeVisible();
-  await panel.getByRole('button',{name:'Favorites'}).click();
+  await page.evaluate(() => window.mediaHubRemoteKey?.('ColorF2Yellow'));
+  await expect(results.getByRole('button',{name:'Remove playlist from favourites'})).toBeVisible();
+  await panel.getByRole('button',{name:'Favourites'}).click();
   await expect(results.locator('.card-link')).toHaveCount(1);
   await page.getByRole('button',{name:'List view'}).click();
   await results.getByRole('button',{name:/My lectures/}).click();
@@ -3185,13 +3233,13 @@ test('return from a subscription focuses its next upload ahead of other shows', 
   await expect(page.getByRole('region', {name:'Watch Next'}).getByRole('button', {name:'Newer upload'})).toBeFocused();
 });
 
-test('Watch History and Favorites combine YouTube and IPTV in All tab and Favorites sorts A-Z, Z-A, and updated asc/desc', async ({ page }) => {
+test('Watch History and Favourites combine YouTube and IPTV in All tab and Favourites sorts A-Z, Z-A, and updated asc/desc', async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem('test-history-mixed', '1'));
   await page.goto('/');
   await page.evaluate(() => (window as any).a3Test.connectYouTube());
   await page.getByRole('link', { name: 'YouTube', exact: true }).click();
   await page.getByRole('button', { name: 'Test YouTube channel', exact: true }).click();
-  await page.getByRole('button', { name: 'Add channel to favorites', exact: true }).click();
+  await page.getByRole('button', { name: 'Add channel to favourites', exact: true }).click();
   await page.getByRole('button', { name: 'Mark latest watched', exact: true }).click();
 
   await page.getByRole('link', { name: 'Watch History', exact: true }).click();
@@ -3203,7 +3251,7 @@ test('Watch History and Favorites combine YouTube and IPTV in All tab and Favori
   const historyTitles = () => pane.locator('.row-main strong').allTextContents();
   await expect.poll(historyTitles).toEqual(['Authorized test channel', 'Test YouTube upload', 'Authorized test movie']);
 
-  await page.getByRole('link', { name: 'Favorites', exact: true }).click();
+  await page.getByRole('link', { name: 'Favourites', exact: true }).click();
   await expect(pane.getByRole('heading', { name: 'YouTube' })).toHaveCount(0);
   await expect(pane.getByRole('region', { name: 'YouTube results' })).toHaveCount(0);
   await expect(pane.locator('.rows')).toHaveCount(1);

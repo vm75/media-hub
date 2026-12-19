@@ -1,4 +1,4 @@
-"""Identify catalog titles supported by the portal favorites APIs."""
+"""Identify catalog titles supported by the portal favourites APIs."""
 
 import re
 

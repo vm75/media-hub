@@ -1014,7 +1014,7 @@ export function restoreFocus(snapshot?: FocusSnapshot) {
   const exact = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
       element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone) : undefined;
   const target = exact ?? (snapshot?.id ? candidates.at(snapshot.index) : undefined);
-  const fallback = (isTv ? candidates.find(element => element.matches('.movie-hero [data-focus-id="detail-play"]')) : undefined)
+  const fallback = (isTv ? candidates.find(element => element.matches('.detail-hero [data-focus-id="detail-play"]')) : undefined)
     ?? candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > [data-focus-id="play-pause"]'))
     ?? candidates.find(element => element.matches('.playback-controls > button:first-child'))
     ?? candidates.find(element => element.matches('nav [aria-current="page"]')) ?? candidates[0];

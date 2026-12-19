@@ -57,16 +57,15 @@
 }
 
 /* Physical remote shortcuts: badges are hints, never additional focus targets. */
-:where(.tv button[data-tv-color], .tv button[data-tv-info]) { position: relative; }
-.tv button[data-tv-color]::before, .tv button[data-tv-info]::before {
+:where(.tv button[data-tv-color]) { position: relative; }
+.tv button[data-tv-color]::before {
   content: ''; position: absolute; inset: 3px 3px auto auto; width: 7px; height: 7px;
   border-radius: 50%; background: var(--remote-key); pointer-events: none;
 }
 .tv [data-tv-color="red"], .tv-remote-red { --remote-key: #ef5350; }
 .tv [data-tv-color="green"], .tv-remote-green { --remote-key: #66bb6a; }
 .tv [data-tv-color="yellow"], .tv-remote-yellow { --remote-key: #fdd835; }
-.tv [data-tv-color="blue"], .tv [data-tv-info], .tv-remote-blue { --remote-key: #42a5f5; }
-.tv .episode > button[data-tv-color="green"]::before { content: none; }
+.tv [data-tv-color="blue"], .tv-remote-blue { --remote-key: #42a5f5; }
 .tv-card-remote-hints { display: none; }
 .tv .card:focus-within .tv-card-remote-hints {
   display: flex; gap: 6px; position: absolute; z-index: 2; top: 5px; left: 5px; pointer-events: none;

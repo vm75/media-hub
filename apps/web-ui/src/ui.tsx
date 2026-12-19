@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
+import { createContext, useCallback, useContext, useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type KeyboardEvent, type ReactNode, type Ref, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Eye, Clapperboard, Film, Heart, Play, RefreshCw, Search, Tv, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
@@ -313,9 +313,7 @@ export function Artwork({ item, progress, badge, watched }: { item: Media; progr
     <span className="artwork-placeholder" aria-hidden="true">{item.kind === 'Live TV' ? <Tv /> : item.kind === 'TV Series' ? <Clapperboard /> : item.kind === 'YouTube' ? <Play /> : <Film />}</span>
     <Thumbnail src={item.artwork} fallback={item.fallbackArtwork} />
     {badge && item.kind === 'YouTube' && item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}
-    {watched && (item.kind === 'YouTube'
-      ? <span className="watched-badge watched-icon" role="img" aria-label="Watched"><Eye size={16} aria-hidden="true" /></span>
-      : <span className="watched-badge">Watched</span>)}
+    {watched && <span className="watched-badge" role="img" aria-label="Watched"><Eye size={16} aria-hidden="true" /></span>}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }
@@ -472,12 +470,12 @@ function ServerThumbnail({ src, load, onError }: {
 }
 
 export function FavoriteIndicator({ active }: { active: boolean }) {
-  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favorite' : 'Not a favorite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
+  return <span className={`favorite favorite-readonly ${active ? 'is-favorite' : ''}`} role="img" aria-label={active ? 'Favourite' : 'Not a favourite'}><Heart fill={active ? 'currentColor' : 'none'} /></span>;
 }
 
 export function Favorite({ title, active, portal, action, keyboard = false }: { title: string; active: boolean; portal?: boolean; action: () => void; keyboard?: boolean }) {
   const highlighted = active || portal;
-  const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favorites (portal favorite)' : 'favorites'}`;
+  const label = `${active ? 'Remove' : 'Add'} ${title} ${active ? 'from' : 'to'} ${portal ? 'profile favourites (portal favourite)' : 'favourites'}`;
   return <IconButton data-tv-color="yellow" tabIndex={keyboard ? 0 : -1} className={`favorite ${highlighted ? 'is-favorite' : ''}`} label={label} aria-pressed={active} onClick={action}><Heart fill={highlighted ? 'currentColor' : 'none'} /></IconButton>;
 }
 
@@ -485,22 +483,27 @@ export const HOLD_DURATION_MS = 400;
 
 export type EpisodePreview = { label: string; date: string; synopsis: string };
 
-export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite, episodePreview, remoteFavorite, remoteInfo }: {
+export function runRemoteColor(event: KeyboardEvent, actions: Record<string, (() => void) | undefined>) {
+  if (!isTv || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+  const action = actions[event.key];
+  if (action) { event.preventDefault(); action(); }
+}
+
+export function Card({ item, open, favorite, active, portalFavorite, progress, caption, watched, onHold, passiveFavorite, episodePreview, remoteFavorite, remoteInfo, remoteWatched }: {
   item: Media; open: () => void; favorite?: () => void; active?: boolean; portalFavorite?: boolean;
   progress?: number; caption?: string | null; watched?: boolean; onHold?: () => void; passiveFavorite?: boolean; episodePreview?: EpisodePreview;
-  remoteFavorite?: () => void; remoteInfo?: () => void;
+  remoteFavorite?: () => void; remoteInfo?: () => void; remoteWatched?: () => void;
 }) {
   const handlers = useHoldAction(open, onHold);
-  return <article data-tv-color-scope onKeyDown={event => {
-    if (!window.mediaHubTv || event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
-    const action = event.key === 'ColorF2Yellow' ? remoteFavorite : event.key === 'ColorF3Blue' ? remoteInfo : undefined;
-    if (action) { event.preventDefault(); action(); }
-  }} className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
+  return <article data-tv-color-scope onKeyDown={event => runRemoteColor(event, {
+    ColorF1Green: remoteWatched, ColorF2Yellow: remoteFavorite, ColorF3Blue: remoteInfo,
+  })} className={`card ${item.kind === 'YouTube' ? 'landscape' : ''} ${item.kind === 'Live TV' ? 'channel-card' : ''}`}>
     <button className="card-link" aria-label={item.title} data-focus-id={item.id}
       data-episode-label={episodePreview?.label} data-episode-date={episodePreview?.date} data-episode-synopsis={episodePreview?.synopsis}
       aria-description={episodePreview ? [episodePreview.label, episodePreview.date, episodePreview.synopsis].filter(Boolean).join('. ') : undefined} {...handlers}>
       {item.kind === 'Live TV' ? <div className="channel-art" aria-hidden="true"><Thumbnail src={item.artwork} fallback={item.fallbackArtwork} /><span>{item.meta}</span></div> : <Artwork item={item} progress={progress} watched={watched} badge />}
-      {(remoteFavorite || remoteInfo) && <span className="tv-card-remote-hints" aria-hidden="true">
+      {(remoteFavorite || remoteInfo || remoteWatched) && <span className="tv-card-remote-hints" aria-hidden="true">
+        {remoteWatched && <span className="tv-remote-green" />}
         {remoteFavorite && <span className="tv-remote-yellow" />}
         {remoteInfo && <span className="tv-remote-blue" />}
       </span>}
@@ -665,13 +668,12 @@ export function useHoldAction(open?: (event: MouseEvent<HTMLButtonElement>) => v
   return { ...holdHandlers, onClick: activate };
 }
 
-export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId, remoteInfo }: { remoteInfo?: () => void; selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
+export function Row({ title, detail, open, trailing, leading, onFocus, onHold, selectOnFocus, selected, focusId, remoteInfo, remoteFavorite, remoteWatched }: { remoteInfo?: () => void; remoteFavorite?: () => void; remoteWatched?: () => void; selectOnFocus?: boolean; selected?: boolean; focusId?: string; title: string; detail?: string; open?: (event: MouseEvent<HTMLButtonElement>) => void; trailing?: ReactNode; leading?: ReactNode; onFocus?: () => void; onHold?: () => void }) {
   const handlers = useHoldAction(open, onHold);
   const content = <>{leading && <span className="row-leading">{leading}</span>}<span><strong>{title}</strong>{detail && <small>{detail}</small>}</span></>;
-  return <div className="row" data-tv-color-scope onKeyDown={event => {
-    if (window.mediaHubTv && remoteInfo && event.key === 'ColorF3Blue' && !event.defaultPrevented && !event.repeat &&
-        !event.altKey && !event.ctrlKey && !event.metaKey) { event.preventDefault(); remoteInfo(); }
-  }}>{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...handlers} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
+  return <div className="row" data-tv-color-scope onKeyDown={event => runRemoteColor(event, {
+    ColorF1Green: remoteWatched, ColorF2Yellow: remoteFavorite, ColorF3Blue: remoteInfo,
+  })}>{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...handlers} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
 export function Dialog({ title, children, close, className = '', initialFocus }: {

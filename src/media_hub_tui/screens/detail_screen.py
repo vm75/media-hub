@@ -281,7 +281,7 @@ class DetailScreen(Screen):
     # ------------------------------------------------------------------ #
 
     def _favorite_label(self):
-        return "♥ Remove favorite" if self._favorite else "♡ Add favorite"
+        return "♥ Remove favourite" if self._favorite else "♡ Add favourite"
 
     @on(Button.Pressed, "#btn-favorite")
     def on_toggle_favorite(self) -> None:

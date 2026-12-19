@@ -13,8 +13,8 @@ export function ManageCategories() {
   const names = section === 'Live TV' ? ['News', 'Sports', 'Adult', 'Religion', 'Shopping', ...group.values.slice(2).map(([name]) => name)] : [...group.values, ...group.extra].map(([name]) => name);
   return <div className="list-page category-page"><Heading title="Manage Categories" subtitle="Show or hide categories from navigation and search." />
     <Tabs options={sections} value={section} change={value => setSection(value as Section)} /><Filter label="Filter categories..." value={text} change={setText} />
-    <div className="rows">{[group.all, 'Favorites', ...names].filter(name => matches(name, text) && (section !== 'Live TV' || name !== 'Adult' || profile.adultUnlocked)).map(name => {
-      const fixed = name === group.all || name === 'Favorites';
+    <div className="rows">{[group.all, 'Favourites', ...names].filter(name => matches(name, text) && (section !== 'Live TV' || name !== 'Adult' || profile.adultUnlocked)).map(name => {
+      const fixed = name === group.all || name === 'Favourites';
       const visible = !profile.excluded[section].includes(name);
       return <Row key={name} title={name} detail={name === group.all ? 'Always shown' : visible ? 'Visible' : 'Excluded'} trailing={
         <button disabled={fixed} className="category-check" aria-label={`Show ${name}`} aria-pressed={visible} onClick={() => updateProfile(current => ({ ...current, excluded: { ...current.excluded, [section]: toggle(current.excluded[section], name) } }))}><MaterialIcon name={visible ? 'check_box' : 'check_box_outline_blank'} /></button>
@@ -29,7 +29,7 @@ function ManagementHeading({ title, subtitle, children }: { title: string; subti
 
 export function Profiles() {
   const { state, setModal, setState } = useSession();
-  return <div className="list-page"><ManagementHeading title="Profile Management" subtitle="Manage IPTV profiles, favorites and history per profile."><Button primary onClick={() => setModal({ type: 'profile' })}>+ Add Profile</Button></ManagementHeading>
+  return <div className="list-page"><ManagementHeading title="Profile Management" subtitle="Manage IPTV profiles, favourites and history per profile."><Button primary onClick={() => setModal({ type: 'profile' })}>+ Add Profile</Button></ManagementHeading>
     <div className="rows">{state.profiles.map((profile, index) => <Row key={index} title={profile.name} open={() => setState(current => ({ ...current, active: index, profiles: current.profiles.map(entry => ({ ...entry, adultUnlocked: false })) }))} detail={index === state.active ? 'Active' : 'Switch profile'}
       trailing={<IconButton label={`Edit ${profile.name}`} onClick={() => setModal({ type: 'profile', index })}><Edit3 /></IconButton>} />)}</div>
   </div>;
@@ -352,7 +352,7 @@ export function ModalView({ modal }: { modal: Modal }) {
     </Dialog>;
   }
   if (modal.type === 'google') return <Dialog title="Connect YouTube" className="google-dialog" close={close}>
-    <p>Sign in with one Google account to load your subscriptions.</p><p className="muted">Your watch progress and favorites are stored by Media Player.<br />Google sign-in opens in your browser or on your phone.</p>
+    <p>Sign in with one Google account to load your subscriptions.</p><p className="muted">Your watch progress and favourites are stored by Media Player.<br />Google sign-in opens in your browser or on your phone.</p>
     <div className="dialog-box"><strong>Read YouTube subscriptions and video information</strong><small>No Google password is entered in Media Player.</small></div>
     {footer('Connect Google', () => { setState(current => ({ ...current, google: true })); close(); })}
   </Dialog>;

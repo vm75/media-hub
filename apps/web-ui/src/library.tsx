@@ -11,18 +11,18 @@ export function useCards() {
   const { open, favorite, profile, start } = useSession();
   return (item: Media, options: { favorite?: boolean; caption?: string; progress?: number; play?: boolean } = {}) =>
     options.favorite && item.kind !== 'YouTube' ? <BrowseCard key={item.id} item={item} open={() => open(item)}
-      active={profile.favorites.includes(item.id)} favorite={() => favorite(item.id)} />
+      active={profile.favorites.includes(item.id)} watched={(profile.progress[item.id] ?? 0) >= 1} favorite={() => favorite(item.id)} />
       : <Card key={item.id} item={item} open={() => options.play ? start(item) : open(item)}
         active={profile.favorites.includes(item.id)} favorite={options.favorite ? () => favorite(item.id) : undefined}
-        caption={options.caption} progress={options.progress} />;
+        caption={options.caption} watched={(profile.progress[item.id] ?? 0) >= 1} progress={options.progress} />;
 }
 
-function BrowseCard({ item, open, active, favorite }: { item: Media; open: () => void; active: boolean; favorite: () => void }) {
+function BrowseCard({ item, open, active, favorite, watched }: { item: Media; open: () => void; active: boolean; favorite: () => void; watched: boolean }) {
   const [menu, setMenu] = useState(false);
   const close = () => setMenu(false);
-  return <><Card item={item} open={open} active={active} passiveFavorite onHold={() => setMenu(true)} />
+  return <><Card item={item} open={open} active={active} watched={watched} passiveFavorite onHold={() => setMenu(true)} />
     {menu && <Dialog title={item.title} close={close}><footer>
-      <Button primary onClick={() => { favorite(); close(); }}>{active ? 'Remove from favorites' : 'Add to favorites'}</Button>
+      <Button primary onClick={() => { favorite(); close(); }}>{active ? 'Remove from favourites' : 'Add to favourites'}</Button>
     </footer></Dialog>}</>;
 }
 
@@ -47,10 +47,10 @@ export function Categories({ section, value, change }: { section: Section; value
   const { profile, setModal } = useSession();
   const group = groups[section];
   const count = { 'Live TV': 24, Movies: 58, 'TV Series': 42 }[section];
-  const rows: [string, string][] = [[group.all, group.total], ['Favorites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key))];
+  const rows: [string, string][] = [[group.all, group.total], ['Favourites', group.favorites], ...[...group.values, ...group.extra].filter(([key]) => !profile.excluded[section].includes(key))];
   return <aside className="panel categories">
     <header><h3>Categories ({count})</h3><IconButton label={`Manage ${section} categories`} onClick={() => setModal({ type: 'categories', section })}><Settings /></IconButton></header>
-    {rows.map(([label, total]) => <Button selectOnFocus key={label} primary={value === label} aria-pressed={value === label} onClick={() => change(label)}>{label === 'Favorites' && <Heart size={14} />}{label}<small>{total}</small></Button>)}
+    {rows.map(([label, total]) => <Button selectOnFocus key={label} primary={value === label} aria-pressed={value === label} onClick={() => change(label)}>{label === 'Favourites' && <Heart size={14} />}{label}<small>{total}</small></Button>)}
   </aside>;
 }
 
@@ -65,7 +65,7 @@ export function useBrowse(section: Section) {
   const { profile, visible } = useSession();
   const selected = profile.excluded[section].includes(category) ? groups[section].all : category;
   const includes = (item: Media) => visible(item) && matches(item.title, query) &&
-    (selected === groups[section].all || (selected === 'Favorites' ? profile.favorites.includes(item.id) : selected === item.category));
+    (selected === groups[section].all || (selected === 'Favourites' ? profile.favorites.includes(item.id) : selected === item.category));
   const source = section === 'Live TV' ? channels : section === 'Movies' ? movies : series;
   const played = section === 'Live TV' ? profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []) : profile.history;
   const rank = (id: string) => played.includes(id) ? played.indexOf(id) : played.length;
@@ -85,7 +85,7 @@ export function useBrowse(section: Section) {
     <div className="browse-actions" role="group" aria-label="Browse actions"><IconButton label="List view" aria-pressed={list} onClick={() => setList(true)}><List /></IconButton>
     <IconButton label="Grid view" aria-pressed={!list} onClick={() => setList(false)}><Grid2X2 /></IconButton>
     <BrowseOrderControls kind={section === 'Live TV' ? 'live' : section === 'Movies' ? 'movie' : 'series'}
-      sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favorites'}
+      sort={sort} pinFavorites={pinFavorites} favoritesOnly={selected === 'Favourites'}
       changeSort={value => { if (value !== 'recent') setFallback(value); setSort(value); }} changePin={setPinFavorites} /></div></>;
   return { category: selected, setCategory, includes, items, list, tools };
 }
@@ -119,7 +119,7 @@ export function Details({ item }: { item: Media }) {
     <Artwork item={item} /><div><h2>{item.title}</h2><p className="muted">{item.id === 'oppenheimer' ? '2023 · 3h 0m · Drama, History' : item.id === 'stranger' ? '2016 · 4 Seasons · Sci-Fi, Drama' : `${item.meta} · ${item.category}`}</p>
       <div className="actions">
         <Button primary data-focus-id="details-play" onClick={() => start(item, !isMovie && item.id === 'stranger' ? 'S3 E2 · The Mall Rats' : undefined)}><Play fill="currentColor" />{item.id === 'stranger' ? 'Resume S3 E2' : profile.progress[item.id] > 0 && profile.progress[item.id] < 1 ? 'Resume' : 'Play'}</Button>
-        <Button tabIndex={-1} onClick={() => favorite(item.id)} aria-pressed={active}><Heart fill={active ? 'currentColor' : 'none'} />{active ? 'Favorited' : 'Favorite'}</Button>
+        <Button tabIndex={-1} onClick={() => favorite(item.id)} aria-pressed={active}><Heart fill={active ? 'currentColor' : 'none'} />{active ? 'Favourited' : 'Favourite'}</Button>
         <Button onClick={() => download(item)}><DownloadGlyph />Download {isMovie ? 'movie' : 'series'}</Button>
         <Button aria-label="More title actions" aria-expanded={more} onClick={() => setMore(!more)}><MoreHorizontal /></Button>
         {more && <Button onClick={() => go('downloads')}>Open downloads</Button>}
@@ -148,7 +148,7 @@ export function Details({ item }: { item: Media }) {
   </>;
 }
 
-export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch History' }) {
+export function LibraryList({ mode }: { mode: 'Search' | 'Favourites' | 'Watch History' }) {
   const { route, profile, updateProfile, visible, favorite, open, start } = useSession();
   const [text, setText] = useViewState('search-text', route[1] ?? '');
   const [type, setType] = useViewState('result-kind', 'All');
@@ -157,12 +157,12 @@ export function LibraryList({ mode }: { mode: 'Search' | 'Favorites' | 'Watch Hi
   const [{ sort: favSort }, updateFavPrefs] = useBrowsePreferences(`media-hub-fixture-browse:${profile.name}:favorites`, 'favorites');
   const search = mode === 'Search';
   const history = mode === 'Watch History';
-  const favorites = mode === 'Favorites';
+  const favorites = mode === 'Favourites';
   const kinds = favorites ? ['Live TV', 'Movies', 'TV Series'] : ['Movies', 'TV Series', 'Live TV'];
   const items = (search ? [...media].sort((a, b) => (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(a.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(a.id) : 9) -
     (['dune', 'dune2', 'prophecy', 'dune-channel'].includes(b.id) ? ['dune', 'dune2', 'prophecy', 'dune-channel'].indexOf(b.id) : 9)) : (history ? profile.history : profile.favorites).map(getMedia))
     .filter(item => visible(item) && (!search || matches(item.title, text)));
-  const sampleCounts: Record<string, number[]> = { Favorites: [12, 4, 5, 3], 'Watch History': [24, 8, 12, 4], Search: [6, 3, 1, 2] };
+  const sampleCounts: Record<typeof mode, number[]> = { Favourites: [12, 4, 5, 3], 'Watch History': [24, 8, 12, 4], Search: [6, 3, 1, 2] };
   const seeded = search ? text.toLowerCase() === 'dune' && items.length === 6 : profile.name === 'Personal' && items.length === (history ? 5 : 6);
   const counts = ['All', ...kinds, ...(!seeded && items.some(item => item.kind === 'YouTube') ? ['YouTube'] : [])].map<[string, string]>((kind, index) =>
     [kind, `${kind} (${seeded ? sampleCounts[mode][index] : items.filter(item => kind === 'All' || kind === item.kind).length})`]);

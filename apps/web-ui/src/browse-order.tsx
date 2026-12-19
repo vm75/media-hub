@@ -89,10 +89,10 @@ export function BrowseOrderControls({ kind, sort, pinFavorites, favoritesOnly, h
           onClick={() => setOpen(true)}><ArrowUpDown /></IconButton>
       : <Button data-browse-default onClick={() => setOpen(true)} aria-label={'Sort: ' + labels[sort]}>Sort: {short[sort]}{(sort === 'channel_number' || sort === 'updated_asc') && <> <MaterialIcon name="arrow_upward" /></>}{(sort === 'channel_number_desc' || sort === 'updated') && <> <MaterialIcon name="arrow_downward" /></>} <ChevronDown size={16} /></Button>}
     {!hidePin && (iconOnly
-      ? <IconButton label="Pin favorites" aria-pressed={pinFavorites} disabled={favoritesOnly}
+      ? <IconButton label="Pin favourites" aria-pressed={pinFavorites} disabled={favoritesOnly}
           onClick={() => changePin(!pinFavorites)}><Pin fill={pinFavorites ? 'currentColor' : 'none'} /></IconButton>
       : <label className="browse-pin"><input type="checkbox" checked={pinFavorites} disabled={favoritesOnly}
-          onChange={event => changePin(event.target.checked)} />Pin favorites</label>)}
+          onChange={event => changePin(event.target.checked)} />Pin favourites</label>)}
     {open && <Dialog title="Sort titles" close={close} initialFocus={initialFocus}>
       <div className="sort-options">{options.map(value =>
         <Button key={value} ref={value === focusedOption ? initialFocus : undefined} primary={sort === value} aria-pressed={sort === value}

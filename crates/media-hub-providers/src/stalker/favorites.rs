@@ -68,7 +68,7 @@ impl FavoritePages {
                 for row in rows {
                     let id = video_id(row).filter(|id| numeric_id(id));
                     if !enabled(&row["fav"]) || !id.is_some_and(|id| self.ids.insert(id)) {
-                        return Err(Error::Response("invalid VOD favorites list"));
+                        return Err(Error::Response("invalid VOD favourites list"));
                     }
                     if with_titles {
                         if let Some(kind) = [Kind::Movie, Kind::Series]
