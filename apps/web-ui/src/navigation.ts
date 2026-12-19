@@ -240,7 +240,8 @@ function installRemovalRecovery(recover: (target: HTMLElement, select: boolean) 
     // A loading placeholder is not an empty collection. Let the final
     // result settle before falling back to its controlling navigation.
     const parent=snapshot.pane?.isConnected ? snapshot.pane : scope;
-    if(parent?.querySelector('[role="status"]') && /loading/i.test(parent.querySelector('[role="status"]')?.textContent ?? '')) return;
+    if (parent?.matches('[aria-busy="true"]') || parent?.querySelector('.refresh-indicator') ||
+        /loading/i.test(parent?.querySelector('[role="status"]')?.textContent ?? '')) return;
     const main=document.querySelector('main');
     const category=main?.querySelector('[data-browse-pane="categories"]');
     const downloadTab = parent?.matches('.downloads-page')
@@ -1013,7 +1014,8 @@ export function restoreFocus(snapshot?: FocusSnapshot) {
   const exact = snapshot?.id ? candidates.find(element => identity(element) === snapshot.id &&
       element.closest('[aria-label]:not(button):not(input)')?.getAttribute('aria-label') === snapshot.zone) : undefined;
   const target = exact ?? (snapshot?.id ? candidates.at(snapshot.index) : undefined);
-  const fallback = candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > [data-focus-id="play-pause"]'))
+  const fallback = (isTv ? candidates.find(element => element.matches('.movie-hero [data-focus-id="detail-play"]')) : undefined)
+    ?? candidates.find(element => element.matches('.detail-hero .actions .selected, .playback-controls > [data-focus-id="play-pause"]'))
     ?? candidates.find(element => element.matches('.playback-controls > button:first-child'))
     ?? candidates.find(element => element.matches('nav [aria-current="page"]')) ?? candidates[0];
   if (target || isTv) (target ?? fallback)?.focus({ preventScroll: true });

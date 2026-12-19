@@ -5,7 +5,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import type { ServerApi, YouTubeChannel, YouTubePlaylist, YouTubeVideo, YouTubeStatus, YouTubePage } from './server-api';
 import type { SavedGrant, ServerBridge } from './server-bridge';
 import { isTv } from './platform';
-import { Tabs, ActionDialog, BrowseLoadMarker, Button, Dialog, HoldButton, Card, Empty, Filter, Heading, IconButton, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
+import { Tabs, ActionDialog, BrowseLoadMarker, Button, Dialog, HoldButton, Card, Empty, Filter, Heading, IconButton, RefreshIndicator, Row, RowArtwork, WatchNextGlyph, useIsMobile } from './ui';
 import { browseSelectionDelay, deferBrowseRead, useBackLayer, useViewState } from './navigation';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 
@@ -393,13 +393,14 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
           change={value => { setSearch(value); if (!value.trim() && query) setQuery(''); }} />
       </form>}
     </>}</Heading>
+    {refreshing && <RefreshIndicator />}
     {actionError && <p role="alert">{actionError}</p>}
     {status.error && <p role="alert">{status.error} <Button onClick={() => void status.refresh()}>Retry</Button></p>}
     {!status.value ? (!status.error && <p role="status">Checking YouTube account…</p>) : !connected ?
       <section className="panel connection-empty"><h2>Connect YouTube</h2>
         <p>{status.value.configured ? 'Connect a Google account to load subscriptions and playlists for this profile.' : 'YouTube must be configured on the server.'}</p>
         <Button primary onClick={settings}>YouTube Settings</Button></section> :
-      <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions" aria-label={tab}>
+      <div className="browse-layout youtube-browse"><aside className="panel categories subscriptions youtube-subscriptions" data-browse-pane="subscriptions" aria-label={tab} aria-busy={categories.refreshing || undefined}>
         <header className="youtube-tabs" data-browse-toolbar="subscriptions">
           <LibraryTabs options={libraries} value={tab}
             change={value => { setTab(value); setSearch(''); setQuery(''); setSearchOpen(false); setActionError(''); }} />
@@ -432,12 +433,11 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
             <small className="subscription-count" title={c.video_count == null ? 'Video count unavailable' : 'Public videos'} aria-label={c.video_count == null ? 'Video count unavailable' : c.video_count.toLocaleString() + ' public videos'}>{c.video_count == null ? '—' : c.video_count.toLocaleString()}</small>
           </HoldButton>)}
         </>}
-        {categories.refreshing && <p role="status">Loading {tab.toLowerCase()}… You can continue browsing.</p>}
         {categories.error && <p role="alert">{categories.error}</p>}
         {categories.next && <BrowseLoadMarker key={tab} shown={categories.items.length} busy={categories.refreshing} loadMore={() => void categories.fetchPage(true)} />}
         {categories.error && <Button onClick={() => void categories.fetchPage(!!categories.next)}>Retry {tab.toLowerCase()}</Button>}
         </div>
-      </aside><section className="youtube-feed" data-browse-pane="results" aria-label={playlists && !playlist ? 'YouTube playlists' : 'YouTube videos'}>
+      </aside><section className="youtube-feed" data-browse-pane="results" aria-busy={videos.refreshing || undefined} aria-label={playlists && !playlist ? 'YouTube playlists' : 'YouTube videos'}>
         {playlists && <div className="youtube-feed-heading">
           <div className="youtube-feed-label"><h3>{currentPlaylist?.title ?? (playlistFavorites ? 'Favorites' : 'All playlists')}</h3>
             <small>{currentPlaylist ? (currentPlaylist.linked ? 'Linked · Playlist order' : 'Playlist order') : 'Liked videos and your playlists'}</small>
@@ -479,7 +479,6 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
           </div>
         </div>}
         {(!playlists || playlist) && <>
-        {videos.refreshing && <p role="status">Loading videos… You can continue browsing.</p>}
         {videos.error && <p role="alert">{videos.error}{videos.items.length > 0 && ' Showing previously loaded videos.'} <Button onClick={() => void videos.fetchPage(!!videos.next)}>Retry videos</Button></p>}
         {videos.partial && <p role="status">Some channel uploads could not be loaded. Refresh to retry.</p>}
         {filtered.length ? list ? <div className="list-results">{filtered.map(v => <Row key={itemKey(v)} focusId={'youtube:' + itemKey(v)} title={videoTitle(v)} detail={v.channel + (v.watched ? ' · Watched' : '')}
@@ -488,7 +487,7 @@ export function ServerYouTube({ api, bridge, grant, launch, settings, revision, 
         : <div className="poster-grid video-grid">{filtered.map(v => <Card key={itemKey(v)} item={{
           id: 'youtube:' + itemKey(v), title: videoTitle(v), category: v.channel, kind: 'YouTube', color: '#374958',
           meta: v.channel, artwork: artwork(v.artwork),
-        }} open={() => openVideo(v)} remoteInfo={() => setSelected(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.watched ? v.channel + ' · Watched' : v.channel} />)}</div> : !videos.loading && !videos.next && !videos.error && <Empty>No videos found</Empty>}
+        }} open={() => openVideo(v)} remoteInfo={() => setSelected(v)} onHold={() => setSelected(v)} watched={!!v.watched} caption={v.channel} />)}</div> : !videos.loading && !videos.next && !videos.error && <Empty>No videos found</Empty>}
         {videos.next && !videos.error && <BrowseLoadMarker key={videos.next} shown={videos.items.length} batchSize={videos.pageSize ?? 50} busy={videos.refreshing} loadMore={() => void videos.fetchPage(true)} />}
         </>}
       </section></div>}

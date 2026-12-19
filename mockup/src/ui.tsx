@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ButtonHTMLAttributes, type CSSProperties, type MouseEvent, type ReactNode, type Ref, type RefObject } from 'react';
-import { ChevronLeft, ChevronRight, Heart, Play, Search, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Eye, Heart, Play, Search, X } from 'lucide-react';
 import { clock, type Media } from './catalog';
 import logoUrl from './logo.png';
 
@@ -298,8 +298,10 @@ export function Meter({ value }: { value: number }) {
 
 export function Artwork({ item, progress, badge, watched }: { item: Media; progress?: number; badge?: boolean; watched?: boolean }) {
   return <div className="artwork" style={{ '--art': item.color } as CSSProperties}>
-    {badge && item.kind === 'YouTube' && <><span className="brand-badge"><Play size={12} fill="currentColor" /> YouTube</span><span className="duration">{clock(item.seconds ?? 0)}</span></>}
-    {watched && <span className="watched-badge">Watched</span>}
+    {badge && item.kind === 'YouTube' && item.seconds !== undefined && <span className="duration">{clock(item.seconds)}</span>}
+    {watched && (item.kind === 'YouTube'
+      ? <span className="watched-badge watched-icon" role="img" aria-label="Watched"><Eye size={16} aria-hidden="true" /></span>
+      : <span className="watched-badge">Watched</span>)}
     {progress !== undefined && <Meter value={progress} />}
   </div>;
 }

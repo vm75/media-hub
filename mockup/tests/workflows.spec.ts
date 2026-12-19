@@ -808,9 +808,9 @@ test('YouTube subscription menus apply watch from this video by publication orde
   await channel.click();
   await feed.locator('.card-link').filter({hasText:'An unexpected discovery'}).click({button:'right'});
   await menu.getByRole('button', {name:'Watch from this video'}).click();
-  await expect(feed.locator('.card-link').filter({hasText:'The science of light'})).not.toContainText('Watched');
-  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'})).not.toContainText('Watched');
-  await expect(feed.locator('.card-link').filter({hasText:'Understanding infinity'})).toContainText('Watched');
+  await expect(feed.locator('.card-link').filter({hasText:'The science of light'}).getByRole('img', { name: 'Watched' })).toHaveCount(0);
+  await expect(feed.locator('.card-link').filter({hasText:'An unexpected discovery'}).getByRole('img', { name: 'Watched' })).toHaveCount(0);
+  await expect(feed.locator('.card-link').filter({hasText:'Understanding infinity'}).getByRole('img', { name: 'Watched' })).toBeVisible();
   await page.goto('/#home');
   await expect(page.getByRole('region', {name:'Watch Next'}).getByRole('button', {name:/An unexpected discovery/})).toBeVisible();
 });

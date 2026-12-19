@@ -11,7 +11,7 @@ import { RemoteSettings } from './remote-settings';
 import { browseSelectionDelay, captureFocus, deferBrowseRead, focusForDirection, focusSection, isDirectionalSelection, selectionOrigin, restoreFocus, useBackLayer, useDirectionalFocus, useViewState, ViewEntry } from './navigation';
 import { checkForUpdates, isTv, usePlayback } from './platform';
 import { browserPlayer } from './browser-player';
-import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, clearArtworkScope, BrowseLoadMarker, Button, Card, CatchupDates, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand, useIsMobile } from './ui';
+import { HOLD_DURATION_MS, useHoldAction, ActionDialog, Artwork, ArtworkLoader, clearArtworkScope, BrowseLoadMarker, Button, Card, CatchupDates, Dialog, DownloadGlyph, RecordGlyph, StopRecordingGlyph, Empty, Favorite, FavoriteIndicator, Filter, Heading, IconButton, Meter, PlaybackProgress, RefreshIndicator, Row, RowArtwork, Shelf, Tabs, Thumbnail, WatchNextGlyph, SidebarBrand, useIsMobile } from './ui';
 import { clock, type Media } from './catalog';
 import { useYouTubeLaunch, type LaunchVideo, type YouTubeReturn, ServerYouTube, YouTubeSettings, VideoDetails, usePage } from './server-youtube';
 import logoUrl from './logo.png';
@@ -118,10 +118,11 @@ function useSlowOperation(pending: boolean) {
   return pending && slow;
 }
 
-function Status({ result, retry, label = 'data' }: { result: { value?: unknown; error?: string; loading: boolean; refreshing?: boolean }; retry: () => void; label?: string }) {
+function Status({ result, retry, label = 'data', overlay }: { result: { value?: unknown; error?: string; loading: boolean; refreshing?: boolean }; retry: () => void; label?: string; overlay?: boolean }) {
   const pending = result.loading || !!result.refreshing;
-  const slow = useSlowOperation(pending);
+  const slow = useSlowOperation(pending && !overlay);
   return result.error ? <p role="alert" className="connection-error">{result.error}{result.value !== undefined && ' Showing previously loaded data.'} <Button onClick={retry}>Retry</Button></p>
+    : pending && overlay ? <RefreshIndicator label={label === 'data' ? undefined : `Refreshing ${label}`} />
     : pending && (result.value === undefined || slow) ? <p role="status" className="muted">{slow
       ? `Still waiting for ${label}. You can continue browsing.`
       : label === 'data' ? 'Loading…' : `Loading ${label}…`}</p> : null;
@@ -1170,7 +1171,7 @@ function HomeShelf({ api, grantId, result, onHide, retry, refreshTopic, open, pl
     catch (e) { setError(errorText(e)); }
     finally { setSaving(false); }
   }
-  return <><Shelf title={title} showEpisodePreview={view !== 'live' && !menu}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} />}{result.value?.length
+  return <><Shelf title={title} showEpisodePreview={view !== 'live' && !menu}>{(!result.value?.length || result.error || result.loading) && <Status result={result} retry={retry} label={title} overlay />}{result.value?.length
       ? result.value.map(row => <ItemCard key={itemKey(row.item.kind, row.item.id)} item={row.item} grantId={grantId} catalogId={row.catalog_id}
         progress={view === 'resume' && row.item.progress != null && row.item.progress > 0 && row.item.progress < 1 ? row.item.progress : undefined}
         caption={homeCardCaption(view, row)}
@@ -1436,6 +1437,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     {revision,pages:new Map()});
   const scope = remote ? windows.token??'' : index.revision!;
   const windowsCurrent=windows.revision===revision;
+  const [loadingCards, setLoadingCards] = useState(false);
   const length=remote?(windows.total??0):titles.length;
   const atItem=(at:number):ServerItem|undefined=>remote?windows.pages.get(Math.floor(at/100)*100)?.[at%100]:undefined;
   const atTitle=(at:number):CatalogTitle|undefined=>remote?atItem(at):titles[at];
@@ -1468,12 +1470,13 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     const pages=old.revision===revision?new Map(old.pages):new Map<number,ServerItem[]>();
     let token=old.revision===revision?old.token:undefined;
     let total=old.total;
-    if(token&&wanted.every(offset=>pages.has(offset)))return;
+    if(token&&wanted.every(offset=>pages.has(offset))){setLoadingCards(false);return;}
     const load=(offset:number,token?:string)=>loaderRef.current
       ?loaderRef.current(offset,token,controller.signal):api.catalogWindow(kind,category,remoteQuery!,offset,sort,pinFavorites,token,controller.signal);
     const run=async()=>{
       try{
         setFailed(false);
+        setLoadingCards(true);
         for(let attempt=0;attempt<2;attempt++){
           try{
             for(const offset of wanted){
@@ -1493,6 +1496,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
         }
         if(active){setWindows({revision,token,total,pages});windowItemsRef.current?.([...pages.values()].flat());}
       }catch(error){if(active)setFailed(true);}
+      finally { if (active) setLoadingCards(false); }
     };
     void run();
     return()=>{active=false;controller.abort();};
@@ -1600,6 +1604,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     const missing = wanted.filter(id => changed || !base.has(id));
     // Authorization transitions remount this component via indexKey.
     // Ordinary watch/catalog updates keep the visible controls mounted.
+    setLoadingCards(missing.length > 0);
     if (!missing.length) return;
     let active = true;
     setFailed(false);
@@ -1613,11 +1618,11 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
       if (!active) return;
       setFailed(true);
       if (error instanceof ServerError && error.status === 409 && lastStale.current !== scope) { lastStale.current = scope; retry(); }
-    });
+    }).finally(() => { if (active) setLoadingCards(false); });
     return () => { active=false; controller.abort(); };
   }, [api, kind, category, sort, pinFavorites, scope, revision, ids,remote]);
   return <>
-    {remote&&(!windowsCurrent||windows.total===undefined)&&<p role="status" className="muted">Loading catalog window…</p>}
+    {loadingCards && <RefreshIndicator />}
     {remote&&windows.total===0&&windowsCurrent&&!failed&&<Empty>No matching cached titles</Empty>}
     <div ref={host} className="catalog-virtual" style={{height:totalRows * geometry.pitch}}>
     <div ref={grid} className={list ? 'catalog-virtual-list' : 'poster-grid catalog-virtual-grid'}
@@ -1953,7 +1958,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
       onClick={() => { if (searchVisible) closeSearch(); else setSearchOpen(true); }}><Search /></IconButton>}</div>
     {searchVisible && <Filter label={filterLabel} value={text} autoFocus={!isTv && searchOpen} onClose={!isTv ? closeSearch : undefined}
       change={value => { setText(value); if (live) { setFocused(undefined); setPreview(undefined); } }} />}</Heading>
-    {refreshing && <p role="status" className="muted">{slowRefresh ? 'The portal is taking longer than usual. You can continue browsing.' : 'Refreshing from the portal…'}</p>}
+    {refreshing && <RefreshIndicator label={slowRefresh ? 'Still refreshing from the portal' : 'Refreshing from the portal'} />}
     <div className={live ? 'live-layout' : 'browse-layout'}>
       <aside className="panel categories" data-browse-pane="categories">
         <header><h3>Categories{visibleCategories && ` (${visibleCategories.length})`}</h3>
@@ -1971,7 +1976,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
       </aside>
       <section data-browse-pane={live ? 'channels' : 'results'} className={live ? `panel channel-list${list ? ' compact-channels' : ''}` : ''}>
         <h3>{categoryLabel}{count !== undefined && ` (${count.toLocaleString()})`}</h3>
-        {!compact&&!remoteWindow && <Status result={result} retry={retry} />}
+        {!compact&&!remoteWindow && <Status result={result} retry={retry} overlay />}
         {complete===false && <p role="status" className="muted">Catalog incomplete · {coldStatus?.available??coverage.value?.available??index.value?.available??0} cached titles
           {coldStatus?.reported_rows!=null&&coldStatus?.observed_rows!=null?` · Scanned ${coldStatus.observed_rows} of ${coldStatus.reported_rows} portal rows`:''}
           {coldStatus?.state==='running'?' · Loading more from portal…':coldStatus?.state==='queued'?' · Refresh queued':''}</p>}
@@ -2006,7 +2011,6 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
           {!query && count!==undefined && <Button disabled={pageOffset+catalogPageSize>=count} onClick={()=>setPageCursor({key:pageKey,offset:Math.max(0,Math.floor((count-1)/catalogPageSize)*catalogPageSize)})}>Last page</Button>}
         </div>}
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
-        {!compact&&!remoteWindow && result.loading && result.value && <p className="muted" role="status">Loading more…</p>}
       </section>
       {live && <section className="live-preview" data-browse-pane="preview">{channel && previewEnabled ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{!previewEnabled ? 'Select a channel to preview.' : result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{heldItem && (heldItem.kind !== 'live' ? <CatalogTitleMenu item={heldItem} grantId={grantId} api={api} revisions={revisions}
@@ -2955,8 +2959,8 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
       scopeName={'results:'+page+':'+type+':'+activeSort} remoteQuery={query}
       windowLoader={(offset,token,signal)=>api.resultWindow(isFavorites?'favorites':'search',filterKind,query,offset,activeSort,token,signal)}
       renderItem={item=>renderLocal({item,episode:null,last_played:0})} open={open} favorite={favorite} retry={retry}/></div>:<>
-      <Status result={result} retry={retry}/>
-      {unifiedAll&&connected&&youtube.error&&<Status result={youtube} retry={()=>void youtube.fetchPage()}/>}
+      <Status result={result} retry={retry} overlay/>
+      {unifiedAll&&connected&&(youtube.error||(!result.loading&&youtube.refreshing))&&<Status result={youtube} retry={()=>void youtube.fetchPage()} overlay/>}
       {unifiedAll&&actionError&&<p role="alert">{actionError}</p>}
       <div className="rows">{unifiedAll
         ?<WindowedRows items={unifiedRows} identify={entry=>entry.key} render={entry=>entry.source==='iptv'?renderLocal(entry.row):renderYouTube(entry.row)}/>
@@ -2975,7 +2979,7 @@ function ServerList(props: Actions & { page: 'Search' | 'Favorites' | 'Watch His
       {type==='All'&&<h3>YouTube</h3>}
       {status.error?<Status result={status} retry={retry}/>:!connected?(!status.loading&&<Empty>Connect YouTube in Settings for this profile.</Empty>):<>
         {isSearch&&!text.trim()?<Empty>Enter a title to search YouTube.</Empty>:waitingForSubmit?<p className="muted">Select Search YouTube or press Enter to find videos.</p>:<>
-          <Status result={youtube} retry={()=>void youtube.fetchPage()}/>
+          <Status result={youtube} retry={()=>void youtube.fetchPage()} overlay/>
           {actionError&&<p role="alert">{actionError}</p>}
           {isHistory&&<p className="muted">Videos marked watched in Media Hub. External YouTube history is not imported.</p>}
           <div className="rows"><WindowedRows items={youtubeItemsForTab} identify={row=>'youtube:'+row.id} render={renderYouTube}/></div>
@@ -3593,6 +3597,22 @@ function ServerVideo({ onEnded, playback, selection, title, episode, subtitle, f
   const progress = durationMs > 0 ? Math.max(0, Math.min((positionMs / durationMs) * 100, 100)) : 0;
   const speed = state?.rate ?? 1;
 
+  useEffect(() => {
+    if (!live?.full || options) return;
+    function switchChannel(event: KeyboardEvent) {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          document.querySelector('dialog[open]') || overlayRef.current?.closest('[inert]')) return;
+      const active = document.activeElement;
+      if (active !== document.body && !overlayRef.current?.contains(active)) return;
+      event.preventDefault();
+      wakeControls();
+      if (!event.repeat) live?.cycle(event.key === 'ArrowUp' ? -1 : 1);
+    }
+    window.addEventListener('keydown', switchChannel, true);
+    return () => window.removeEventListener('keydown', switchChannel, true);
+  });
+
   const overlayChrome = <div className={`overlay-chrome ${controlsVisible ? '' : 'is-hidden'}`}
     onPointerMove={wakeControls} onPointerDown={wakeControls} onKeyDown={wakeControls} onFocus={wakeControls}>
     <header className="overlay-header">
@@ -3633,11 +3653,11 @@ function ServerVideo({ onEnded, playback, selection, title, episode, subtitle, f
       </div>}
       <div className="playback-controls" data-focus-zone>
         {onCycle && <IconButton label="Previous episode" data-focus-id="cycle-episode:-1" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
-        {live && <IconButton label="Previous channel" data-focus-id="cycle-channel:-1" onClick={() => live.cycle(-1, true)}><ChevronLeft /></IconButton>}
+        {live && <IconButton label="Previous channel" data-focus-id="cycle-channel:-1" onClick={() => live.cycle(-1, true)}><SkipBack /></IconButton>}
         <IconButton ref={playButton} data-focus-id="play-pause" label={live || standaloneLive ? (play ? 'Pause live TV' : 'Play live TV') : (play ? 'Pause' : 'Play')}
           onClick={() => send?.({ type: play ? 'pause' : 'play' })}>{play ? <Pause /> : <Play />}</IconButton>
         {onCycle && <IconButton label="Next episode" data-focus-id="cycle-episode:1" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
-        {live && <IconButton label="Next channel" data-focus-id="cycle-channel:1" onClick={() => live.cycle(1, true)}><ChevronRight /></IconButton>}
+        {live && <IconButton label="Next channel" data-focus-id="cycle-channel:1" onClick={() => live.cycle(1, true)}><SkipForward /></IconButton>}
         {seekableMode && <>
           <Button aria-label="Back 10 seconds" disabled={!state?.seekable} onClick={() => send?.({ type: 'seekBy', value: -10000 })}><RotateCcw />10</Button>
           <Button aria-label="Forward 10 seconds" disabled={!state?.seekable} onClick={() => send?.({ type: 'seekBy', value: 10000 })}><RotateCw />10</Button>

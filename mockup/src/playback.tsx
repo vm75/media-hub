@@ -51,6 +51,7 @@ interface OverlayProps {
   isFullscreen?: boolean;
   isTv: boolean;
   autoFocusPlay?: boolean;
+  live?: boolean;
   onCycle?: (direction: -1 | 1) => void;
 }
 
@@ -59,13 +60,14 @@ function PlaybackOverlay({
   playing, playLabel, onTogglePlay, muted, onToggleMute, onBack,
   seekable, position = 0, duration = 0, onSeekTo, onSeekBy,
   captions, onToggleCaptions, speed, onChangeSpeed,
-  onFullscreen, isFullscreen, isTv, autoFocusPlay, onCycle,
+  onFullscreen, isFullscreen, isTv, autoFocusPlay, onCycle, live,
 }: OverlayProps) {
   const [options, setOptions] = useState(false);
   const [audioTrack, setAudioTrack] = useState('auto');
   const [controlsVisible, setControlsVisible] = useState(true);
   const playButton = useRef<HTMLButtonElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
+  const chrome = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<number | undefined>(undefined);
 
   function scheduleHide() {
@@ -108,13 +110,29 @@ function PlaybackOverlay({
     return () => window.removeEventListener('keydown', onKey, true);
   }, [options, onBack]);
 
+  useEffect(() => {
+    if (!live || options || !onCycle) return;
+    function switchChannel(event: KeyboardEvent) {
+      if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+      if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+          document.querySelector('dialog[open]')) return;
+      const active = document.activeElement;
+      if (active !== document.body && !chrome.current?.parentElement?.contains(active)) return;
+      event.preventDefault();
+      wakeControls();
+      if (!event.repeat) onCycle?.(event.key === 'ArrowUp' ? -1 : 1);
+    }
+    window.addEventListener('keydown', switchChannel, true);
+    return () => window.removeEventListener('keydown', switchChannel, true);
+  });
+
   const progress = duration > 0 ? (position / duration) * 100 : 0;
 
   return <>
     <div className="video-surface" style={{ backgroundColor: surfaceColor }}>
       {captions && <span className="caption">[Simulated playback]</span>}
     </div>
-    <div className={`overlay-chrome ${controlsVisible ? '' : 'is-hidden'}`}
+    <div ref={chrome} className={`overlay-chrome ${controlsVisible ? '' : 'is-hidden'}`}
       onPointerMove={wakeControls} onPointerDown={wakeControls} onKeyDown={wakeControls} onFocus={wakeControls}>
     <header className="overlay-header">
       <div>
@@ -148,9 +166,9 @@ function PlaybackOverlay({
         </label>}
       </div>}
       <div className="playback-controls">
-        {onCycle && <IconButton label="Previous episode" onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
+        {onCycle && <IconButton label={live ? "Previous channel" : "Previous episode"} onClick={() => onCycle(-1)}><SkipBack /></IconButton>}
         <IconButton ref={playButton} label={playLabel ?? (playing ? 'Pause' : 'Play')} onClick={onTogglePlay}>{playing ? <Pause /> : <Play />}</IconButton>
-        {onCycle && <IconButton label="Next episode" onClick={() => onCycle(1)}><SkipForward /></IconButton>}
+        {onCycle && <IconButton label={live ? "Next channel" : "Next episode"} onClick={() => onCycle(1)}><SkipForward /></IconButton>}
         {seekable && <>
           <Button aria-label="Back 10 seconds" onClick={() => onSeekBy?.(-10)}><RotateCcw />10</Button>
           <Button aria-label="Forward 10 seconds" onClick={() => onSeekBy?.(10)}><RotateCw />10</Button>
@@ -173,6 +191,13 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   const selected = getMedia(route[1] ?? 'sky');
   const memoryKey = (name: string) => JSON.stringify([state.active, name]);
   const channel = available.find(item => item.id === route[1]) ?? available.find(item => item.id === mockLiveSelections.get(memoryKey(category))) ?? available[0] ?? selected;
+  function cycleChannel(direction: -1 | 1) {
+    const index = available.findIndex(item => item.id === channel.id);
+    const next = available[(index + direction + available.length) % available.length];
+    if (!next || next.id === channel.id) return;
+    mockLiveSelections.set(memoryKey(category), next.id);
+    go(`live/${next.id}`, true);
+  }
   function changeCategory(next: string) {
     if (next === category) return;
     if (available.length) mockLiveSelections.set(memoryKey(category), channel.id);
@@ -228,6 +253,8 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
       <section className="live-preview" data-browse-pane="preview">
         {!available.length ? <Empty>No channels available.</Empty> : <>{full ? <div ref={overlayRef} className="live-video fixture-fullscreen player-overlay">
           <PlaybackOverlay
+            live
+            onCycle={cycleChannel}
             title={channel.title}
             subtitle={<p className="muted">{channel.id === 'sky' ? 'Premier League: Man City vs Liverpool' : 'Now playing · Live programming'}</p>}
             headerRight={<span className="live-badge">LIVE</span>}

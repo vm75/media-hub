@@ -321,6 +321,7 @@ test.beforeEach(async ({ page }) => {
         const offset=Number(url.searchParams.get('offset')||0),q=url.searchParams.get('q')||'';
         const matching=q==='43999'?[43999]:Array.from({length:44000},(_,i)=>i);
         data={total:matching.length,revision:'b'.repeat(64),limit:100,items:matching.slice(offset,offset+100).map(i=>({...movie(),id:'m'+i,title:'Window movie '+String(i).padStart(5,'0')}))};
+        if (favorite) { setTimeout(() => reply({ status, data }), 500); return; }
       }
       else if (path === 'catalog') {
         const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
@@ -544,6 +545,7 @@ test('native A3 uses server data, sends favorite, and resumes and closes a lease
   await expect(indicator.locator('svg')).toHaveAttribute('fill', 'currentColor');
   await expect(card).toBeFocused();
   await page.getByRole('button', { name: 'Authorized test movie', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Resume movie', exact: true })).toBeFocused();
   await expect(page.getByText('Real API description')).toBeVisible();
   await page.getByRole('button', { name: 'Resume movie', exact: true }).click();
   const commands = () => page.evaluate(() => (window as any).a3Test.commands);
@@ -712,6 +714,7 @@ test('fullscreen Live TV cycles through Favorites in the last Live TV sort order
   await expect(player.getByRole('button', { name: 'Back', exact: true })).toHaveAttribute('tabindex', '-1');
   await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
   await page.keyboard.press('ArrowDown');
+  await expect(player.getByRole('heading')).toContainText('Authorized test channel');
   await page.keyboard.press('ArrowUp');
   await expect(player.getByRole('heading')).toContainText('Second favorite channel');
   await expect(player.getByRole('button', { name: 'Pause live TV' })).toBeFocused();
@@ -997,7 +1000,7 @@ test('Home shows ready shelves and long-press marks only the selected title watc
   const resume = page.getByRole('region', { name: 'Continue Watching' });
   const next = page.getByRole('region', { name: 'Watch Next' });
   await expect(resume.getByText('Authorized test movie')).toBeVisible();
-  await expect(next.getByRole('status')).toHaveText('Loading Watch Next…');
+  await expect(next.getByRole('status', { name: 'Refreshing Watch Next' })).toBeVisible();
   const movie = resume.getByRole('button', { name: /Authorized test movie/ });
   await movie.focus();
   await page.keyboard.press('ArrowUp');
@@ -1547,7 +1550,7 @@ test('YouTube device sign-in and successful external handoff only mark launched 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await video.click();
-  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await expect(page.locator('.youtube-feed .card-link').first().getByRole('img', { name: 'Watched' })).toBeVisible();
   await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
   const requests = await page.evaluate(() => (window as any).a3Test.requests);
@@ -1610,7 +1613,7 @@ test('YouTube feed refresh keeps the active revision key when a server event lan
   await page.waitForTimeout(350);
   await page.evaluate(() => (window as any).a3Test.releaseWatched());
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator('.youtube-feed .card-link').first()).toContainText('Watched');
+  await expect(page.locator('.youtube-feed .card-link').first().getByRole('img', { name: 'Watched' })).toBeVisible();
   await page.getByRole('button', { name: 'Unwatched only', exact: true }).click();
   await expect(page.getByText('No videos found')).toBeVisible();
 });
@@ -1962,7 +1965,7 @@ test('YouTube favorites contain channels only and watched latest uploads never f
   await page.getByRole('button',{name:'Mark latest watched',exact:true}).click();
   await subs.getByRole('button',{name:'Favorites',exact:true}).click();
   await expect(feed.locator('.card-link')).toHaveCount(1);
-  await expect(feed).toContainText('Watched');
+  await expect(feed.getByRole('img', { name: 'Watched' })).toBeVisible();
   await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
   await expect(feed.locator('.card-link')).toHaveCount(0);
   await page.getByRole('button',{name:'Unwatched only',exact:true}).click();
@@ -2939,6 +2942,15 @@ test('oversized catalog jumps directly to final rich window and keeps bounded DO
   await page.getByRole('searchbox',{name:'Filter movies'}).fill('43999');
   await expect(last).toBeVisible();
   await expect(grid.locator('.card-link')).toHaveCount(1);
+  await last.focus();
+  const top = await grid.evaluate(node => node.getBoundingClientRect().top);
+  await page.evaluate(() => window.mediaHubRemoteKey?.('ColorF2Yellow'));
+  const refresh = page.getByRole('status', { name: 'Refreshing results' });
+  await expect(refresh).toBeVisible();
+  await expect(refresh).toHaveCSS('position', 'fixed');
+  expect(await grid.evaluate(node => node.getBoundingClientRect().top)).toBe(top);
+  await expect(refresh).toHaveCount(0);
+  await expect(last).toBeFocused();
 });
 
 
