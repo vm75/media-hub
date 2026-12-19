@@ -387,7 +387,7 @@ pub async fn disconnect(State(app): State<Shared>, headers: HeaderMap) -> Result
     Ok(Json(json!({"connected":false,"revoked":revoked})))
 }
 #[derive(Deserialize)]
-pub struct Browse { #[serde(default)] force: bool, channel: Option<String>, q: Option<String>, page: Option<String>, favorites_only: Option<bool> }
+pub struct Browse { #[serde(default)] force: bool, playlist: Option<String>, channel: Option<String>, q: Option<String>, page: Option<String>, favorites_only: Option<bool> }
 fn page_params<'a>(query: &'a Browse, part: &'static str) -> Result<Vec<(&'static str, &'a str)>> {
     let mut pairs = vec![("part",part),("maxResults","25")];
     if let Some(page) = query.page.as_deref() {
@@ -661,6 +661,7 @@ async fn play_times(app: &Shared, profile: i64) -> Result<HashMap<String,u64>> {
     app.store.run(move |db| db.preference(profile,PLAYED_KEY).map(read_watch_times)).await.map_err(|_| Error::internal())
 }
 const WATCHED_AT_KEY: &str = "youtube_watched_at";
+const PLAYLIST_FAVORITES: &str = "youtube_playlist_favorites";
 const FAVORITES_KEY: &str = "youtube_favorites";
 fn read_ids(raw: Option<String>) -> HashSet<String> {
     raw.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
@@ -709,7 +710,12 @@ pub struct FlagChange {
 async fn set_flag(app: Shared, headers: HeaderMap, input: FlagChange, key: &'static str) -> Result<Json<Value>> {
     let grant = api::auth(&app,&headers).await?;
     app.youtube.configured()?;
-    if !(if key == FAVORITES_KEY { valid_channel(&input.id) } else { valid_video(&input.id) }) { return Err(Error::invalid()); }
+    let valid = match key {
+        FAVORITES_KEY => valid_channel(&input.id),
+        PLAYLIST_FAVORITES => valid_playlist(&input.id),
+        _ => valid_video(&input.id),
+    };
+    if !valid { return Err(Error::invalid()); }
     if input.launched && (key != WATCHED_KEY || !input.value || input.channel.as_deref().is_some_and(|id| !valid_channel(id))) {
         return Err(Error::invalid());
     }
@@ -763,6 +769,54 @@ fn public_video_count(row:&Value)->Option<u64>{
     row["statistics"]["videoCount"].as_str().and_then(|count|count.parse().ok())
         .or_else(||row["statistics"]["videoCount"].as_u64())
 }
+fn valid_playlist(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+pub async fn playlist_favorite(State(app): State<Shared>, headers: HeaderMap, Json(input): Json<FlagChange>) -> Result<Json<Value>> {
+    set_flag(app, headers, input, PLAYLIST_FAVORITES).await
+}
+
+pub async fn playlists(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
+    let mut params = page_params(&query, "snippet,contentDetails")?;
+    params.push(("mine", "true"));
+    let value = data(&app, &headers, "playlists", &params, query.force).await?;
+    let profile = api::auth(&app, &headers).await?.profile;
+    let favorites = profile_ids(&app, profile, PLAYLIST_FAVORITES).await?;
+    let mut result = page(&value, |row| {
+        let id = row["id"].as_str().filter(|id| valid_playlist(id))?;
+        let snippet = &row["snippet"];
+        Some(json!({"id":id, "title":text(snippet,"title"), "artwork":thumbnail(snippet),
+            "video_count":row["contentDetails"]["itemCount"].as_u64(), "favorite":favorites.contains(id)}))
+    });
+    // YouTube's authenticated Liked videos playlist is separate from playlists.list.
+    if query.page.is_none() {
+        result.0["items"].as_array_mut().unwrap().insert(0, json!({
+            "id":"LL", "title":"Liked videos", "favorite":favorites.contains("LL")
+        }));
+    }
+    result.0["total"] = json!(value["pageInfo"]["totalResults"].as_u64().map(|n| n.saturating_add(1)));
+    Ok(result)
+}
+
+fn playlist_entry(row: &Value, watched: &HashSet<String>) -> Option<Value> {
+    let mut video = video_row(row)?;
+    video["entry_id"] = json!(row["id"].as_str()?);
+    video["position"] = json!(row["snippet"]["position"].as_u64()?);
+    video["watched"] = json!(watched.contains(video["id"].as_str()?));
+    Some(video)
+}
+
+pub async fn playlist_items(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
+    let id = query.playlist.as_deref().filter(|id| valid_playlist(id)).ok_or_else(Error::invalid)?;
+    let mut params = page_params(&query, "snippet,contentDetails")?;
+    params.push(("playlistId", id));
+    let value = data(&app, &headers, "playlistItems", &params, query.force).await?;
+    let profile = api::auth(&app, &headers).await?.profile;
+    let watched = profile_ids(&app, profile, WATCHED_KEY).await?;
+    Ok(page(&value, |row| playlist_entry(row, &watched)))
+}
+
 pub async fn subscriptions(State(app): State<Shared>, headers: HeaderMap, Query(query): Query<Browse>) -> Result<Json<Value>> {
     let mut params = page_params(&query,"snippet")?;
     params.extend([("mine","true"),("order","alphabetical")]);
@@ -1133,6 +1187,28 @@ pub async fn set_queue(State(app): State<Shared>, headers: HeaderMap, Json(input
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playlist_order_and_repeated_videos_keep_entry_identity() {
+        let watched = HashSet::from(["abcdefghijk".to_owned()]);
+        let entry = |id: &str, position: u64, title: &str| json!({"id":id, "snippet":{
+            "position":position, "title":title, "resourceId":{"videoId":"abcdefghijk"},
+            "videoOwnerChannelTitle":"Creator", "channelTitle":"Playlist owner"
+        }});
+        let input = json!({"items":[entry("a",0,"First"), entry("b",1,"Deleted video"), entry("c",2,"First")],
+            "nextPageToken":"more"});
+        let result = page(&input, |row| playlist_entry(row, &watched)).0;
+        assert_eq!(result["next"], "more");
+        let rows = result["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["entry_id"], "a");
+        assert_eq!(rows[1]["entry_id"], "c");
+        assert_eq!(rows[1]["position"], 2);
+        assert_eq!(rows[1]["channel"], "Creator");
+        assert_eq!(rows[1]["watched"], true);
+        assert!(valid_playlist("LL") && valid_playlist("PL_a-b"));
+        assert!(!valid_playlist("") && !valid_playlist("PL&other"));
+    }
+
     #[test]
     fn feed_cache_requires_matching_profile_authorization_and_freshness() {
         let key = key_from_hex(&"ab".repeat(32)).unwrap();

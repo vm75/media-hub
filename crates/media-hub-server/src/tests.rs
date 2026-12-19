@@ -650,10 +650,12 @@ async fn youtube_endpoints_require_a_server_grant_and_have_no_callback() {
     let fixture = Fixture::new();
     let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();
     let router = api::router(app.clone());
-    for endpoint in ["status","subscriptions","videos","queue"] {
+    for endpoint in ["status","subscriptions","videos","queue","playlists","playlist-items?playlist=LL"] {
         let path = format!("/api/v1/youtube/{endpoint}");
         assert_eq!(request(&router,"GET",&path,None,None).await.0,StatusCode::UNAUTHORIZED);
     }
+    assert_eq!(request(&router,"PUT","/api/v1/youtube/playlist-favorite",None,
+        Some(json!({"id":"LL","value":true}))).await.0,StatusCode::UNAUTHORIZED);
     assert_eq!(request(&router,"PUT","/api/v1/youtube/watched",None,
         Some(json!({"id":"abcdefghijk","value":true}))).await.0,StatusCode::UNAUTHORIZED);
     let status = request(&router,"GET","/api/v1/youtube/status",Some(A),None).await.1;

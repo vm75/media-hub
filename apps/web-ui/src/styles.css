@@ -1324,3 +1324,11 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
 .catalog-placeholder { background: var(--panel, rgba(127,127,127,.08)); border-radius: 8px; opacity: .5; }
 
 .catalog-virtual > .catalog-virtual-list { grid-template-columns:minmax(0,1fr); }
+
+.youtube-tabs .tabs { width: 100%; flex-wrap: nowrap; gap: 3px; }
+.youtube-tabs .tabs .button { flex: 1 0 auto; min-width: 0; justify-content: center; min-height: 40px; padding: 5px; font-size: 14px; }
+.youtube-subscriptions > .youtube-tabs { padding-inline: 0; }
+@media (max-width: 650px) {
+  .youtube-subscriptions > .youtube-tabs { flex: none; }
+  .youtube-tabs .tabs-select { padding-inline: 6px; font-size: 14px; }
+}

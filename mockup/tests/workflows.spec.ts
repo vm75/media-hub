@@ -208,6 +208,7 @@ test('YouTube connection, subscriptions and simulated phone queue', async ({ pag
   await expect(page.getByText('viewer@example.com')).toBeVisible();
   await page.getByRole('link', { name: 'YouTube' }).click();
   await page.getByRole('button', { name: /Veritasium 3/ }).click();
+  await page.getByRole('button', { name: 'Search videos' }).click();
   await page.getByRole('searchbox', { name: 'Search videos' }).fill('infinity');
   await expect(page.getByRole('button', { name: /Understanding infinity Veritasium/ })).toBeVisible();
   await page.goto('/#settings/YouTube');
@@ -698,12 +699,12 @@ test('browse header returns to the original content on every media screen', asyn
       const header = page.locator('.heading [data-browse-toolbar]');
       const sort = header.getByRole('button', { name: /^Sort:/ });
       await expect(sort).toBeFocused();
-      if (!layout && route !== 'youtube') {
+      if (!layout) {
         await header.locator('.browse-actions > button:last-child').click();
       }
       const search = header.getByRole('searchbox');
       await expect(search).toBeVisible();
-      if (!layout && route !== 'youtube') {
+      if (!layout) {
         await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('aria-label', 'Close search');
       } else {
         await expect(header.locator('button:enabled,input:enabled').last()).toHaveAttribute('type', 'search');
@@ -717,7 +718,7 @@ test('browse header returns to the original content on every media screen', asyn
           ((rect.left >= group.right - 2 && rect.left - group.right <= 10) ||
             (rect.top >= group.bottom - 2 && Math.abs(group.right - bounds.right) <= 2));
       })).toBe(true);
-      if (!layout && route !== 'youtube') {
+      if (!layout) {
         await sort.focus();
       }
       await page.keyboard.press('ArrowLeft');
@@ -869,7 +870,7 @@ test('recently played defaults, sort dialog focus, dismiss Continue Watching and
   await expect(page.getByRole('button', { name: 'Sort: Recently played' })).toBeVisible();
   await page.goto('/#youtube');
   await expect(page.getByRole('button', { name: 'Sort: Recently played' })).toBeVisible();
-  await expect(page.getByRole('checkbox', { name: 'Pin favorites' })).toBeChecked();
+  await expect(page.getByRole('button', { name: 'Pin favorites' })).toHaveAttribute('aria-pressed', 'true');
 
   await page.goto('/#home');
   await page.getByRole('region', { name: 'Continue Watching' }).locator('.card-link', { hasText: 'Dune' }).click({ button: 'right' });
@@ -978,4 +979,24 @@ test('Home channel history can be cleared using its context menu', async ({ page
   await card.click({ button: 'right' });
   await page.getByRole('dialog').getByRole('button', { name: 'Remove from Recently Opened Channels' }).click();
   await expect(shelf.locator('.card-link')).toHaveCount(count - 1);
+});
+
+test('YouTube mobile library selector shares the category row and uses toolbar icons', async ({page}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/#youtube');
+  const library = page.getByRole('combobox',{name:'YouTube library'});
+  await expect(library).toHaveValue('Subscriptions');
+  for (const name of [/^Sort:/, 'Pin favorites', 'Unwatched only', 'Search videos']) {
+    await expect(page.getByRole('button',{name}).locator('svg')).toBeVisible();
+  }
+  await library.selectOption('Playlists');
+  const all = page.getByRole('button',{name:/All playlists/});
+  await expect(all).toBeVisible();
+  const left = (await library.boundingBox())!;
+  const right = (await all.boundingBox())!;
+  expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+  expect(Math.abs(left.y - right.y)).toBeLessThan(5);
+  await page.locator('.youtube-feed .card-link').nth(1).click();
+  await expect(page.locator('.youtube-feed h3')).toHaveText('Science lectures');
+  await expect(page.locator('.youtube-feed .card-link')).toHaveCount(3);
 });

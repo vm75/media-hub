@@ -1,6 +1,6 @@
 [project]
 name = "media-hub-tui"
-version = "0.2.8"
+version = "0.2.9"
 description = "Terminal browser and downloader for Stalker-protocol IPTV portals"
 readme = "README.md"
 requires-python = ">=3.12"

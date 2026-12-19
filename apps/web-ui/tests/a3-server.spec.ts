@@ -29,6 +29,7 @@ test.beforeEach(async ({ page }) => {
     let ytWatched = false, ytConnected = false, ytFail = false, ytQueued = false;
     let ytReauthorizationRequired = false;
     let ytChannelTracked = true, ytChannelFavorite = false;
+    let playlistFavorite = false;
     const ytVideo = () => ({ id: 'abcdefghijk', title: 'Test YouTube upload', channel: 'Test YouTube channel', channel_id: 'UC1234567890123456789012', published: '2026-01-01', watched: ytWatched });
     let watchedEpisode = false, watchedNextEpisode = false;
     let watchNextHidden = false;
@@ -225,6 +226,16 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'youtube/status') data = { configured: true, connected: ytConnected, can_manage: true, pending: false,
         reauthorization_required: ytReauthorizationRequired && !ytConnected };
       else if (path === 'youtube/connect') data = { url: 'https://www.google.com/device', user_code: 'ABCD-EFGH', expires_seconds: 300 };
+      else if (path === 'youtube/playlists') data = {total:2, items:[
+        {id:'LL', title:'Liked videos'}, {id:'PLtest', title:'My lectures', video_count:2, favorite:playlistFavorite}
+      ]};
+      else if (path === 'youtube/playlist-items') data = {items:[0,1].map(position => ({
+        ...ytVideo(), entry_id:'entry' + position, position
+      }))};
+      else if (path === 'youtube/playlist-favorite') {
+        playlistFavorite = request.body.value;
+        data = {updated:true};
+      }
       else if (path === 'youtube/subscriptions') data = { total:3, items: [
         { id: 'UC1234567890123456789012', title: 'Test YouTube channel', favorite:ytChannelFavorite, watch_next_tracked:ytChannelTracked, video_count:1234 },
         { id: 'UC0000000000000000000000', title: 'Empty channel', video_count:0 },
@@ -1875,7 +1886,7 @@ test('YouTube uses category-style subscriptions and inline channel icons', async
   const all=subs.getByRole('button',{name:'All subscriptions',exact:true});
   await expect(all).toHaveAttribute('aria-pressed','true');
   await expect(all.locator('.subscription-count')).toHaveText('3');
-  await expect(subs.getByRole('heading',{name:'Subscriptions (3)',exact:true})).toBeVisible();
+  await expect(subs.getByRole('button',{name:'Subscriptions',exact:true})).toBeVisible();
   await expect(subs.locator('.subscription-row')).toHaveCount(0);
   await expect(subs.getByRole('button',{name:/favorites/})).toHaveCount(0);
   const channel=subs.getByRole('button',{name:'Test YouTube channel',exact:true});
@@ -3057,4 +3068,33 @@ test('Continue Watching renders show artwork through Android artwork endpoint', 
   await expect(img).toHaveAttribute('src', /url=https%3A%2F%2Fmedia\.example\.test%2Fseries\.png/);
   await expect(img).toHaveClass(/is-loaded/);
   await expect.poll(() => img.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(1);
+});
+
+test('YouTube playlist tabs support remote navigation, favorites and repeated videos', async ({page}) => {
+  await page.goto('/');
+  await page.evaluate(() => (window as any).a3Test.connectYouTube());
+  await page.getByRole('link',{name:'YouTube',exact:true}).click();
+  const panel = page.locator('.youtube-subscriptions');
+  await panel.getByRole('button',{name:'All subscriptions'}).focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(panel.getByRole('button',{name:'Subscriptions',exact:true})).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(panel.getByRole('button',{name:'Playlists',exact:true})).toHaveAttribute('aria-pressed','true');
+  await page.keyboard.press('ArrowDown');
+  await expect(panel.getByRole('button',{name:'All playlists'})).toBeFocused();
+  const results = page.locator('.youtube-feed');
+  await expect(results.locator('.card-link')).toHaveCount(2);
+  await results.getByRole('button',{name:/My lectures/}).click();
+  await expect(results.locator('.card-link')).toHaveCount(2);
+  await expect(results.locator('.card-link').first()).toBeFocused();
+  await expect(results.locator('.card-link').first()).toContainText('1. Test YouTube upload');
+  await results.getByRole('button',{name:'Add playlist to favorites'}).click();
+  await expect(results.getByRole('button',{name:'Remove playlist from favorites'})).toBeVisible();
+  await panel.getByRole('button',{name:'Favorites'}).click();
+  await expect(results.locator('.card-link')).toHaveCount(1);
+  await page.getByRole('button',{name:'List view'}).click();
+  await results.getByRole('button',{name:/My lectures/}).click();
+  await expect(results.locator('.row-main')).toHaveCount(2);
+  await panel.getByRole('button',{name:'Subscriptions',exact:true}).click();
+  await expect(panel.getByRole('button',{name:'All subscriptions'})).toHaveAttribute('aria-pressed','true');
 });

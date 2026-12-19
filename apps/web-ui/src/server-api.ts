@@ -99,7 +99,8 @@ export type ServerEvent = { topic: string; catalog_scope?: CatalogScope; item?: 
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null; episode_title?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
 export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_tracked?: boolean; video_count?: number | null };
-export type YouTubeVideo = { played_at?: number | null; channel_played_at?: number | null; channel_favorite?: boolean; id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
+export type YouTubePlaylist = Pick<YouTubeChannel, 'id' | 'title' | 'artwork' | 'favorite' | 'video_count'>;
+export type YouTubeVideo = { entry_id?: string; position?: number; played_at?: number | null; channel_played_at?: number | null; channel_favorite?: boolean; id: string; title: string; channel: string; channel_id?: string | null; published: string; artwork?: string | null; watched?: boolean; automatic_next?: boolean };
 export type YouTubeLibraryItem = ({kind: 'video'; watched_at?: number | null} & YouTubeVideo) | ({kind: 'channel'} & YouTubeChannel);
 export type YouTubePage<T> = { items: T[]; next?: string | null; partial?: boolean; total?: number | null };
 export type Method = 'GET' | 'POST' | 'PUT' | 'DELETE';
@@ -266,6 +267,15 @@ export class ServerApi {
   youtubeStatus() { return this.call<YouTubeStatus>('GET', endpoint('youtube/status')); }
   youtubeConnect() { return this.call<{ url: string; user_code: string; expires_seconds: number }>('POST', endpoint('youtube/connect'), {}); }
   youtubeDisconnect() { return this.call<{ connected: false; revoked: boolean }>('DELETE', endpoint('youtube/connect')); }
+  youtubePlaylists(page?: string, force = false) {
+    return this.call<YouTubePage<YouTubePlaylist>>('GET', endpoint('youtube/playlists', { ...(page && { page }), force }));
+  }
+  youtubePlaylistItems(playlist: string, page?: string, force = false) {
+    return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/playlist-items', { playlist, ...(page && { page }), force }));
+  }
+  setYouTubePlaylistFavorite(id: string, value: boolean) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('youtube/playlist-favorite'), { id, value });
+  }
   youtubeSubscriptions(page?: string, force = false) { return this.call<YouTubePage<YouTubeChannel>>('GET', endpoint('youtube/subscriptions', page || force ? { ...(page ? { page } : {}), ...(force ? { force } : {}) } : undefined)); }
   youtubeVideos(channel?: string, q?: string, page?: string, favoritesOnly = false, force = false) {
     return this.call<YouTubePage<YouTubeVideo>>('GET', endpoint('youtube/videos', { ...(force ? { force } : {}), ...(channel ? { channel } : {}), ...(q ? { q } : {}), ...(page ? { page } : {}), ...(favoritesOnly ? { favorites_only: true } : {}) }));

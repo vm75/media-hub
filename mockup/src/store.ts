@@ -11,6 +11,7 @@ export interface Profile {
   recentChannels?: string[];
   excluded: Record<Section, string[]>;
   channelFavorites: string[];
+  playlistFavorites?: string[];
   youtubeHiddenChannels?: string[];
   youtubeStarts?: Record<string, string>;
   adultUnlocked?: boolean;

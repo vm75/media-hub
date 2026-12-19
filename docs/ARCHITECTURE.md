@@ -79,6 +79,7 @@ The portal worker admits bounded queued requests, prioritizes playback and foreg
 - Progress is recorded from actual playback with checkpoints and final flushes, not buffering. Live tuning history is separate; removing a channel from recent history does not permanently exclude it.
 - Watch Next can be explicitly removed/restored; marking an episode or latest episode watched is a separate operation. Known unwatched episodes remain eligible even if the full hierarchy is not cached. Refresh discovers new episodes.
 - YouTube `watch-next` action `startfrom` uses cached channel and video identity to save a per-profile publication cutoff, with video ID breaking ties. The server updates cached uploads and tracking together and applies the rule once to later pages. Subsequent manual edits take priority. Watch Next uses the selected upload until it or a newer upload is watched. Launch recency stays independent.
+- YouTube playlists use the existing read-only grant and profile-specific request cache. The server pages through `playlists.list(mine=true)` and adds the authenticated Liked videos playlist (`LL`) on the first page. It reads `playlistItems` on demand. Entry IDs preserve repeated videos and positions preserve source order. Watched state remains keyed by video ID. Playlist favorites use a separate profile preference (`youtube_playlist_favorites`). Channel tracking and publication cutoffs apply only to channel feeds.
 - YouTube authorization, encrypted subscription feed caches and watched/favorite state are profile-specific. External player handoff is used on both clients; SmartTube or the official app on TV and a browser tab on web. External players own playback, ads, and SponsorBlock if supported; no embedded YouTube media extraction or unsupported progress inference.
 
 
@@ -177,7 +178,7 @@ The shared React UI separates directional selection from explicit activation. Th
 | Live TV | All Channels, favorites and categories; delayed channel preview | Fullscreen, Catch-up shortcut, recording, favorites, parental rules, category editor |
 | Catch-up | Channels and date choices | Previous/next day, watch/download recording, favorites, Go live |
 | Movies/TV Shows | Categories and seasons | Grid and list context menus expose title toolbar actions. Up and Down scroll long title information dialogs. Details, episodes, play/resume, synopsis, downloads, favorites, watched, reverse order, Watch Next, [episode long-press actions](USER_GUIDE.md#continue-watching-and-watch-next) |
-| YouTube | All/favorite/individual subscriptions | Open video, external playback, channel menu, account, refresh, watched and queue mutations |
+| YouTube | Subscriptions and Playlists tabs with all, favorites and individual selections | Open video, external playback, channel menu, account, refresh, watched and queue mutations |
 | Search/Favorites/History | Media type tabs; local text filtering as edited | Media rows, external YouTube search submission, pagination, mutations |
 | Downloads | Status tabs and transfer rows | Down enters the list. Arrows move between enabled actions. See [Downloads navigation](#screen-specific-navigation). |
 | Settings | Section tabs; fixture category-management tabs | Portal/profile changes, credential and PIN reset, parental unlock, category visibility, appearance, Google authorization |
