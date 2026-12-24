@@ -20,7 +20,7 @@ type Page = 'Home' | 'Live TV' | 'Catch-up' | 'Movies' | 'TV Shows' | 'Search' |
 const pageLabel = (page: Page) => page === 'Favorites' ? 'Favourites' : page;
 let nextEntry = 10000;
 type Completion = Extract<Selection, { kind: 'series' }> | { kind: 'movie'; id?: string } | { kind: 'download'; id: string } | YouTubeReturn;
-type Route = { page: Page; savedKind?: Transfer['kind']; remoteApproval?: RemoteApproval; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtubeChannel?: YouTubeChannel; youtubeVideoId?: string; targetEpisode?: { season: string; episode: string }; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string; liveCategory?: string; returnFromLive?: boolean };
+type Route = { page: Page; savedKind?: Transfer['kind']; remoteApproval?: RemoteApproval; item?: ServerItem; selection?: Selection; episode?: string; settingsTab?: string; youtubeChannel?: YouTubeChannel; youtubeVideoId?: string; targetEpisode?: { season: string; episode: string }; goLiveItem?: ServerItem; footerTitle?: string; subtitle?: string; liveCategory?: string };
 type NavigationEntry = { route: Route; entry: number; focus?: ReturnType<typeof captureFocus> };
 type BrowserTrail = { scope: string; entries: NavigationEntry[]; index: number };
 const newHistoryScope = () => Date.now().toString(36) + '-' + (++nextEntry).toString(36) + '-' + Math.random().toString(36).slice(2);
@@ -804,7 +804,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
   };
   const play: Actions['play'] = (item, selection, episode, extra) => {
     if (item.kind === 'live' && (!selection || selection.kind === 'live')) {
-      go({ page: 'Live TV', item, returnFromLive: true, liveCategory: route.page === 'Favorites' ? 'favorites' : undefined });
+      open(item);
       return;
     }
     if (!selection && item.kind !== 'movie' && item.kind !== 'live') { open(item); return; }
@@ -871,7 +871,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     case 'Home': content = <ServerHome completion={homeReturn.current?.route === route ? homeReturn.current.completion : undefined} {...action} bridge={bridge} grant={grant} openYouTube={(youtubeChannel, youtubeVideoId) => go({ page: 'YouTube', youtubeChannel, youtubeVideoId })} />; break;
     case 'YouTube': content = <ServerYouTube launch={launch} key={entry} initialChannel={route.youtubeChannel} initialVideoId={route.youtubeVideoId} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={JSON.stringify([route.page,prefScope,revisions.parental,revisions.portals])} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory} deferPreview={directionalRoute.current}
-      returnFromFullscreen={route.returnFromLive ? back : undefined} openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
+      openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
     case 'Catch-up': content = <ServerCatchup key={JSON.stringify([prefScope,revisions.parental,revisions.portals])} {...action} initialChannel={route.item} />; break;
     case 'Details': content = route.item && <ServerDetails key={`${itemKey(route.item.kind, route.item.id)}:${route.targetEpisode ? `${route.targetEpisode.season}:${route.targetEpisode.episode}` : ''}`} {...action} item={route.item} initialEpisode={route.targetEpisode} episodeOrderKey={`media-hub-episode-order:${prefScope}`} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo onEnded={selection => {
@@ -1225,9 +1225,9 @@ function HomeShelf({ api, grantId, revisions, result, onHide, retry, refreshTopi
       ]} />}</>;
 }
 
-function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFullscreen, cycle, revisions, retry, capabilities, notice, openDownloads, openCatchup, favorite }: {
+function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFullscreen, back, cycle, revisions, retry, capabilities, notice, openDownloads, openCatchup, favorite }: {
   api: ServerApi; channel: ServerItem; playback: ServerPlayback; full: boolean;
-  openFullscreen: (button?: HTMLElement | null) => void; exitFullscreen: () => void;
+  openFullscreen: (button?: HTMLElement | null) => void; exitFullscreen: () => void; back?: () => boolean;
   cycle: (direction: -1 | 1, preserveButton?: boolean) => void;
   revisions: Revisions; retry: () => void; capabilities: { value?: Record<string, boolean | number> };
   notice: (message: string) => void; openDownloads: () => void; openCatchup: (channel: ServerItem) => void;
@@ -1238,7 +1238,7 @@ function LivePreviewPanel({ api, channel, playback, full, openFullscreen, exitFu
   const onGuideProgram = useCallback((channelId: string, title?: string) => {
     setGuideProgram(title ? { channelId, title } : null);
   }, []);
-  return <ServerVideo playback={playback} selection={{ kind: 'live', id: channel.id }} title={channel.title}
+  return <ServerVideo playback={playback} back={back} selection={{ kind: 'live', id: channel.id }} title={channel.title}
     live={{
       full,
       currentProgram: guideProgram?.channelId === channel.id ? guideProgram.title : undefined,
@@ -1689,8 +1689,8 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
 
 // Keep category navigation history scoped to the server/profile browse preference key.
 const lastLiveChannels = new Map<string, { id: string; limit: number; index?:number }>();
-function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favorite, playback, kind, prefKey, selected, initialCategory = '', deferPreview = false, returnFromFullscreen, notice, play, openDownloads, openCatchup }: Actions & {
-  kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; deferPreview?: boolean; returnFromFullscreen?: () => boolean; openCatchup: (channel: ServerItem) => void;
+function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favorite, playback, kind, prefKey, selected, initialCategory = '', deferPreview = false, back, notice, play, openDownloads, openCatchup }: Actions & {
+  kind: ServerKind; prefKey: string; selected?: ServerItem; initialCategory?: string; deferPreview?: boolean; openCatchup: (channel: ServerItem) => void;
 }) {
   const isMobile = useIsMobile();
   const isFavorite = useFavoriteState();
@@ -1737,7 +1737,6 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
     setFull(true);
   }
   function exitFullscreen() {
-    if (returnFromFullscreen?.()) return;
     restoring.current = true;
     setFull(false);
   }
@@ -2020,7 +2019,7 @@ function ServerBrowse({ api, grantId, revisions, retry, refreshTopic, open, favo
         </div>}
         {more && <BrowseLoadMarker shown={result.value?.length ?? 0} batchSize={catalogPageSize} busy={result.loading} loadMore={() => setLimit(value => value + catalogPageSize)} />}
       </section>
-      {live && <section className="live-preview" data-browse-pane="preview">{channel && previewEnabled ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{!previewEnabled ? 'Select a channel to preview.' : result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
+      {live && <section className="live-preview" data-browse-pane="preview">{channel && previewEnabled ? <LivePreviewPanel api={api} channel={channel} playback={playback} full={full} openFullscreen={button => enterFullscreen(channel, button)} exitFullscreen={exitFullscreen} back={selected ? back : undefined} cycle={(direction, preserveButton) => void cycle(direction, preserveButton)} revisions={revisions} retry={retry} capabilities={capabilities} notice={notice} openDownloads={openDownloads} openCatchup={openCatchup} favorite={favorite} /> : <Empty>{!previewEnabled ? 'Select a channel to preview.' : result.loading ? 'Loading channels…' : 'No channels available.'}</Empty>}</section>}
     </div>{infoItem && <CatalogTitleInformation item={infoItem} api={api} grantId={grantId} revision={revisions.catalog} close={() => setInfoItem(undefined)} />}
     {heldItem && (heldItem.kind !== 'live' ? <CatalogTitleMenu item={heldItem} grantId={grantId} api={api} revisions={revisions}
       transfers={!!capabilities.value?.transfers} play={play} favorite={favorite} refreshTopic={refreshTopic}
@@ -3595,10 +3594,11 @@ function ServerVideo({ onEnded, playback, selection, title, episode, subtitle, f
 
   function handleBack() {
     if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
-    if (live) live.exitFullscreen();
-    else back?.();
+    if (back) back();
+    else live?.exitFullscreen();
   }
-  useBackLayer(options || !!live?.full, () => {
+  // Route-backed playback lets the main Back handler traverse history.
+  useBackLayer(options || (!!live?.full && !back), () => {
     if (options) {
       setOptions(false);
       settingsButton.current?.focus({ preventScroll: true });

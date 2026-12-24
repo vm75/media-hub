@@ -189,6 +189,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   const { route, go, open, profile, favorite, download, state } = useSession();
   const { tools, category, setCategory, items: available, list, more } = useBrowse('Live TV');
   const selected = getMedia(route[1] ?? 'sky');
+  const routedPlayback = route[2] === 'play';
   const memoryKey = (name: string) => JSON.stringify([state.active, name]);
   const channel = available.find(item => item.id === route[1]) ?? available.find(item => item.id === mockLiveSelections.get(memoryKey(category))) ?? available[0] ?? selected;
   function cycleChannel(direction: -1 | 1) {
@@ -196,7 +197,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
     const next = available[(index + direction + available.length) % available.length];
     if (!next || next.id === channel.id) return;
     mockLiveSelections.set(memoryKey(category), next.id);
-    go(`live/${next.id}`, true);
+    go(`live/${next.id}${routedPlayback ? '/play' : ''}`, true);
   }
   function changeCategory(next: string) {
     if (next === category) return;
@@ -207,7 +208,8 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(false);
   const [captions, setCaptions] = useState(false);
-  const [full, setFull] = useState(false);
+  const [expanded, setFull] = useState(false);
+  const full = routedPlayback || expanded;
   const [actionChannel, setActionChannel] = useState<Media | null>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const restoring = useRef(false);
@@ -217,6 +219,7 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
   const browserFullscreen = useFullscreenState();
   function close() {
     if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
+    if (routedPlayback) { history.back(); return; }
     restoring.current = true;
     setFull(false);
   }
@@ -394,7 +397,7 @@ export function Player({ mode, onEnded }: { onEnded: () => void; mode: 'video' |
         title={item.title}
         episode={episode}
         subtitle={catchup ? <small className="accent"><MaterialIcon name="history" className="inline-icon" />CATCH-UP · {Number(route[3] ?? 5) === 5 ? 'Mon Dec 7' : dates[Number(route[3])]} · {times[index]}</small> : undefined}
-        headerRight={catchup ? <Button onClick={() => go(`live/${item.id}`)}>Go live</Button> : undefined}
+        headerRight={catchup ? <Button onClick={() => go(`live/${item.id}/play`)}>Go live</Button> : undefined}
         footerTitle={catchup ? title : undefined}
         surfaceColor={catchup ? item.color : '#3c263a'}
         playing={advancing}

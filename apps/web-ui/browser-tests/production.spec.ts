@@ -203,6 +203,46 @@ test('browser Back and Forward restore routes and catalog state without adding e
   await expect(page.getByRole('heading',{name:'Home',exact:true})).toBeVisible();
 });
 
+test('fullscreen live routes return to their source and can be reopened with Forward', async ({ page, request }) => {
+  await signIn(page, 'b'.repeat(64));
+  await expect(page.getByText('Server connected')).toBeVisible();
+
+  // Seed a qualifying live session without waiting for 30 seconds of playback.
+  const headers = { Authorization: 'Bearer ' + 'b'.repeat(64) };
+  const started = await request.post('/api/v1/playback', { headers, data: { kind: 'live', id: '1' } });
+  expect(started.ok()).toBe(true);
+  const { id } = await started.json();
+  const lease = '/api/v1/playback/' + id;
+  expect((await request.put(lease, { headers, data: { position: 0, duration: 0, played: 30 } })).ok()).toBe(true);
+  expect((await request.delete(lease, { headers })).ok()).toBe(true);
+
+  const card = page.getByRole('region', { name: 'Recently Opened Channels' }).getByRole('button', { name: 'News' });
+  const overlay = page.locator('.player-overlay');
+  await card.click();
+  await expect(page).toHaveURL(/#live-tv$/);
+  await expect(overlay.getByRole('heading')).toHaveText('News');
+  await overlay.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(page).toHaveURL(/#home$/);
+  await expect(card).toBeFocused();
+
+  await page.goForward();
+  await expect(overlay.getByRole('heading')).toHaveText('News');
+  await page.goBack();
+  await expect(page).toHaveURL(/#home$/);
+  await expect(card).toBeFocused();
+
+  await page.getByRole('link', { name: 'Search', exact: true }).click();
+  const search = page.getByRole('searchbox');
+  await search.fill('News');
+  const result = page.locator('.rows').getByRole('button', { name: /^News/ });
+  await result.click();
+  await expect(overlay.getByRole('heading')).toHaveText('News');
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/#search$/);
+  await expect(search).toHaveValue('News');
+  await expect(result).toBeFocused();
+});
+
 test('live preview expands and returns to the focused row with the same lease', async ({ page, browser, request }) => {
   // Recent Chrome versions advertise native HLS. Exercise that capability
   // even on Chromium builds where native HLS is not available.
