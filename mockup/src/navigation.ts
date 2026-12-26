@@ -84,6 +84,7 @@ function directionalTarget(active: HTMLElement, candidates: HTMLElement[], [dx, 
 
 // Keep repeated vertical movement inside the current collection.
 function verticalCollection(active: HTMLElement) {
+  if (active.hasAttribute('data-catchup-refresh')) return { scope: active, items: [active] };
   const catchChannels = active.closest('.catch-channels');
   if (catchChannels) {
     // Header controls are single-tap exits, never part of a held scroll.
@@ -326,18 +327,25 @@ export function useDirectionalFocus() {
           const dates = result.querySelector('.dates');
           const channels = controls(category).filter(item => item.matches('.row-main'));
           const selectedChannel = channels.find(item => item.getAttribute('aria-pressed') === 'true') ?? channels[0];
-          const refresh = category.querySelector<HTMLElement>('[data-list-config]');
+          const back = top?.querySelector<HTMLElement>('[aria-label="Back"]');
+          const refresh = top?.querySelector<HTMLElement>('[data-catchup-refresh]');
           const programs = controls(result).filter(item => item.matches('.program'));
           const firstRecording = programs[0];
           const rows = [...result.querySelectorAll('.catchup-program')];
           if (toolbar && toolbar === top) {
-            const origin = toolbarOrigins.get(toolbar);
-            return move(vertical > 0 ? (origin?.isConnected ? origin : refresh ?? selectedChannel) : undefined);
-          }
-          if (active === refresh) {
-            if (vertical > 0) return move(channels[0]);
-            if (vertical < 0) return enterToolbar();
-            return move(horizontal < 0 ? sidebarEntry : undefined);
+            if (horizontal) {
+              const items = controls(toolbar).filter(item => item === active || item.getAttribute('aria-disabled') !== 'true');
+              return move(items[items.indexOf(active) + horizontal]);
+            }
+            if (vertical < 0 && active === refresh) {
+              toolbarOrigins.set(toolbar, active);
+              return move(back);
+            }
+            if (vertical > 0) {
+              const origin = toolbarOrigins.get(active === refresh ? active : toolbar);
+              return move(origin?.isConnected && origin !== active ? origin : selectedChannel ?? controls(category)[0]);
+            }
+            return move();
           }
           if (category.contains(active)) {
             if (horizontal < 0) return move(sidebarEntry);
@@ -350,7 +358,11 @@ export function useDirectionalFocus() {
             }
             const rowControl = active.closest('.row')?.querySelector<HTMLElement>('.row-main');
             const index = rowControl ? channels.indexOf(rowControl) : -1;
-            if (index === 0 && vertical < 0) return move(refresh);
+            if (index === 0 && vertical < 0 && refresh) {
+              toolbarOrigins.set(refresh, active);
+              toolbarOrigins.set(top!, active);
+              return move(refresh);
+            }
             return move(index >= 0 ? channels[index + vertical] : undefined);
           }
           if (dates && toolbar === dates) {
@@ -358,7 +370,10 @@ export function useDirectionalFocus() {
               const buttons = controls(dates);
               return move(buttons[buttons.indexOf(active) + horizontal]);
             }
-            if (vertical < 0) return enterToolbar();
+            if (vertical < 0 && top) {
+              toolbarOrigins.set(top, active);
+              return move(back);
+            }
             if (result.getAttribute('aria-busy') === 'true' || !firstRecording) return move();
             const origin = toolbarOrigins.get(dates);
             return move(origin?.isConnected && origin.closest('.catchup-program') ? origin : firstRecording);

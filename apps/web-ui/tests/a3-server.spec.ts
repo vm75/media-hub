@@ -19,6 +19,7 @@ test.beforeEach(async ({ page }) => {
     let holdWatched = false;
     let watchedMovie = localStorage.getItem('test-watched-titles') === '1';
     let liveHistoryCleared = false;
+    const catchupFavorites = new Set<string>();
     let passwordConfigured = false;
     let parentalPin = '', adultUnlocked = false;
     const mockPortals: any[] = [{
@@ -113,7 +114,8 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready', version: localStorage.getItem('test-server-version') === 'legacy' ? undefined : localStorage.getItem('test-server-version') ?? '1.2.3' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!localStorage.getItem('test-live-window') };
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!(localStorage.getItem('test-live-window') || localStorage.getItem('test-catchup-window')),
+        catchup_tools: !localStorage.getItem('test-legacy-catchup') };
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -313,7 +315,30 @@ test.beforeEach(async ({ page }) => {
       else if (path === 'catalog/items' && localStorage.getItem('test-compact-catalog')) {
         data={items:request.body.ids.map((id:string)=>({...movie(),id,title:'Compact movie '+id.slice(1).padStart(4,'0')}))};
       }
-      else if ((path==='catalog'||path==='catchup/channels') && url.searchParams.get('window')==='true' && localStorage.getItem('test-live-window')){
+      else if (path === 'catchup/channels' && url.searchParams.get('window') === 'true') {
+        const q = url.searchParams.get('q')?.trim().toLowerCase() ?? '';
+        const sort = url.searchParams.get('sort') ?? 'channel_number';
+        const pin = url.searchParams.get('pin_favorites') !== 'false';
+        const rows = Array.from({length:1200}, (_, index) => {
+          const id = 'l' + (index + 1);
+          return {...channel, id, title:'Window channel ' + String(index).padStart(4, '0'),
+            channel_number:index + 1, catchup:true, favorite:catchupFavorites.has(id)};
+        }).filter(item => item.title.toLowerCase().includes(q));
+        rows.sort((a, b) => (pin ? Number(b.favorite) - Number(a.favorite) : 0)
+          || (sort.endsWith('_desc') ? b.channel_number - a.channel_number : a.channel_number - b.channel_number));
+        const rank = rows.findIndex(item => item.id === url.searchParams.get('anchor'));
+        const offset = rank < 0 ? Number(url.searchParams.get('offset')) : Math.floor(rank / 100) * 100;
+        const revision = JSON.stringify([q, sort, pin, [...catchupFavorites]]);
+        const previous = url.searchParams.get('revision');
+        const conflicts = Number(localStorage.getItem('test-catchup-conflicts') ?? 0);
+        if (previous && (previous !== revision || conflicts)) {
+          if (conflicts) localStorage.setItem('test-catchup-conflicts', String(conflicts - 1));
+          reply({status:409,data:{error:{code:'catalog_revision_changed'}}}); return;
+        }
+        data = {total:rows.length, revision, limit:100, offset, anchor:rank < 0 ? null : rank, items:rows.slice(offset, offset + 100)};
+        if (q === '0001') { w.a3Test.releaseOldCatchup = () => reply({status,data}); return; }
+      }
+      else if (path==='catalog' && url.searchParams.get('window')==='true' && localStorage.getItem('test-live-window')){
         const offset=Number(url.searchParams.get('offset')||0);
         data={total:1200,revision:'c'.repeat(64),limit:100,offset,items:Array.from({length:Math.min(100,1200-offset)},(_,j)=>({...channel,id:'l'+(offset+j+1),title:'Window channel '+String(offset+j).padStart(4,'0'),channel_number:offset+j+1,catchup:true}))};
       }
@@ -324,7 +349,8 @@ test.beforeEach(async ({ page }) => {
         if (favorite) { setTimeout(() => reply({ status, data }), 500); return; }
       }
       else if (path === 'catalog') {
-        const items = [kind === 'movie' ? movie() : kind === 'series' ? series : channel];
+        const items = [kind === 'movie' ? movie() : kind === 'series' ? series
+          : localStorage.getItem('test-catchup-window') ? {...channel, id:'l205', title:'Window channel 0204', catchup:true} : channel];
         if (kind === 'live' && localStorage.getItem('test-second-catchup-channel')) {
           items.push({ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248, catchup: true });
         }
@@ -417,7 +443,7 @@ test.beforeEach(async ({ page }) => {
       }
       else if (path === 'catchup/channels') {
         const items = [channel, ...(localStorage.getItem('test-second-catchup-channel') ? [{ ...channel, id: 'l2', title: 'Second archived channel', channel_number: 248, catchup: true }] : [])];
-        data = { items: items.filter(item => item.catchup) };
+        data = { items: items.filter(item => item.catchup && item.title.toLowerCase().includes(url.searchParams.get('q')?.toLowerCase() ?? '')) };
       }
       else if (path === 'catchup/refresh') {
         if (request.method === 'POST' && !archiveScanRunning) {
@@ -461,7 +487,13 @@ test.beforeEach(async ({ page }) => {
           : null;
       }
       else if (path === 'favorites') {
-        if (request.method === 'PUT') { favorite = request.body.value; data = { updated: true }; }
+        if (request.method === 'PUT') {
+          if (request.body.kind === 'live' && localStorage.getItem('test-catchup-window')) {
+            if (request.body.value) catchupFavorites.add(request.body.id);
+            else catchupFavorites.delete(request.body.id);
+          } else favorite = request.body.value;
+          data = { updated: true };
+        }
         else if (localStorage.getItem('test-cycle-favorites')) {
           const second = { ...channel, id: 'l2', title: 'Second favourite channel', channel_number: 248 };
           data = url.searchParams.get('sort') === 'channel_number_desc' ? [second, channel] : [channel, second];
@@ -2109,6 +2141,14 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   const activeDate = dates.getByRole('button', { pressed: true });
   const originalDate = await activeDate.innerText();
   const back = page.getByRole('button', { name: 'Back', exact: true });
+  const toolbar = page.getByRole('group', { name: 'Browse actions' });
+  const gaps = await toolbar.evaluate(group => {
+    const tools = group.parentElement!.getBoundingClientRect();
+    const actions = group.getBoundingClientRect();
+    return { left: actions.left - tools.left, right: tools.right - actions.right };
+  });
+  expect(gaps.left).toBeGreaterThan(gaps.right);
+  expect(Math.abs(gaps.right)).toBeLessThanOrEqual(1);
   await expect(launchedChannel).toBeFocused();
   await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowLeft');
@@ -2141,7 +2181,7 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(watch).toBeVisible();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
-  for (const direction of ['Left', 'Right', 'Up']) {
+  for (const direction of ['Left', 'Up']) {
     await page.keyboard.press(`Arrow${direction}`);
     await expect(back).toBeFocused();
   }
@@ -2163,6 +2203,15 @@ test('Catch-up follows the channel, recordings, dates and Back focus paths', asy
   await expect(firstChannel).toBeFocused();
   await page.keyboard.press('ArrowUp');
   const refresh = page.getByRole('button', {name:'Refresh selected catch-up guide', exact:true});
+  await expect(refresh).toBeFocused();
+  const sort = page.getByRole('button', { name: /^Sort:/ });
+  await page.keyboard.press('ArrowRight');
+  await expect(sort).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('dialog', { name: 'Sort titles' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(sort).toBeFocused();
+  await page.keyboard.press('ArrowLeft');
   await expect(refresh).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
@@ -2428,7 +2477,7 @@ test('category keyboard focus stays inside the scrollport', async ({ page }) => 
 });
 
 
-test('manual catch-up refresh only requests the selected channel and date', async ({page}) => {
+test('manual Catch-up refresh only requests the selected channel and date', async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('test-empty-catchup', '1');
     localStorage.setItem('test-second-catchup-channel', '1');
@@ -2443,10 +2492,12 @@ test('manual catch-up refresh only requests the selected channel and date', asyn
   const refresh = page.getByRole('button', {name:'Refresh selected catch-up guide', exact:true});
   await refresh.click();
   await expect(refresh).toHaveAttribute('aria-busy','true');
+  await refresh.evaluate(button => (button as HTMLButtonElement).click());
   await expect(page.getByRole('button',{name:'Watch Refreshed recording',exact:true})).toBeVisible();
   await expect(refresh).toBeFocused();
   const result = await requests();
   expect(result).toHaveLength(2);
+  expect(await page.evaluate(() => (window as any).a3Test.requests.some((r: any) => r.path?.startsWith('/api/v1/catchup/refresh')))).toBe(false);
   const first = new URL(initial[0], 'https://example.test');
   const forced = new URL(result[1], 'https://example.test');
   expect(forced.searchParams.get('id')).toBe(first.searchParams.get('id'));
@@ -2454,7 +2505,7 @@ test('manual catch-up refresh only requests the selected channel and date', asyn
   expect(forced.searchParams.get('force')).toBe('true');
   await expect(page.locator('.catch-channels').getByText('Second archived channel',{exact:true})).toBeVisible();
 });
-test('failed archive refresh preserves advertised availability', async ({page}) => {
+test('failed Catch-up refresh preserves advertised availability', async ({page}) => {
   await page.addInitScript(() => {
     localStorage.setItem('test-empty-catchup','1');
     localStorage.setItem('test-failed-catchup','1');
@@ -2503,7 +2554,7 @@ test('Catch-up refuses entry to dates or recordings while the selected channel i
   await page.keyboard.up('ArrowUp');
   await expect(first).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(channels.getByRole('button',{name:'Refresh selected catch-up guide',exact:true})).toBeFocused();
+  await expect(page.getByRole('button',{name:'Refresh selected catch-up guide',exact:true})).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(page.getByRole('button',{name:'Back',exact:true})).toBeFocused();
 });
@@ -2594,7 +2645,7 @@ test('Back cancels the pending metadata read by request ID', async ({ page }) =>
   await expect(page.getByRole('button', { name: 'Authorized test movie', exact: true })).toBeVisible();
 });
 
-test('changing channel cancels manual catch-up refresh and ignores the previous failure', async ({ page }) => {
+test('changing channel cancels manual Catch-up refresh and ignores the previous failure', async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('test-second-catchup-channel', '1');
     localStorage.setItem('test-held-catchup', '1');
@@ -3012,7 +3063,7 @@ test('oversized catalog jumps directly to final rich window and keeps bounded DO
 });
 
 
-test('large live and catch-up channel lists jump directly to the final window',async({page})=>{
+test('large live and Catch-up channel lists jump directly to the final window',async({page})=>{
   await page.addInitScript(()=>localStorage.setItem('test-live-window','1'));
   await page.goto('/');
   for(const view of ['Live TV','Catch-up']) await test.step(view,async()=>{
@@ -3032,6 +3083,82 @@ test('large live and catch-up channel lists jump directly to the final window',a
     await page.keyboard.press('Home');
     await expect(first).toBeFocused();
   });
+});
+
+test('Catch-up anchors, filters across windows and restores moved favourites', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-catchup-window', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  const liveSort = page.getByRole('button', { name: /^Sort:/ });
+  await expect(liveSort).toHaveAccessibleName('Sort: Recently played');
+  await page.getByRole('button', { name: 'Catch-up', exact: true }).click();
+  const row = page.locator('button[data-focus-id="catchup:l205"]');
+  await expect(row).toHaveAttribute('aria-pressed', 'true');
+  await expect(row.locator('xpath=ancestor::*[@data-catalog-index]')).toHaveAttribute('data-catalog-index', '204');
+  const requests = () => page.evaluate(() => (window as any).a3Test.requests.filter((r: any) => r.path?.startsWith('/api/v1/catchup/channels')).map((r: any) => r.path));
+  expect(await requests()).toEqual([expect.stringContaining('anchor=l205')]);
+  const previousDay = page.getByRole('button', { name:'Previous day', exact:true });
+  await previousDay.click();
+  const date = await page.locator('.dates button[aria-pressed="true"]').innerText();
+  const heart = page.getByRole('button', { name: /^(Add|Remove) Window channel 0204/ });
+  await heart.click();
+  await expect(row.locator('xpath=ancestor::*[@data-catalog-index]')).toHaveAttribute('data-catalog-index', '0');
+  await expect(heart).toBeFocused();
+  await expect(page.locator('.dates button[aria-pressed="true"]')).toHaveText(date);
+  await page.evaluate(() => localStorage.setItem('hold-write', 'favorites'));
+  await heart.click();
+  await expect(heart).toHaveAttribute('aria-pressed', 'false');
+  await page.evaluate(() => (window as any).a3Test.rejectWrite());
+  await expect(heart).toHaveAttribute('aria-pressed', 'true');
+  await expect(row.locator('xpath=ancestor::*[@data-catalog-index]')).toHaveAttribute('data-catalog-index', '0');
+  const filterButton = page.getByRole('button', { name: 'Filter channels', exact: true });
+  await filterButton.click();
+  const box = page.getByRole('searchbox', { name: 'Filter channels' });
+  await expect(box).toBeFocused();
+  await box.fill('0001');
+  await expect.poll(requests).toContainEqual(expect.stringContaining('q=0001'));
+  await box.fill('1199');
+  const last = page.getByRole('button', { name: /^Window channel 1199/ });
+  await expect(last).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.dates button[aria-pressed="true"]')).toHaveText('Today');
+  await page.evaluate(() => (window as any).a3Test.releaseOldCatchup());
+  await expect(last).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: /^Window channel 0001/ })).toHaveCount(0);
+  await box.fill('no matches');
+  await expect(page.getByText('No matching catch-up channels')).toBeVisible();
+  await expect(page.locator('.guide h2')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Clear search' }).click();
+  await expect(last).toHaveAttribute('aria-pressed', 'true');
+  await expect(filterButton).toBeFocused();
+  await page.getByRole('button', { name: 'Pin favourites' }).click();
+  await expect.poll(requests).toContainEqual(expect.stringContaining('pin_favorites=false'));
+  await page.getByRole('button', { name: /^Sort:/ }).click();
+  await page.getByRole('button', { name: 'Channel number (descending)' }).click();
+  await expect(last.locator('xpath=ancestor::*[@data-catalog-index]')).toHaveAttribute('data-catalog-index', '0');
+  await page.evaluate(() => localStorage.setItem('test-catchup-conflicts', '2'));
+  const beforeConflict = (await requests()).length;
+  await last.focus();
+  await page.keyboard.press('End');
+  await expect.poll(async () => (await requests()).slice(beforeConflict)).toContainEqual(expect.stringContaining('anchor=l1200'));
+  await expect(last).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(page.locator('.catch-channels').getByRole('alert')).toContainText('Catch-up channels changed while loading.');
+  await expect(last).toHaveCount(0);
+  await page.getByRole('button', { name:'Retry', exact:true }).click();
+  await expect(last).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('link', { name: 'Live TV', exact: true }).click();
+  await expect(liveSort).toHaveAccessibleName('Sort: Recently played');
+});
+
+test('Catch-up retains Back and Refresh on older servers', async ({page}) => {
+  await page.addInitScript(() => localStorage.setItem('test-legacy-catchup', '1'));
+  await page.goto('/');
+  await page.getByRole('link', { name:'Catch-up', exact:true }).click();
+  const heading = page.locator('.page-catch-up .heading');
+  await expect(heading.getByRole('button')).toHaveCount(2);
+  await expect(heading.getByRole('button', { name:'Refresh selected catch-up guide' })).toBeEnabled();
+  await expect.poll(() => page.evaluate(() => (window as any).a3Test.requests.filter((r: any) =>
+    r.path?.startsWith('/api/v1/catchup/channels')).map((r: any) => r.path))).toEqual(['/api/v1/catchup/channels']);
 });
 
 test('resync keeps the current title only for the same provider generation', async ({page}) => {

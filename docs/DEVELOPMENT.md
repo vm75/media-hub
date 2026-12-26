@@ -94,6 +94,8 @@ The visual suite captures 22 screens and five dialogs at 1440 × 810, compares f
 
 ## Regression and testing
 
+For Catch-up toolbar changes, run `cargo test --locked -p media-hub-library -p media-hub-server catchup` and add `--grep 'Catch-up'` to the shared UI, mockup and production Chromium Playwright commands. Build the server and browser bundle before the production run. Use `MEDIA_HUB_BROWSER_TEST_FORMAT=mp4` for the focused Chromium fixture.
+
 ```sh
 npm --prefix apps/web-ui ci
 npm --prefix apps/web-ui exec playwright -- install chromium firefox

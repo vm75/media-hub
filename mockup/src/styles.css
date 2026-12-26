@@ -945,9 +945,7 @@ html.tv:not(.browser-client) .shell .browse-layout > section[data-browse-pane="r
   html:not(.tv) .shell .browse-layout > section[data-browse-pane="results"]::-webkit-scrollbar { display: block; width: 8px; }
 }
 
-.catchup-list-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.catchup-list-header h3 { margin: 0; }
-.catchup-list-header .icon-button { flex: none; color: var(--accent); }
+.catch-channels > h3 { margin: 0; }
 .catchup-refresh-spinning { animation: catchup-spin 1s linear infinite; }
 @keyframes catchup-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .catchup-refresh-spinning { animation: none; } }

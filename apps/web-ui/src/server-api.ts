@@ -23,6 +23,7 @@ export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
+export type CatchupOptions = { q?: string; sort?: BrowseOrder; pin_favorites?: boolean };
 export type CatalogWindow = {items:ServerItem[];total:number;revision:string;limit:number;offset?:number;anchor?:number|null};
 export type CatalogCounts = { all: number; favorites: number; categories: Record<string, number> };
 export type Portal = {
@@ -165,7 +166,7 @@ export class ServerApi {
     const affected = topic === 'youtube' ? ['youtube/queue']
       : topic === 'archive-guide' ? ['catchup']
       : topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'catalog/index', 'search', 'watch', 'history', 'catchup/channels', 'series']
-      : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'catalog/index', 'search', 'favorites']
+      : topic === 'watch' ? ['history', 'watch', 'series', 'catalog', 'catalog/index', 'search', 'favorites', 'catchup/channels']
       : topic === 'series' ? ['series', 'history', 'catalog', 'watch', 'search']
       : topic === 'catchup' ? ['catalog', 'catalog/index', 'search', 'favorites', 'history', 'watch', 'catchup/channels']
       : topic === 'catalog' ? ['categories', 'counts', 'catalog', 'catalog/index', 'search', 'favorites', 'history', 'watch', 'series', 'catchup/channels']
@@ -181,7 +182,7 @@ export class ServerApi {
         if (scope.category && name === 'categories') continue;
         if (name === 'catchup/channels' && scope.kind !== 'live') continue;
       }
-      if (name === 'catalog/index' && topic === 'watch' && !path.includes('sort=recent_')) continue;
+      if ((name === 'catalog/index' || name === 'catchup/channels') && topic === 'watch' && !path.includes('sort=recent_')) continue;
       if (name === 'catalog/index' && topic === 'favorites' && path.includes('pin_favorites=false')) continue;
       if (item && (topic === 'watch' || topic === 'favorites' || topic === 'series')) {
         const query = new URLSearchParams(path.split('?')[1]);
@@ -443,10 +444,15 @@ export class ServerApi {
     const path = endpoint(name, name === 'epg' ? { ...query, force: false } : query);
     return this.read<T>(path, signal, force ? endpoint(name, { ...query, force: true }) : undefined);
   }
-  catchupWindow(offset:number,revision?:string,signal?:AbortSignal,anchor?:string){
-    return this.request<CatalogWindow>('GET',endpoint('catchup/channels',{window:true,offset,limit:100,...(revision&&{revision}),...(anchor&&{anchor})}),undefined,undefined,signal);
+  catchupWindow(options: CatchupOptions & { offset: number; revision?: string; anchor?: string }, signal?: AbortSignal) {
+    const { revision, anchor, ...query } = options;
+    return this.request<CatalogWindow>('GET', endpoint('catchup/channels', {
+      window: true, limit: 100, ...query, ...(revision && { revision }), ...(anchor && { anchor }),
+    }), undefined, undefined, signal);
   }
-  catchupChannels() { return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels')); }
+  catchupChannels(options: CatchupOptions = {}, signal?: AbortSignal) {
+    return this.call<{items: ServerItem[]}>('GET', endpoint('catchup/channels', Object.keys(options).length ? options : undefined), undefined, undefined, signal);
+  }
   catchupRefreshStatus() { return this.call<{running: boolean}>('GET', endpoint('catchup/refresh')); }
   refreshCatchup() { return this.call<{running: boolean}>('POST', endpoint('catchup/refresh'), {}); }
   transfers() { return this.call<{items: Transfer[]}>('GET', endpoint('transfers')); }

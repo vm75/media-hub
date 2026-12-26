@@ -284,7 +284,7 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
-    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "result_windows":true, "catchup_window":true, "scoped_catalog_sync": true,
+    Ok(Json(json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "result_windows":true, "catchup_window":true, "catchup_tools":true, "scoped_catalog_sync": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled})))
 }
 

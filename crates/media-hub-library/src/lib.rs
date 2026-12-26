@@ -126,6 +126,16 @@ pub struct BrowseOrder {
     pub fallback: BrowseSort,
     pub recent: bool,
 }
+pub struct CatchupOptions<'a> {
+    pub query: &'a str,
+    pub order: BrowseOrder,
+    pub pin_favorites: bool,
+}
+impl Default for CatchupOptions<'_> {
+    fn default() -> Self {
+        Self { query: "", order: BrowseSort::ChannelNumber.into(), pin_favorites: true }
+    }
+}
 impl From<BrowseSort> for BrowseOrder {
     fn from(fallback: BrowseSort) -> Self { Self { fallback, recent: false } }
 }
@@ -835,11 +845,13 @@ impl Library {
 
     /// Read a catch-up page without materializing rich rows for the full live catalog.
     pub fn server_catchup_window(&self, profile:i64, scope:&str, offset:usize, limit:usize,
-        anchor:Option<&str>) -> Result<(Vec<Entry>,usize,String,usize,Option<usize>)> {
+        anchor:Option<&str>, options:CatchupOptions<'_>) -> Result<(Vec<Entry>,usize,String,usize,Option<usize>)> {
         let before:i64=self.db.query_row("PRAGMA data_version",[],|r|r.get(0))?;
         let tx=self.db.unchecked_transaction()?;
         let data_version:i64=tx.query_row("PRAGMA data_version",[],|r|r.get(0))?;
-        let key=serde_json::json!([profile,scope,self.adult_locked]).to_string();
+        let filter=options.query.trim().to_lowercase();
+        let key=serde_json::json!([profile,scope,self.adult_locked,filter,
+            format!("{:?}",options.order.fallback),options.order.recent,options.pin_favorites]).to_string();
         let cached=self.catchup_projections.as_ref().and_then(|cache|{
             let mut cache=cache.borrow_mut();
             cache.retain(|(version,_,_)|*version==data_version);
@@ -852,7 +864,12 @@ impl Library {
             // Match the provider's flag semantics; absent/null flags are false.
             // Duration is parsed as an unsigned integer rather than SQLite's
             // permissive CAST (which would accept e.g. "3days").
-            let sql=format!("SELECT m.rowid,m.id,m.title,
+            let (played, join, recency)=options.order.recency(Some("live"), "?1")?;
+            let prefix=if played.is_empty() { String::new() } else { format!("WITH {}",played.trim_end_matches(',')) };
+            let pin=if options.pin_favorites { "(f.id IS NOT NULL) DESC," } else { "" };
+            let recent=if options.order.recent { format!("{recency} DESC,") } else { String::new() };
+            let order=options.order.fallback.order("m.","m.added",CHANNEL_NUMBER,&format!("({CHANNEL_NUMBER}) IS NULL"));
+            let sql=format!("{prefix} SELECT m.rowid,m.id,m.title,
                 CASE WHEN json_valid(m.raw) THEN COALESCE(
                     lower(CAST(json_extract(m.raw,'$.archive') AS TEXT)) IN ('1','true') OR
                     lower(CAST(json_extract(m.raw,'$.enable_tv_archive') AS TEXT)) IN ('1','true') OR
@@ -864,10 +881,11 @@ impl Library {
                 (f.id IS NOT NULL),{CHANNEL_NUMBER}
                 FROM profiles p JOIN media m ON m.account=p.account AND m.kind='live'
                 LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+                {join}
                 WHERE p.id=?1 AND {adult} AND EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account
                     AND c.kind=m.kind AND c.id=m.id AND {membership})
                 AND NOT EXISTS(SELECT 1 FROM archive_availability a WHERE a.scope=?2 AND a.channel=m.id AND a.available=0)
-                ORDER BY (f.id IS NOT NULL) DESC,({CHANNEL_NUMBER}) IS NULL,{CHANNEL_NUMBER},m.id");
+                ORDER BY {pin}{recent}{order}");
             let mut stmt=tx.prepare_cached(&sql)?;
             let mut records=stmt.query(params![profile,scope])?;
             let mut rows=Vec::new();
@@ -878,10 +896,12 @@ impl Library {
                 let advertised:bool=r.get(3)?;
                 let duration:Option<String>=r.get(4)?;
                 if !advertised && !duration.as_deref().and_then(|v|v.parse::<u64>().ok()).is_some_and(|v|v>0) {continue;}
-                let row=CatchupRow{rowid:r.get(0)?,id:r.get(1)?,title:r.get(2)?,favorite:r.get(5)?,channel_number:r.get(6)?};
+                let title:String=r.get(2)?;
+                if !filter.is_empty() && !title.to_lowercase().contains(&filter) {continue;}
+                let row=CatchupRow{rowid:r.get(0)?,id:r.get(1)?,title,favorite:r.get(5)?,channel_number:r.get(6)?};
                 hash_field(&mut digest,row.id.as_bytes());
                 hash_field(&mut digest,row.title.as_bytes());
-                digest.update([u8::from(row.favorite)]);
+                digest.update([u8::from(row.favorite),u8::from(row.channel_number.is_some())]);
                 digest.update(row.channel_number.unwrap_or(0).to_le_bytes());
                 rows.push(row);
             }
@@ -1467,33 +1487,75 @@ mod tests {
     }
 
     #[test]
+    fn catchup_window_orders_and_filters_the_eligible_projection() {
+        let mut db = Library::memory().unwrap();
+        let profile = db.profile("account", "Default").unwrap();
+        db.category("account", "live", "news", "News").unwrap();
+        let rows = [
+            ("a", "News 10", Some(10)), ("b", "News 2", Some(2)),
+            ("c", "Arts", None), ("d", "Kids 5", Some(5)),
+        ].map(|(id, title, number)| Item {
+            id: id.into(), kind: "live".into(), parent: None, title: title.into(),
+            raw: serde_json::json!({"archive":true,"number":number}).to_string(), added: None,
+        });
+        db.merge_category("account", "live", "news", &rows, true).unwrap();
+        for id in ["b", "c"] { db.favorite(profile, "live", id, true).unwrap(); }
+        for id in ["a", "d"] {
+            let session = db.begin_session(profile, "live", id, id).unwrap();
+            db.checkpoint_session(session, 0, 0, 5, false, true).unwrap();
+        }
+        for (query, order, pin_favorites, expected) in [
+            ("", BrowseSort::ChannelNumber.into(), true, "bcda"),
+            ("", BrowseSort::ChannelNumberDescending.into(), false, "adbc"),
+            ("", BrowseOrder { fallback: BrowseSort::ChannelNumber, recent: true }, false, "dabc"),
+            (" NEWS ", BrowseSort::ChannelNumber.into(), true, "ba"),
+        ] {
+            let mut revision = None;
+            for (rank, id) in expected.chars().enumerate() {
+                let id = id.to_string();
+                let (page, total, digest, offset, anchor) = db.server_catchup_window(
+                    profile, "scope", 0, 1, Some(&id), CatchupOptions { query, order, pin_favorites },
+                ).unwrap();
+                assert_eq!((total, offset, anchor), (expected.len(), rank, Some(rank)));
+                assert_eq!(page[0].item.id, id);
+                assert_eq!(revision.get_or_insert(digest.clone()), &digest);
+            }
+        }
+        let (_, total, _, offset, anchor) = db.server_catchup_window(
+            profile, "scope", 1, 1, Some("missing"), CatchupOptions::default(),
+        ).unwrap();
+        assert_eq!((total, offset, anchor), (4, 1, None));
+    }
+
+    #[test]
     fn catchup_window_filters_visibility_before_paging_and_hydrates_only_page() {
         let mut db=Library::memory().unwrap();
         let profile=db.profile("account","Default").unwrap();
         db.category("account","live","news","News").unwrap();
         db.category("account","live","adult","Adult").unwrap();
         let rows=(1..=3).map(|n|Item{id:n.to_string(),kind:"live".into(),parent:None,
-            title:format!("Channel {n}"),raw:serde_json::json!({"archive":n!=3,"number":n,"censored":n==2}).to_string(),added:None}).collect::<Vec<_>>();
+            title:format!("Channel {n}"),raw:serde_json::json!({"archive":true,"number":n,"censored":n==2}).to_string(),added:None}).collect::<Vec<_>>();
         db.merge_category("account","live","news",&rows,true).unwrap();
-        db.merge_category("account","live","adult",&[],true).unwrap();
+        let excluded=Item{id:"hidden".into(),..rows[0].clone()};
+        db.merge_category("account","live","adult",&[excluded],true).unwrap();
         db.exclude(profile,"live","adult",true).unwrap();
         db.set_archive_availability("scope","3",false).unwrap();
         let extra=[("4","{}"),("5",r#"{"archive":false}"#),("6",r#"{"tv_archive_duration":"3days"}"#),("7",r#"{"archive":null}"#),("8",r#"{"tv_archive_duration":"2"}"#),("9",r#"{"archive":"TRUE"}"#)];
         let mut all=rows.clone();
         all.extend(extra.into_iter().map(|(id,raw)|Item{id:id.into(),kind:"live".into(),parent:None,title:id.into(),raw:raw.into(),added:None}));
         db.merge_category("account","live","news",&all,true).unwrap();
-        let locked=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        let locked=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None,CatchupOptions::default())).unwrap();
         assert_eq!(locked.1,3);
         assert_eq!(locked.0[0].item.id,"1");
-        let unlocked=db.with_parental_lock(false,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        let unlocked=db.with_parental_lock(false,|db|db.server_catchup_window(profile,"scope",0,1,None,CatchupOptions::default())).unwrap();
         assert_eq!(unlocked.1,4);
-        let all=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,10,None)).unwrap();
+        let all=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,10,None,CatchupOptions::default())).unwrap();
         assert_eq!(all.0.iter().map(|r|r.item.id.as_str()).collect::<Vec<_>>(),vec!["1","8","9"]);
         db.category("account","movie","other","Other").unwrap();
-        let unchanged=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        let unchanged=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None,CatchupOptions::default())).unwrap();
         assert_eq!(locked.2,unchanged.2);
         db.set_archive_availability("scope","8",false).unwrap();
-        let changed=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None)).unwrap();
+        let changed=db.with_parental_lock(true,|db|db.server_catchup_window(profile,"scope",0,1,None,CatchupOptions::default())).unwrap();
         assert_ne!(locked.2,changed.2);
         assert_eq!(unlocked.0.len(),1);
     }

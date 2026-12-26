@@ -4,7 +4,7 @@ import type { EpisodePreview } from './ui';
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, Info, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, SkipBack, SkipForward, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type BaseSort, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type ArchiveGuide, type BaseSort, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
@@ -872,7 +872,7 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     case 'YouTube': content = <ServerYouTube launch={launch} key={entry} initialChannel={route.youtubeChannel} initialVideoId={route.youtubeVideoId} api={api} grant={grant} bridge={bridge} revision={revisions.youtube} prefKey={`media-hub-browse:${prefScope}:youtube`} settings={() => go({ page: 'Settings', settingsTab: 'YouTube' })} />; break;
     case 'Live TV': case 'Movies': case 'TV Shows': content = <ServerBrowse key={JSON.stringify([route.page,prefScope,revisions.parental,revisions.portals])} {...action} kind={kinds[route.page]} prefKey={`media-hub-browse:${prefScope}:${kinds[route.page]}`} selected={route.item} initialCategory={route.liveCategory} deferPreview={directionalRoute.current}
       openCatchup={channel => go({ page: 'Catch-up', item: channel })} />; break;
-    case 'Catch-up': content = <ServerCatchup key={JSON.stringify([prefScope,revisions.parental,revisions.portals])} {...action} initialChannel={route.item} />; break;
+    case 'Catch-up': content = <ServerCatchup key={JSON.stringify([prefScope,revisions.parental,revisions.portals])} {...action} initialChannel={route.item} prefKey={`media-hub-browse:${prefScope}:catchup`} />; break;
     case 'Details': content = route.item && <ServerDetails key={`${itemKey(route.item.kind, route.item.id)}:${route.targetEpisode ? `${route.targetEpisode.season}:${route.targetEpisode.episode}` : ''}`} {...action} item={route.item} initialEpisode={route.targetEpisode} episodeOrderKey={`media-hub-episode-order:${prefScope}`} />; break;
     case 'Player': content = route.item && route.selection && <ServerVideo onEnded={selection => {
       if (selection.kind === 'series') completed(selection);
@@ -1415,19 +1415,21 @@ function WindowedRows<T>({items,identify,render,pitch=72,initialId}: {
 }
 
 // The compact index owns logical order; only viewport cards are hydrated.
-function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, onHold, onInfo, retry, seed, remoteQuery, windowLoader, renderItem, initialOffset=0, scopeName, onWindowItems, rowPitch=72 }: {
+function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFavorites, revision, grantId, open, favorite, onHold, onInfo, retry, seed, remoteQuery, windowLoader, renderItem, initialOffset=0, scopeName, initialPage, onStaleWindow, onWindowItems, rowPitch=72 }: {
   index: CatalogIndex; titles: CatalogTitle[]; list: boolean; kind: ServerKind; api: ServerApi; category: string;
   sort: BrowseOrder; pinFavorites: boolean; revision: number; grantId: string; open: (item: ServerItem) => void;
   onHold?: (item: ServerItem) => void; onInfo?: (item: ServerItem) => void; favorite: (item: ServerItem) => void; retry: () => void; seed?: ServerItem[]; remoteQuery?:string;
   windowLoader?:(offset:number,token:string|undefined,signal:AbortSignal)=>Promise<CatalogWindow>;
   renderItem?:(item:ServerItem,index:number)=>ReactNode;initialOffset?:number;scopeName?:string;
-  onWindowItems?:(items:ServerItem[])=>void;rowPitch?:number;
+  initialPage?: CatalogWindow; onStaleWindow?: () => void; onWindowItems?: (items: ServerItem[]) => void; rowPitch?:number;
 }) {
   const isFavorite = useFavoriteState();
   const host = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
-  const [anchor, setAnchor] = useViewState('catalog-anchor:' + JSON.stringify([scopeName??kind, category, sort, pinFavorites]), initialOffset);
+  const [savedAnchor, setAnchor] = useViewState('catalog-anchor:' + JSON.stringify([scopeName??kind, category, sort, pinFavorites]), initialOffset);
   const [geometry, setGeometry] = useState({ columns: list ? 1 : 4, pitch: list ? rowPitch : 260, visible: 4 });
+  const [startAnchor] = useState(initialPage ? initialOffset : savedAnchor);
+  const anchor = initialPage ? startAnchor : savedAnchor;
   const [topRow, setTopRow] = useState(Math.floor(anchor / geometry.columns));
   const [cards, setCards] = useState(() => new Map((seed ?? []).map(item => [item.id, item])));
   const [failed, setFailed] = useState(false);
@@ -1439,8 +1441,10 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
   const remote=remoteQuery!==undefined||!!windowLoader;
   const loaderRef=useRef(windowLoader);loaderRef.current=windowLoader;
   const windowItemsRef=useRef(onWindowItems);windowItemsRef.current=onWindowItems;
+  const staleWindowRef=useRef(onStaleWindow);staleWindowRef.current=onStaleWindow;
   const [windows,setWindows]=useState<{revision:number;token?:string;total?:number;pages:Map<number,ServerItem[]>}>(
-    {revision,pages:new Map()});
+    () => initialPage ? {revision, token:initialPage.revision, total:initialPage.total,
+      pages:new Map([[initialPage.offset ?? 0,initialPage.items]])} : {revision,pages:new Map()});
   const scope = remote ? windows.token??'' : index.revision!;
   const windowsCurrent=windows.revision===revision;
   const [loadingCards, setLoadingCards] = useState(false);
@@ -1493,6 +1497,11 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
             }
             break;
           }catch(error){
+            if(!active)return;
+            if(error instanceof ServerError && error.status===409 && staleWindowRef.current){
+              staleWindowRef.current();
+              return;
+            }
             if(!(error instanceof ServerError)||error.status!==409||!token||attempt===1)throw error;
             pages.clear();token=undefined;
           }
@@ -1564,7 +1573,7 @@ function VirtualCatalog({ index, titles, list, kind, api, category, sort, pinFav
     if (!initial.current) return;
     initial.current = false;
     if(remote&&windows.total===undefined){initial.current=true;return;}
-    if (anchor > 0) scrollToRow(Math.floor(Math.min(anchor, Math.max(0,length-1))/geometry.columns));
+    if (initialPage || anchor > 0) scrollToRow(Math.floor(Math.min(anchor, Math.max(0,length-1))/geometry.columns));
   }, [geometry, length,windows.total,remote]);
   useLayoutEffect(() => {
     // Preserve a focused title when membership is reconciled or order changes.
@@ -2080,42 +2089,121 @@ function catchupDays() {
   });
 }
 
-function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, openDownloads, grantId, initialChannel }: Actions & { initialChannel?: ServerItem }) {
+function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, openDownloads, grantId, initialChannel, prefKey }: Actions & { initialChannel?: ServerItem; prefKey: string }) {
   const isFavorite = useFavoriteState();
   const days = useMemo(catchupDays, []);
-  const [dayIndex, setDayIndex] = useViewState('catchup-day', 6);
-  const guide = useRef<HTMLElement>(null);
-  const [dayChannel, setDayChannel] = useViewState('catchup-day-channel', initialChannel?.id ?? '');
-  const [selectedId, setSelectedId] = useViewState('catchup-channel', initialChannel?.id ?? '');
+  const access = JSON.stringify([prefKey, revisions.parental, revisions.portals]);
+  const [dayIndex, setDayIndex] = useViewState('catchup-day:' + access, 6);
+  const [dayChannel, setDayChannel] = useViewState('catchup-day-channel:' + access, '');
+  const [selectedId, setSelectedId] = useViewState('catchup-channel:' + access, initialChannel?.id ?? '');
+  const [text, setText] = useViewState('catchup-filter:' + access, '');
+  const [searchOpen, setSearchOpen] = useViewState('catchup-search:' + access, false);
+  const [{ sort, fallback, pinFavorites }, updatePrefs] = useBrowsePreferences(prefKey, 'live', 'channel_number');
   const [archiveRevision, setArchiveRevision] = useState(0);
   const [scanRunning, setScanRunning] = useState(false);
   const refreshRequest = useRef<AbortController | undefined>(undefined);
   const [scanError, setScanError] = useState('');
   const slowScan = useSlowOperation(scanRunning);
   const [heldChannel, setHeldChannel] = useState<ServerItem>();
-  useBackLayer(!!heldChannel, () => setHeldChannel(undefined));
   const channelList = useRef<HTMLElement>(null);
-  const focusedOnOpen = useRef(false);
+  const guide = useRef<HTMLElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const focusRow = useRef(initialChannel ? '.row-main' : '');
+  const rowFocusLoad = useRef('');
+  const focusSearch = useRef(false);
   const capabilities = useLoad('catchup-capabilities', revisions.portals, () => api.capabilities());
-  const revision=revisions.liveCatalog+(revisions.catalogScopes.live??0);
-  const windowed=capabilities.value?.catchup_window===true;
-  const initialWindow=useLoad('catchup-window:'+revisions.portals+':'+revisions.parental,revision,signal=>api.catchupWindow(0,undefined,signal,selectedId||undefined),windowed);
-  const channelsResult = useLoad('catchup-channels', revision, async () => (await api.catchupChannels()).items,!!capabilities.value&&!windowed);
-  const [visibleWindow,setVisibleWindow]=useState<{revision:number;items:ServerItem[]}>();
-  const [chosen,setChosen]=useState<{revision:number;item:ServerItem}>();
-  const available = windowed?initialWindow.value?.items??[]:channelsResult.value ?? (initialChannel?.catchup ? [initialChannel] : []);
-  const channel = available.find(item => item.id === selectedId) ?? (windowed?(visibleWindow?.revision===revision?visibleWindow.items.find(item=>item.id===selectedId):undefined)??(chosen?.revision===revision&&chosen.item.id===selectedId?chosen.item:undefined):undefined) ?? available[0];
-  const changedChannel = dayChannel !== (channel?.id ?? '');
+  const tools = capabilities.value?.catchup_tools === true;
+  const windowed = capabilities.value?.catchup_window === true;
+  const searchVisible = tools && searchOpen;
+  const closeSearch = () => {
+    setText('');
+    setSearchOpen(false);
+    focusSearch.current = false;
+    requestAnimationFrame(() => searchButton.current?.focus());
+  };
+  useBackLayer(searchVisible, closeSearch, () => !document.querySelector('dialog[open]'));
+  useBackLayer(!!heldChannel, () => setHeldChannel(undefined));
+
+  const query = tools ? text.trim() : '';
+  const order: BrowseOrder = sort === 'recent' ? `recent_${fallback}` : sort;
+  const options = tools ? { q: query, sort: order, pin_favorites: pinFavorites } : {};
+  const revision = revisions.liveCatalog + (revisions.catalogScopes.live ?? 0)
+    + (revisions.catalogScopes['live:*'] ?? 0);
+  const [reload, setReload] = useState(0);
+  const snapshot = JSON.stringify([options, revision, tools && sort === 'recent' ? revisions.history : 0]);
+  const recovery = useMemo(() => ({ attempted: false }), [snapshot]);
+  const [staleSnapshot, setStaleSnapshot] = useState<typeof recovery>();
+  const loadKey = JSON.stringify([snapshot, reload]);
+  const recoverWindow = () => {
+    if (recovery.attempted) setStaleSnapshot(recovery);
+    else {
+      recovery.attempted = true;
+      if (document.activeElement?.closest('.catch-channels .row')) {
+        focusRow.current = document.activeElement.matches('.favorite') ? '.favorite' : '.row-main';
+        rowFocusLoad.current = loadKey;
+      }
+      setReload(value => value + 1);
+    }
+  };
+  const retryChannels = () => {
+    setReload(value => value + 1);
+    retry();
+  };
+  const channels = useLoad<{ items: ServerItem[]; page?: CatalogWindow }>(loadKey, 0, async signal => {
+    if (!windowed) return { items: (await api.catchupChannels(options, signal)).items };
+    const read = async () => {
+      const page = await api.catchupWindow({ ...options, offset: 0, anchor: selectedId || undefined }, signal);
+      return { items: page.items, page };
+    };
+    try { return await read(); }
+    catch (error) {
+      if (signal.aborted || !(error instanceof ServerError) || error.status !== 409 || recovery.attempted) throw error;
+      recovery.attempted = true;
+      return read();
+    }
+  }, !!capabilities.value, query ? 200 : 0);
+  const [chosen, setChosen] = useState<{ source: typeof channels.value; item: ServerItem }>();
+  const stale = staleSnapshot === recovery;
+  const page = stale ? undefined : channels.value?.page;
+  const available = stale ? [] : channels.value?.items ?? [];
+  const channel = chosen && channels.value && chosen.source === channels.value && !stale ? chosen.item
+    : available.find(item => item.id === selectedId) ?? available[0];
+  const changedChannel = dayChannel !== channel?.id;
   const currentDay = changedChannel ? days.length - 1 : dayIndex;
   const selectedDay = days[currentDay] ?? days[6];
   useLayoutEffect(() => {
-    if (!changedChannel) return;
-    setDayChannel(channel?.id ?? '');
+    if (!channel || !changedChannel) return;
+    setDayChannel(channel.id);
     setDayIndex(days.length - 1);
     guide.current?.scrollTo({ top: 0, behavior: 'instant' });
   }, [channel?.id, changedChannel]);
-  const archive = useLoad('archive:' + (channel?.id ?? '') + ':' + selectedDay.date, revisions.archive + archiveRevision,
-    signal => api.archive(channel!.id, selectedDay.date, false, signal), !!channel, browseSelectionDelay);
+  useEffect(() => {
+    if (channel && channel.id !== selectedId) setSelectedId(channel.id);
+  }, [channel?.id, selectedId]);
+  useLayoutEffect(() => {
+    if (!channel || !focusRow.current || rowFocusLoad.current === loadKey) return;
+    if (rowFocusLoad.current && document.activeElement !== document.body && !document.activeElement?.closest('.catch-channels')) {
+      focusRow.current = '';
+      return;
+    }
+    const target = channelList.current?.querySelector<HTMLElement>('.selected ' + focusRow.current);
+    if (!target) return;
+    focusRow.current = '';
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'nearest' });
+  }, [channels.value, channel?.id]);
+
+  const guideKey = 'archive:' + (channel?.id ?? '') + ':' + selectedDay.date;
+  const lastGuide = useRef<{ key: string; value: ArchiveGuide } | undefined>(undefined);
+  const archive = useLoad(guideKey, revisions.archive + archiveRevision, async signal => {
+    const value = await api.archive(channel!.id, selectedDay.date, false, signal);
+    if (signal.aborted) return value;
+    if (value.stale && !value.items.length && lastGuide.current?.key === guideKey) {
+      return { ...value, items: lastGuide.current.value.items };
+    }
+    lastGuide.current = { key: guideKey, value };
+    return value;
+  }, !!channel, browseSelectionDelay);
 
   useLayoutEffect(() => {
     setScanRunning(false);
@@ -2124,17 +2212,23 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
       refreshRequest.current?.abort();
       refreshRequest.current = undefined;
     };
-  }, [channel?.id, selectedDay.date]);
+  }, [guideKey]);
 
-  const refreshAvailability = async () => {
+  const refreshGuide = async () => {
     if (refreshRequest.current || !channel) return;
     const controller = new AbortController();
     refreshRequest.current = controller;
     setScanRunning(true);
     setScanError('');
     try {
-      await api.archive(channel.id, selectedDay.date, true, controller.signal);
-      if (!controller.signal.aborted) setArchiveRevision(value => value + 1);
+      const value = await api.archive(channel.id, selectedDay.date, true, controller.signal);
+      if (!controller.signal.aborted) {
+        if (value.stale) setScanError(`${channel.title} · ${selectedDay.heading}: The portal returned a stale guide.`);
+        else {
+          lastGuide.current = { key: guideKey, value };
+          setArchiveRevision(value => value + 1);
+        }
+      }
     } catch (error) {
       if (!controller.signal.aborted) setScanError(`${channel.title} · ${selectedDay.heading}: ${errorText(error)}`);
     } finally {
@@ -2145,32 +2239,54 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
     }
   };
 
-  useEffect(() => {
-    if (focusedOnOpen.current || !channel || !initialChannel) return;
-    const target = channelList.current?.querySelector<HTMLElement>('.selected .row-main');
-    if (!target) return;
-    focusedOnOpen.current = true;
-    target.focus({ preventScroll: true });
-    target.scrollIntoView({ block: 'nearest' });
-  }, [channel]);
-
+  const choose = (item: ServerItem) => {
+    setSelectedId(item.id);
+    setChosen({ source: channels.value, item });
+  };
+  const toggleFavorite = (item: ServerItem) => {
+    if (document.activeElement?.matches('.catch-channels .favorite')) {
+      focusRow.current = '.favorite';
+      rowFocusLoad.current = loadKey;
+      choose(item);
+    }
+    favorite(item);
+  };
   const formatTime = (seconds: number) => new Date(seconds * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
   const renderChannel=(item:ServerItem)=><div className={channel?.id===item.id?'selected':''} key={item.id}>
-          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) {setSelectedId(item.id);setChosen({revision,item});} }} onHold={() => setHeldChannel(item)}
-            trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => favorite(item)} />} />
+          <Row selectOnFocus selected={channel?.id === item.id} focusId={'catchup:' + item.id} title={item.title} detail="Catch-up available" open={() => { if (channel?.id !== item.id) choose(item); }} onHold={() => setHeldChannel(item)}
+            trailing={<Favorite title={item.title} active={isFavorite(item)} action={() => toggleFavorite(item)} keyboard />} />
   </div>;
-  return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={back} />
+  return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={back}>
+    <div className="browse-actions" role="group" aria-label="Browse actions">
+      <IconButton label="Refresh selected catch-up guide" aria-busy={scanRunning} aria-disabled={scanRunning || !channel}
+        data-catchup-refresh="" onClick={() => void refreshGuide()}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton>
+      {tools && <>
+        <BrowseOrderControls kind="live" sort={sort} pinFavorites={pinFavorites} favoritesOnly={false} iconOnly
+          changeSort={value => updatePrefs({ sort: value })} changePin={value => updatePrefs({ pinFavorites: value })} />
+        <IconButton ref={searchButton} label={searchVisible ? 'Hide search' : 'Filter channels'} aria-expanded={searchVisible}
+          onClick={() => { if (searchVisible) closeSearch(); else { focusSearch.current = true; setSearchOpen(true); } }}><Search /></IconButton>
+      </>}
+    </div>
+    {searchVisible && <Filter label="Filter channels" value={text} autoFocus={focusSearch.current} onClose={closeSearch} change={setText} />}
+  </Heading>
     <div className="catch-layout">
       <aside ref={channelList} className="panel catch-channels" data-browse-pane="categories">
-        <div className="catchup-list-header"><h3>Catch-up channels</h3>
-          <IconButton label="Refresh selected catch-up guide" aria-busy={scanRunning} aria-disabled={scanRunning || !channel} data-list-config="" onClick={() => void refreshAvailability()}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton>
-        </div>
+        <h3>Catch-up channels</h3>
         <small>Channels with advertised or verified recordings</small>
         {scanRunning && <small role="status">{slowScan ? 'Still waiting for the portal. You can change channels or leave this screen.' : 'Refreshing selected channel and date…'}</small>}
         {scanError && <small role="alert">{scanError} Previously loaded recordings are retained.</small>}
-        <Status result={windowed?initialWindow:channelsResult} retry={retry} />
-        <div className="catchup-channel-rows">{windowed&&(initialWindow.value?.total??0)>100 ? <VirtualCatalog key={'catchup:'+revisions.portals+':'+revisions.parental} scopeName="catchup" index={{bounded:false,complete:true,items:[]}} titles={[]} list kind="live" api={api} category="" sort="channel_number" pinFavorites revision={revision} grantId={grantId} initialOffset={initialWindow.value?.anchor??0} rowPitch={60} windowLoader={(offset,token,signal)=>api.catchupWindow(offset,token,signal)} onWindowItems={items=>setVisibleWindow({revision,items})} renderItem={renderChannel} open={()=>{}} favorite={favorite} retry={retry}/> : available.length ? <WindowedRows items={available} identify={item=>item.id} pitch={60} initialId={initialChannel?.id} render={renderChannel} /> : !channelsResult.loading && !initialWindow.loading && <Empty>No catch-up channels available</Empty>}</div>
+        <Status result={capabilities} retry={retry} />
+        <Status result={stale ? { loading: false, error: 'Catch-up channels changed while loading.' } : channels} retry={retryChannels} />
+        <div className="catchup-channel-rows">
+          {page && page.total > 100 ? <VirtualCatalog key={loadKey} scopeName="catchup" index={{bounded:false,complete:true,items:[]}} titles={[]} list kind="live"
+            api={api} category="" sort={order} pinFavorites={pinFavorites} revision={revision} grantId={grantId}
+            initialPage={page} initialOffset={page.anchor ?? 0} rowPitch={60}
+            windowLoader={(offset,token,signal)=>api.catchupWindow({...options,offset,revision:token},signal)}
+            onStaleWindow={recoverWindow} renderItem={renderChannel} open={choose} favorite={favorite} retry={retryChannels}/>
+            : available.length ? <WindowedRows key={loadKey} items={available} identify={item=>item.id} pitch={60} initialId={channel?.id} render={renderChannel} />
+            : !stale && channels.value && <Empty>{query ? <>No matching catch-up channels <Button onClick={closeSearch}>Clear search</Button></> : 'No catch-up channels available'}</Empty>}
+        </div>
       </aside>
       <section ref={guide} className="panel guide" data-browse-pane="results" aria-busy={archive.loading}>
         {channel ? <>
@@ -2200,7 +2316,7 @@ function ServerCatchup({ api, revisions, retry, play, favorite, back, notice, op
       </section>
     </div>
     {heldChannel && <ActionDialog title={heldChannel.title} subtitle="Catch-up channel" close={() => setHeldChannel(undefined)} actions={[
-      { label: heldChannel.favorite ? 'Remove from favourites' : 'Add to favourites', primary: true, run: () => { favorite(heldChannel); setHeldChannel(undefined); } },
+      { label: isFavorite(heldChannel) ? 'Remove from favourites' : 'Add to favourites', primary: true, run: () => { favorite(heldChannel); setHeldChannel(undefined); } },
     ]} />}
   </>;
 }
