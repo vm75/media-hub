@@ -724,7 +724,8 @@ test('fullscreen Live TV cycles through Favourites in the last Live TV sort orde
   await page.keyboard.press('Enter');
   await expect(player.getByRole('heading')).toContainText('Second favourite channel');
   await page.keyboard.press('Escape');
-  await expect(page.locator('.categories').getByRole('button', { name: 'Favourites', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(player).toBeHidden();
+  await expect(page.locator('.rows').getByRole('button', { name: /Second favourite channel/ }).first()).toBeFocused();
 });
 
 test('player arrows navigate without cycling and episode buttons and media keys switch episodes', async ({ page }) => {
