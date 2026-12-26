@@ -117,7 +117,10 @@ test('live guide, replay and media watch progress survive reload', async ({ page
   await page.reload();
   await expect(slider).toHaveValue('1234');
   await page.getByRole('button', { name: 'Go live', exact: true }).click();
-  await expect(page.getByRole('heading', { name: 'Live TV', exact: true })).toBeVisible();
+  const live = page.locator('.fixture-fullscreen');
+  await expect(live.getByRole('heading')).toHaveText('Sky Sports Main Event HD');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('button', { name: 'Go live', exact: true })).toBeVisible();
   await page.goto('/#series/stranger');
   await page.getByRole('button', { name: 'Resume S3 E2' }).click();
   await page.getByRole('button', { name: 'Pause', exact: true }).click();

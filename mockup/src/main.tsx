@@ -194,7 +194,8 @@ function App() {
         recentChannels: [item.id, ...(current.recentChannels ?? (current.name === 'Personal' ? recentChannels : [])).filter(id => id !== item.id)].slice(0, 12),
       }));
     }
-    go(`${({ Movies: 'movies', 'TV Series': 'series', 'Live TV': 'live', YouTube: 'youtube-player' })[item.kind]}/${item.id}`);
+    const fullscreen = item.kind === 'Live TV' && page !== 'live' ? '/play' : '';
+    go(`${({ Movies: 'movies', 'TV Series': 'series', 'Live TV': 'live', YouTube: 'youtube-player' })[item.kind]}/${item.id}${fullscreen}`);
   }
   function start(item: Media, episode?: string) {
     if (item.kind === 'Live TV' || item.kind === 'YouTube') { open(item); return; }
