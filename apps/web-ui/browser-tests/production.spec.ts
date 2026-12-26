@@ -350,7 +350,7 @@ test('keeps the catalog navigable on a narrow viewport', async ({ page }) => {
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
 });
 
-test('mobile browser screens keep top bar titles, menu order, single-row toolbars and compact tabs', async ({ page }) => {
+test('mobile browser screens keep top bar titles, menu order, single-row toolbars, Catch-up dates and compact tabs', async ({ page }) => {
   const catchupChannel = { id: 'ch-catchup', kind: 'live', title: 'Catch-up News HD', parent: null, added: null, favorite: false, watched: false, position: 0, catchup: true };
   await page.route('**/api/v1/catchup/channels*', route => route.fulfill({ json: { revision: 'rev1', total: 1, offset: 0, items: [catchupChannel] } }));
   await page.route('**/api/v1/catchup?*', route => route.fulfill({ json: { items: [{ id: 'p1', title: 'Evening Report', start: 1700000000, end: 1700003600 }] } }));
@@ -410,11 +410,24 @@ test('mobile browser screens keep top bar titles, menu order, single-row toolbar
   await page.getByRole('link', { name: 'Catch-up', exact: true }).click();
   await page.setViewportSize({ width: 360, height: 844 });
   await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Catch-up');
+  await page.setViewportSize({ width: 320, height: 844 });
+  const filter = page.getByRole('button', { name:'Filter channels', exact:true });
+  await filter.click();
+  const box = page.getByRole('searchbox', { name:'Filter channels' });
+  await expect(box).toBeFocused();
+  await box.fill('news');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   await expect.poll(async () => await page.locator('.dates').evaluate(container => {
     const buttons = Array.from(container.querySelectorAll('button')).map(el => el.getBoundingClientRect());
     const tops = buttons.map(rect => rect.top);
     return container.scrollWidth <= container.clientWidth + 1 && Math.max(...tops) - Math.min(...tops) < 6 && buttons.length < 9;
   })).toBe(true);
+  await page.getByRole('button', { name:'Watch Evening Report' }).click();
+  await expect(page.getByRole('button', { name:'Go live', exact:true })).toBeVisible();
+  await page.goBack();
+  await expect(box).toHaveValue('news');
+  await page.getByRole('button', { name:'Close search' }).click();
+  await expect(filter).toBeFocused();
   await page.setViewportSize({ width: 520, height: 895 });
   await expect(page.locator('.sidebar-brand h1.mobile-page-title')).toHaveText('Live TV / Catch-up');
   await page.setViewportSize({ width: 390, height: 844 });

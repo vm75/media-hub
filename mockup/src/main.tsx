@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { getMedia, recentChannels, type Media } from './catalog';
 import { Browse, Details, Home, LibraryList } from './library';
 import { isDirectionalSelection, useDirectionalFocus } from './navigation';
-import { Catchup, Live, Player } from './playback';
+import { catchupReturnPath, Catchup, Live, Player } from './playback';
 import { SessionContext, useSession, type Modal } from './session';
 import { Downloads, ManageCategories, ModalView, SettingsPage } from './settings';
 import { toggle, useStore, type Profile } from './store';
@@ -139,9 +139,8 @@ function App() {
     function onKey(event: KeyboardEvent) {
       if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('dialog[open]') && page !== 'home') {
         if (page === 'video') go(`${getMedia(route[1]).kind === 'Movies' ? 'movies' : 'series'}/${route[1]}`);
-        else if (page === 'catch-player') go(`catchup/${route[1]}`);
+        else if (page === 'catch-player') go(catchupReturnPath(route));
         else if (page === 'youtube-player' || page === 'pair') go('youtube');
-        else if (page === 'catchup') go(route[1] ? `live/${route[1]}` : 'live');
         else if (page === 'profiles' || page === 'portals') go('settings');
         else if (route.length > 1) go(page);
         else go('home');

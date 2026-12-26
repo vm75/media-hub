@@ -18,10 +18,10 @@ function allowedBrowseSorts(kind: BrowseKind): BrowseSort[] {
   return kind === 'movie' ? ['name', 'name_desc', 'updated'] : ['recent', 'name', 'name_desc', 'updated'];
 }
 
-function readBrowsePreferences(storageKey: string, kind: BrowseKind): BrowsePreferences {
+function readBrowsePreferences(storageKey: string, kind: BrowseKind, defaultSort?: BaseSort): BrowsePreferences {
   const options = allowedBrowseSorts(kind);
   const defaultPreferences: BrowsePreferences = {
-    list: false, sort: options[0], fallback: 'name', pinFavorites: true,
+    list: false, sort: defaultSort ?? options[0], fallback: defaultSort ?? 'name', pinFavorites: true,
   };
   try {
     const raw = localStorage.getItem(storageKey);
@@ -45,11 +45,11 @@ function readBrowsePreferences(storageKey: string, kind: BrowseKind): BrowsePref
   }
 }
 
-export function useBrowsePreferences(storageKey: string, kind: BrowseKind) {
-  const [prefs, setPrefs] = useState<BrowsePreferences>(() => readBrowsePreferences(storageKey, kind));
+export function useBrowsePreferences(storageKey: string, kind: BrowseKind, defaultSort?: BaseSort) {
+  const [prefs, setPrefs] = useState<BrowsePreferences>(() => readBrowsePreferences(storageKey, kind, defaultSort));
   useEffect(() => {
-    setPrefs(readBrowsePreferences(storageKey, kind));
-  }, [storageKey, kind]);
+    setPrefs(readBrowsePreferences(storageKey, kind, defaultSort));
+  }, [storageKey, kind, defaultSort]);
   const update = useCallback((patch: Partial<BrowsePreferences>) => {
     setPrefs(current => {
       const next = { ...current, ...patch };

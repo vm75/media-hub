@@ -167,8 +167,23 @@ test('browse toolbar sorts both favourite groups and restores focus when closed'
   await expect(titles.nth(0)).toHaveText('All Pass');
 });
 
-test('catch-up icon actions allow queuing a programme with the remote', async ({ page }) => {
+test('Catch-up icon actions allow queuing a programme with the remote', async ({ page }) => {
   await page.goto('/?layout=tv#catchup/sky');
+  const sort = page.getByRole('button', { name: /^Sort:/ });
+  await expect(sort).toHaveAccessibleName('Sort: Channel number (ascending)');
+  await sort.click();
+  await page.keyboard.press('Escape');
+  await expect(sort).toBeFocused();
+  const filter = page.getByRole('button', { name: 'Filter channels', exact: true });
+  await filter.click();
+  await page.getByRole('searchbox').fill('sky sports');
+  await expect(page.locator('.catch-channels .row-main')).toHaveCount(1);
+  await page.getByRole('button', { name:'Watch Premier League: Classic Match', exact:true }).click();
+  await expect(page.getByRole('button', { name:'Go live', exact:true })).toBeVisible();
+  await page.getByRole('button', { name:'Back', exact:true }).click();
+  await expect(page.getByRole('searchbox')).toHaveValue('sky sports');
+  await page.getByRole('button', { name:'Back', exact:true }).click();
+  await expect(filter).toBeFocused();
   const watch = page.getByRole('button', { name: 'Watch Premier League: Classic Match', exact: true });
   const download = page.getByRole('button', { name: 'Download Premier League: Classic Match', exact: true });
   await expect(watch).toHaveText(/Classic Match$/);
@@ -231,7 +246,7 @@ test('YouTube connection, subscriptions and simulated phone queue', async ({ pag
   await expect(page.getByRole('heading', { name: 'Up next' })).toHaveCount(0);
 });
 
-test('mobile header titles, menu order, single-row toolbars, catch-up dates and compact tabs', async ({ page }) => {
+test('mobile header titles, menu order, single-row toolbars, Catch-up dates and compact tabs', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
 
   await page.goto('/#home');
@@ -275,6 +290,10 @@ test('mobile header titles, menu order, single-row toolbars, catch-up dates and 
   await page.setViewportSize({ width: 360, height: 844 });
   await page.goto('/#catchup/sky');
   await expect(page.locator('.mobile-page-title')).toHaveText('Catch-up');
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.getByRole('button', { name: 'Filter channels', exact: true }).click();
+  await expect(page.getByRole('searchbox')).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
   const datesSingleRow = await page.locator('.dates').evaluate(container => {
     const items = Array.from(container.querySelectorAll('button')).map(el => el.getBoundingClientRect());
     const tops = items.map(rect => rect.top);
@@ -319,7 +338,7 @@ test('mobile header titles, menu order, single-row toolbars, catch-up dates and 
   await expect(page.locator('.downloads-page p.muted')).toHaveCount(0);
 });
 
-test('mobile layouts and TV directional focus', async ({ page }) => {
+test('mobile layouts and TV directional focus including Catch-up', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const route of ['home', 'live', 'movies', 'movies/oppenheimer', 'series', 'series/stranger', 'search/dune', 'favorites', 'history', 'categories', 'profiles', 'settings', 'settings/Portal%20Management', 'settings/Profile%20Management', 'settings/Local%20Library', 'settings/YouTube', 'portals', 'catchup/sky', 'downloads', 'youtube', 'youtube/Veritasium', 'pair', 'video/stranger', 'catch-player/sky/3/5', 'youtube-player/light']) {
     await page.goto('/?mobile=' + encodeURIComponent(route) + '#' + route);
@@ -397,7 +416,7 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await expect(today).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(back).toBeFocused();
-  for (const direction of ['Left','Right','Up']) {
+  for (const direction of ['Left','Up']) {
     await page.keyboard.press(`Arrow${direction}`);
     await expect(back).toBeFocused();
   }
@@ -412,7 +431,7 @@ test('mobile layouts and TV directional focus', async ({ page }) => {
   await page.keyboard.up('ArrowUp');
   const firstChannel = page.locator('.catchup-channel-rows .row-main').first();
   await expect(firstChannel).toBeFocused();
-  const refresh = page.getByRole('button',{name:'Refresh catch-up availability',exact:true});
+  const refresh = page.getByRole('button',{name:'Refresh selected catch-up guide',exact:true});
   await page.keyboard.press('ArrowUp');
   await expect(refresh).toBeFocused();
   await page.keyboard.down('ArrowUp');

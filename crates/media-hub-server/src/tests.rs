@@ -76,6 +76,51 @@ async fn adult_request(router:&Router,method:&str,path:&str,token:Option<&str>,p
 }
 
 #[tokio::test]
+async fn catchup_channel_options_share_the_full_and_paged_projection() {
+    let fixture = Fixture::new();
+    let app = App::new_for_test(fixture.config("http://127.0.0.1:9"), None).unwrap();
+    let portal = &app.portals["one"];
+    let account = portal.key.clone();
+    let scope = portal.archive_scope();
+    app.store.run(move |db| {
+        db.category(&account, "live", "all", "All")?;
+        let rows = [("a", "News 10", 10), ("b", "News 2", 2), ("c", "News 4", 4)]
+            .map(|(id, title, number)| Item {
+                id: id.into(), kind: "live".into(), parent: None, title: title.into(),
+                raw: json!({"archive":true,"number":number}).to_string(), added: None,
+            });
+        db.merge_category(&account, "live", "all", &rows, true)?;
+        db.set_archive_availability(&scope, "c", false)?;
+        Ok::<_, rusqlite::Error>(())
+    }).await.unwrap();
+    let router = api::router(app.clone());
+    let prefix = "/api/v1/catchup/channels";
+    let options = "q=%20NEWS%20&sort=channel_number_desc&pin_favorites=false";
+    let (status, page) = request(&router, "GET", &format!("{prefix}?{options}&window=true&limit=1&anchor=b"), Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["anchor"], 1);
+    assert_eq!(page["offset"], 1);
+    assert_eq!(page["items"][0]["id"], "b");
+    let revision = page["revision"].as_str().unwrap();
+    let (status, first) = request(&router, "GET", &format!("{prefix}?{options}&window=true&limit=1&revision={revision}"), Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, full) = request(&router, "GET", &format!("{prefix}?{options}"), Some(A), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(full["items"], json!([first["items"][0], page["items"][0]]));
+    let (status, error) = request(&router, "GET", &format!("{prefix}?window=true&revision={revision}"), Some(A), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error["error"]["code"], "catalog_revision_changed");
+    for invalid in ["sort=updated".into(), "sort=recent_recent_name".into(), "pin_favorites=invalid".into(),
+        format!("q={}", "%C3%A9".repeat(257)), format!("q={}", "%20".repeat(513))] {
+        assert_eq!(request(&router, "GET", &format!("{prefix}?{invalid}"), Some(A), None).await.0, StatusCode::BAD_REQUEST);
+    }
+    let (_, capabilities) = request(&router, "GET", "/api/v1/capabilities", Some(A), None).await;
+    assert_eq!(capabilities["catchup_tools"], true);
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn live_channel_cycling_wraps_within_the_sorted_category() {
     let fixture = Fixture::new();
     let app = App::new_for_test(fixture.config("http://127.0.0.1:9"),None).unwrap();

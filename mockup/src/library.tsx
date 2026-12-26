@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
+import { BrowseOrderControls, useBrowsePreferences, type BrowsePreferences } from './browse-order';
 import { Check, Clapperboard, Clock, Eye, EyeOff, Film, Grid2X2, Heart, List, ListVideo, Play, RefreshCw, Search, Settings, Tv } from 'lucide-react';
 import { adjacentEpisode, channels, clock, episodes, getMedia, groups, media, movies, recentChannels, series, titleDetails, videos, type Media, type Section } from './catalog';
 import { matches, useSession } from './session';
@@ -147,6 +147,24 @@ export function MediaActionRow({ item, detail, open, subtitle }: { item: Media; 
     ]} />)}</>;
 }
 
+export function orderBrowseItems(source: Media[], includes: (item: Media) => boolean, favorites: string[], played: string[], prefs: BrowsePreferences) {
+  const { sort, fallback, pinFavorites } = prefs;
+  const order = sort === 'recent' ? fallback : sort;
+  const rank = (id: string) => played.includes(id) ? played.indexOf(id) : played.length;
+  return source.filter(includes).sort((a, b) => {
+    if (pinFavorites) {
+      const pinned = Number(favorites.includes(b.id)) - Number(favorites.includes(a.id));
+      if (pinned) return pinned;
+    }
+    if (sort === 'recent' && rank(a.id) !== rank(b.id)) return rank(a.id) - rank(b.id);
+    if (order === 'channel_number' || order === 'channel_number_desc')
+      return (source.indexOf(a) - source.indexOf(b)) * (order === 'channel_number' ? 1 : -1);
+    // The fixture has no update timestamps; its supplied order stands in for newest-first.
+    if (order === 'updated') return source.indexOf(a) - source.indexOf(b);
+    return a.title.localeCompare(b.title) * (order === 'name_desc' ? -1 : 1);
+  });
+}
+
 export function useBrowse(section: Section) {
   const isMobile = useIsMobile();
   const { state, profile, visible } = useSession();
@@ -156,8 +174,8 @@ export function useBrowse(section: Section) {
   const [searchOpen, setSearchOpen] = useState(false);
   const searchButtonRef = useRef<HTMLButtonElement>(null);
   const [limit, setLimit] = useState(browsePageSize);
-  const [{ list, sort, fallback, pinFavorites }, updatePrefs] = useBrowsePreferences(`media-hub-mockup-browse:${state.active}:${kind}`, kind);
-  const order = sort === 'recent' ? fallback : sort;
+  const [prefs, updatePrefs] = useBrowsePreferences(`media-hub-mockup-browse:${state.active}:${kind}`, kind);
+  const { list, sort, fallback, pinFavorites } = prefs;
   const [refreshing, setRefreshing] = useState(false);
   useEffect(() => {
     if (!refreshing) return;
@@ -169,19 +187,7 @@ export function useBrowse(section: Section) {
     (selected === groups[section].all || (selected === 'Favourites' ? profile.favorites.includes(item.id) : selected === item.category));
   const source = section === 'Live TV' ? channels : section === 'Movies' ? movies : series;
   const played = section === 'Live TV' ? profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []) : profile.history;
-  const rank = (id: string) => played.includes(id) ? played.indexOf(id) : played.length;
-  const items = source.filter(includes).sort((a, b) => {
-    if (pinFavorites) {
-      const pinned = Number(profile.favorites.includes(b.id)) - Number(profile.favorites.includes(a.id));
-      if (pinned) return pinned;
-    }
-    if (sort === 'recent' && rank(a.id) !== rank(b.id)) return rank(a.id) - rank(b.id);
-    if (order === 'channel_number' || order === 'channel_number_desc')
-      return (source.indexOf(a) - source.indexOf(b)) * (order === 'channel_number' ? 1 : -1);
-    // The fixture has no update timestamps; its supplied order stands in for newest-first.
-    if (order === 'updated') return source.indexOf(a) - source.indexOf(b);
-    return a.title.localeCompare(b.title) * (order === 'name_desc' ? -1 : 1);
-  });
+  const items = orderBrowseItems(source, includes, profile.favorites, played, prefs);
   const filterLabel = `Filter ${section === 'Live TV' ? 'channels' : section === 'TV Series' ? 'TV shows' : 'movies'}...`;
   const searchLabel = filterLabel.replace(/…|\.\.\./g, '');
   const searchVisible = searchOpen || query.length > 0;

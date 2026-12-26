@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Settings, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
-import { adjacentEpisode, channels, clock, getMedia, recorded, times, type Media } from './catalog';
-import { Categories, useBrowse } from './library';
+import { ChevronLeft, ChevronRight, History, Maximize, Minimize, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Settings, SkipBack, SkipForward, Volume2, VolumeX } from 'lucide-react';
+import { adjacentEpisode, channels, clock, getMedia, recentChannels, recorded, times, type Media } from './catalog';
+import { Categories, orderBrowseItems, useBrowse } from './library';
+import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
 import { isDirectionalSelection } from './navigation';
-import { useSession } from './session';
-import { ActionDialog, Artwork, Button, CatchupDates, DownloadGlyph, RecordGlyph, Empty, Favorite, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
+import { matches, useSession } from './session';
+import { ActionDialog, Artwork, Button, CatchupDates, DownloadGlyph, RecordGlyph, Empty, Favorite, Filter, Heading, HoldButton, IconButton, MaterialIcon, Meter, Row } from './ui';
 
 function isTvLayout() {
   return new URLSearchParams(window.location.search).get('layout') === 'tv';
@@ -295,23 +296,55 @@ export function Live({ focusChannels = false }: { focusChannels?: boolean }) {
 }
 
 const dates = ['Wed 2', 'Thu 3', 'Fri 4', 'Sat 5', 'Sun 6', 'Mon 7', 'Today'];
+export function catchupReturnPath(route: string[]) {
+  return `catchup/${route[1]}/${route[3] ?? dates.length - 1}/${route[4] ?? ''}`;
+}
+
 export function Catchup() {
-  const { route, go, visible, profile, favorite, download } = useSession();
-  const channel = getMedia(route[1] ?? 'sky');
-  const [day, setDay] = useState(dates.length - 1);
-  const guide = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    setDay(dates.length - 1);
-    guide.current?.scrollTo({ top: 0, behavior: 'instant' });
-  }, [channel.id]);
+  const { route, go, visible, profile, state, favorite, download } = useSession();
+  const [prefs, updatePrefs] = useBrowsePreferences(`media-hub-mockup-browse:${state.active}:catchup`, 'live', 'channel_number');
+  const [query, setQuery] = useState(() => new URLSearchParams(route[3]).get('q') ?? '');
+  const [searchOpen, setSearchOpen] = useState(!!query);
+  const [selectedId, setSelectedId] = useState(route[1] ?? '');
+  const [day, setDay] = useState(Number(route[2] ?? dates.length - 1));
   const [scanRunning, setScanRunning] = useState(false);
+  const guide = useRef<HTMLElement>(null);
+  const channelList = useRef<HTMLElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const available = orderBrowseItems(channels, item => !!item.catchup && visible(item) && matches(item.title, query),
+    profile.favorites, profile.recentChannels ?? (profile.name === 'Personal' ? recentChannels : []), prefs);
+  const channel = available.find(item => item.id === selectedId) ?? available[0];
+  useLayoutEffect(() => {
+    if (channel && channel.id !== selectedId) {
+      setSelectedId(channel.id);
+      setDay(dates.length - 1);
+    }
+    guide.current?.scrollTo({ top: 0, behavior: 'instant' });
+    setScanRunning(false);
+  }, [channel?.id]);
   useEffect(() => {
     if (!scanRunning) return;
     const timer = window.setTimeout(() => setScanRunning(false), 1200);
     return () => window.clearTimeout(timer);
   }, [scanRunning]);
-  const channelList = useRef<HTMLElement>(null);
-  const available = channels.filter(item => item.catchup && visible(item));
+  const closeSearch = () => {
+    setQuery('');
+    setSearchOpen(false);
+    requestAnimationFrame(() => searchButton.current?.focus());
+  };
+  const back = () => {
+    if (searchOpen) closeSearch();
+    else go(channel ? `live/${channel.id}` : 'live');
+  };
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+      event.preventDefault();
+      back();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [searchOpen, channel?.id, go]);
   useEffect(() => {
     if (document.activeElement?.closest('.sidebar nav')) return;
     const target = channelList.current?.querySelector<HTMLElement>('.selected .row-main')
@@ -319,15 +352,31 @@ export function Catchup() {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: 'nearest' });
   }, []);
-  return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={() => go(`live/${channel.id}`)} />
-    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories"><div className="catchup-list-header"><h3>Catch-up channels</h3><IconButton label="Refresh catch-up availability" aria-busy={scanRunning} aria-disabled={scanRunning} data-list-config="" onClick={() => setScanRunning(true)}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton></div><small>Channels with advertised or verified recordings</small>{scanRunning && <small role="status">Checking yesterday’s recordings…</small>}
-      <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={item.id === channel.id ? 'selected' : ''} key={item.id}><Row selectOnFocus selected={item.id === channel.id} title={item.title} detail="Catch-up available" open={() => { if (channel.id !== item.id) go(`catchup/${item.id}`); }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} /></div>) : <Empty />}</div>
-    </aside><section ref={guide} className="panel guide" data-browse-pane="results"><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
+  return <><Heading title="Live TV / Catch-up" browseToolbar="heading" back={back}>
+    <div className="browse-actions" role="group" aria-label="Browse actions">
+      <IconButton label="Refresh selected catch-up guide" data-catchup-refresh="" aria-busy={scanRunning} aria-disabled={scanRunning || !channel}
+        onClick={() => { if (channel && !scanRunning) setScanRunning(true); }}><RefreshCw className={scanRunning ? 'catchup-refresh-spinning' : ''} /></IconButton>
+      <BrowseOrderControls kind="live" sort={prefs.sort} pinFavorites={prefs.pinFavorites} favoritesOnly={false} iconOnly
+        changeSort={sort => updatePrefs({sort})} changePin={pinFavorites => updatePrefs({pinFavorites})} />
+      <IconButton ref={searchButton} label={searchOpen ? 'Hide search' : 'Filter channels'} aria-expanded={searchOpen}
+        onClick={() => searchOpen ? closeSearch() : setSearchOpen(true)}><Search /></IconButton>
+    </div>
+    {searchOpen && <Filter label="Filter channels" value={query} autoFocus onClose={closeSearch} change={setQuery} />}
+  </Heading>
+    <div className="catch-layout"><aside ref={channelList} className="panel catch-channels" data-browse-pane="categories">
+      <h3>Catch-up channels</h3><small>Channels with advertised or verified recordings</small>
+      {scanRunning && <small role="status">Refreshing selected channel and date…</small>}
+      <div className="catchup-channel-rows">{available.length ? available.map(item => <div className={item.id === channel?.id ? 'selected' : ''} key={item.id}>
+        <Row selectOnFocus selected={item.id === channel?.id} title={item.title} detail="Catch-up available" open={() => {
+          if (channel?.id !== item.id) { setSelectedId(item.id); setDay(dates.length - 1); }
+        }} trailing={<Favorite title={item.title} active={profile.favorites.includes(item.id)} action={() => favorite(item.id)} />} />
+      </div>) : <Empty>{query.trim() ? <>No matching catch-up channels <Button onClick={closeSearch}>Clear search</Button></> : 'No catch-up channels available'}</Empty>}</div>
+    </aside><section ref={guide} className="panel guide" data-browse-pane="results">{channel ? <><h2>{channel.title}</h2><p className="accent"><MaterialIcon name="history" className="inline-icon" />Catch-up available · Up to 7 days (example)</p>
       <CatchupDates days={dates.map(date => ({ key: date, short: date }))} currentDay={day} onSelect={setDay} toolbarAttr="results" />
       <h3>{['Wednesday, Dec 2', 'Thursday, Dec 3', 'Friday, Dec 4', 'Saturday, Dec 5', 'Sunday, Dec 6', 'Monday, Dec 7', 'Today'][day]} · Recorded programs</h3>
       {recorded.map((title, index) => <div className="catchup-program" key={title}>
         <button className={`program ${index === 3 && day === 5 ? 'selected' : ''}`} aria-label={`Watch ${title}`} title={`Watch ${title}`}
-          onClick={() => go(`catch-player/${channel.id}/${index}/${day}`)}>
+          onClick={() => go(`catch-player/${channel.id}/${index}/${day}/${new URLSearchParams(query ? {q:query} : {}).toString()}`)}>
           <span>{times[index]}</span><strong>{title}</strong><span className="accent"><Play fill="currentColor" aria-hidden="true" /></span>
         </button>
         <IconButton className="detail-icon-action" label={`Download ${title}`} onClick={() =>
@@ -336,7 +385,7 @@ export function Catchup() {
         </IconButton>
       </div>)}
       <small>Recording availability and retention are provided by your portal.</small>
-    </section></div></>;
+    </> : <Empty>Select a catch-up channel.</Empty>}</section></div></>;
 }
 
 export function Player({ mode, onEnded }: { onEnded: () => void; mode: 'video' | 'catch-player' | 'youtube-player' }) {
@@ -386,7 +435,7 @@ export function Player({ mode, onEnded }: { onEnded: () => void; mode: 'video' |
 
   function back() {
     if (document.fullscreenElement) void document.exitFullscreen()?.catch(() => {});
-    go(catchup ? `catchup/${item.id}` : youtube ? 'youtube' : `${item.kind === 'Movies' ? 'movies' : 'series'}/${item.id}`);
+    go(catchup ? catchupReturnPath(route) : youtube ? 'youtube' : `${item.kind === 'Movies' ? 'movies' : 'series'}/${item.id}`);
   }
   function seek(delta: number) { setPosition(Math.max(0, Math.min(duration, position + delta))); }
   const queue = [...new Set([item.id, 'light', 'discovery-video', 'calculus', 'slow'])].slice(0, 4).map(getMedia);
