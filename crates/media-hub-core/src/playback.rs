@@ -179,7 +179,12 @@ pub struct StreamPermit(Arc<StreamLimit>);
 
 impl StreamLimit {
     pub fn new(allow_multiple: bool) -> Self {
-        Self { state: Mutex::new(StreamLimitState { allow_multiple, active: 0 }) }
+        Self {
+            state: Mutex::new(StreamLimitState {
+                allow_multiple,
+                active: 0,
+            }),
+        }
     }
 
     pub fn set_allow_multiple(&self, allow_multiple: bool) {
@@ -188,7 +193,9 @@ impl StreamLimit {
 
     pub fn try_acquire(self: &Arc<Self>) -> Option<StreamPermit> {
         let mut state = self.state.lock().unwrap();
-        if !state.allow_multiple && state.active > 0 { return None; }
+        if !state.allow_multiple && state.active > 0 {
+            return None;
+        }
         state.active += 1;
         Some(StreamPermit(self.clone()))
     }

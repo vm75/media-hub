@@ -17,11 +17,14 @@ impl Store {
 
     pub fn named(mut library: Library, name: &'static str) -> Self {
         let (jobs, pending) = mpsc::channel::<Job>();
-        thread::Builder::new().name(format!("sqlite-{name}")).spawn(move || {
-            for job in pending {
-                job(&mut library);
-            }
-        }).expect("SQLite worker");
+        thread::Builder::new()
+            .name(format!("sqlite-{name}"))
+            .spawn(move || {
+                for job in pending {
+                    job(&mut library);
+                }
+            })
+            .expect("SQLite worker");
         Self { jobs, name }
     }
 
@@ -36,7 +39,11 @@ impl Store {
         T: Send + 'static,
         E: Display + 'a,
     {
-        self.run_named(std::panic::Location::caller().file(), std::panic::Location::caller().line(), job)
+        self.run_named(
+            std::panic::Location::caller().file(),
+            std::panic::Location::caller().line(),
+            job,
+        )
     }
 
     async fn run_named<T, E>(
@@ -53,7 +60,9 @@ impl Store {
         let name = self.name;
         let queued = Instant::now();
         let id = crate::diagnostics::id();
-        crate::diagnostics::log(format_args!("db queued id={id} worker={name} source={file}:{line}"));
+        crate::diagnostics::log(format_args!(
+            "db queued id={id} worker={name} source={file}:{line}"
+        ));
         self.post(move |db| {
             let queue_ms = queued.elapsed().as_millis();
             if !reply.is_closed() {
