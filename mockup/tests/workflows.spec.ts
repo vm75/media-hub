@@ -473,7 +473,7 @@ test('mobile layouts and TV directional focus including Catch-up', async ({ page
   await expect(page.getByRole('heading', { name: 'Stranger Things', exact: true })).toBeVisible();
 });
 
-test('settings consolidate management and disable deferred library', async ({ page }) => {
+test('settings consolidate management and show synthetic Local Library grants', async ({ page }) => {
   await page.goto('/#settings');
   await page.getByRole('link', { name: 'Settings' }).focus();
   await page.keyboard.press('ArrowDown');
@@ -488,10 +488,12 @@ test('settings consolidate management and disable deferred library', async ({ pa
   await expect(page.getByRole('button', { name: 'Add Portal' })).toBeVisible();
   await settings.getByRole('button', { name: 'Profile Management' }).click();
   await expect(page.getByRole('button', { name: 'Add Profile' })).toBeVisible();
-  await expect(settings.getByRole('button', { name: 'Local Library' })).toBeDisabled();
+  await expect(settings.getByRole('button', { name: 'Local Library' })).toBeEnabled();
   await page.goto('/#settings/Local%20Library');
-  await expect(page.getByRole('heading', { name: 'Portal Management' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Add Folder' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Local Library' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Family films' })).toBeVisible();
+  await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
+  await expect(page.getByText('Movies · Available · 1 item')).toBeVisible();
   await settings.getByRole('button', { name: 'YouTube' }).click();
   await expect(page.getByText('Google account', { exact: true })).toBeVisible();
   await settings.getByRole('button', { name: 'Appearance' }).click();

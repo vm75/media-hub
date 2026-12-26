@@ -13,7 +13,11 @@ pub struct SeriesSync {
 
 impl SeriesSync {
     pub fn with_order(newest_first: bool) -> Self {
-        Self { pages: SeriesPages::with_order(newest_first), newest_first, ..Self::default() }
+        Self {
+            pages: SeriesPages::with_order(newest_first),
+            newest_first,
+            ..Self::default()
+        }
     }
 
     /// Return the final count only after committing the entire hierarchy.
@@ -47,7 +51,9 @@ impl SeriesSync {
             }
         } else {
             self.seasons = entries.into_iter().map(|e| e.id).enumerate().collect();
-            if self.newest_first { self.seasons.make_contiguous().reverse(); }
+            if self.newest_first {
+                self.seasons.make_contiguous().reverse();
+            }
         }
         if !self.seasons.is_empty() {
             return Ok(None);
@@ -68,8 +74,15 @@ pub(crate) async fn cache_list(
     season: Option<String>,
     entries: &[SeriesEntry],
 ) -> Result<(), String> {
-    let nodes: Vec<_> = entries.iter().map(|entry| SeriesNode {
-        id: entry.id.clone(), title: entry.title.clone(), number: entry.number.clone(),
-    }).collect();
-    store.run(move |db| db.cache_series_nodes(&account, &movie, season.as_deref(), &nodes)).await
+    let nodes: Vec<_> = entries
+        .iter()
+        .map(|entry| SeriesNode {
+            id: entry.id.clone(),
+            title: entry.title.clone(),
+            number: entry.number.clone(),
+        })
+        .collect();
+    store
+        .run(move |db| db.cache_series_nodes(&account, &movie, season.as_deref(), &nodes))
+        .await
 }

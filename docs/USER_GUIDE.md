@@ -237,12 +237,15 @@ Use a private directory (mode 0700), with private JSON files (0600) and an autho
   "listen": "127.0.0.1:8080",
   "database": "library.sqlite",
   "web_ui": "/absolute/path/to/apps/web-ui/dist-browser",
-  "accounts": [{"id": "home", "label": "Home", "settings": "portal.json"}],
-  "clients": [{"id": "tv", "token": "REPLACE_WITH_64_HEX_CHARACTERS", "account": "home", "profile": "Default"}]
+  "accounts": [{"id": "home", "label": "Home", "settings": "portal.json",
+    "local_libraries": [{"id":"films","label":"Family films","kind":"movie","path":"/library/movies"}]}],
+  "clients": [{"id": "tv", "token": "REPLACE_WITH_64_HEX_CHARACTERS", "account": "home", "profile": "Default", "local_library":"manage"}]
 }
 ```
 
-Paths relative to the JSON resolve in its directory. Optional `profile_id` must identify an existing profile in that account. In a container use `0.0.0.0:8080` and `/opt/media-hub/web`; publish only on loopback behind TLS. The service exposes `/api/v1/health` without authentication; use scoped credentials for other requests. See `crates/media-hub-server/src/config.rs` for current configuration fields. Do not use a keyring reference as a server portal JSON. Stop writers before backup/migration. Never open the production DB concurrently in the reference clients.
+Paths relative to the JSON resolve in its directory, except local library roots, which must be absolute and disjoint from server state and web assets. Root paths are administrator-owned and are reloaded on restart. Mount media read-only, for example `/srv/films:/library/movies:ro`. Each client defaults to `local_library: "none"`; `read` grants local catalog access, and `manage` also grants scanning controls. Optional `profile_id` must identify an existing profile in that account. In a container use `0.0.0.0:8080` and `/opt/media-hub/web`; publish only on loopback behind TLS. The service exposes `/api/v1/health` without authentication; use scoped credentials for other requests. See `crates/media-hub-server/src/config.rs` for current configuration fields. Do not use a keyring reference as a server portal JSON. Stop writers before backup/migration. Never open the production DB concurrently in the reference clients.
+
+The Local Library routes are `GET /api/v1/local-library/roots`, `POST /api/v1/local-library/roots/{id}/scan`, `DELETE /api/v1/local-library/scans/{job}`, `GET /api/v1/catalog?kind=movie&source=local&category={root-id}`, `GET /api/v1/details?kind=movie|series&id={id}&source=local`, `GET /api/v1/artwork?source=local&kind=movie|series|season|episode&id={id}&role=poster|backdrop|thumb`, and `POST /api/v1/playback` with `{"source":"local","kind":"movie|series","id":"..."}` (returning an authenticated `/api/v1/saved/stream/...` ticket with HTTP byte-range support). A missing mount reports unavailable while leaving other roots and portal access usable. Local Library remains disabled by default (`local_library: "none"`) until real-media and physical Android TV qualification are completed.
 
 
 Save `staging/portal.json` with your authorized Stalker provider settings. This example is for a generic device; replace the endpoint, MAC and other device identifiers with the values required by your provider. MAG520 configurations require their corresponding device fields and `mag520: true`.

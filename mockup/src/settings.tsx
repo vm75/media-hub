@@ -78,14 +78,15 @@ const settingsTabs = ['Portal Management', 'Profile Management', 'Local Library'
 export function SettingsPage() {
   const { route, go, state, setState, setModal } = useSession();
   const requested = route[0] === 'profiles' ? 'Profile Management' : route[0] === 'portals' ? 'Portal Management' : route[1];
-  const tab = settingsTabs.find(name => name === requested && name !== 'Local Library') ?? settingsTabs[0];
+  const tab = settingsTabs.find(name => name === requested) ?? settingsTabs[0];
   return <><Heading title="Settings" /><div className="settings-layout">
-    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus={name !== 'Local Library'} disabled={name === 'Local Library'} primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => { if (tab !== name && name !== 'Local Library') go(`settings/${name}`); }}>{name}</Button>)}</aside>
+    <aside className="panel settings-nav" aria-label="Settings sections">{settingsTabs.map(name => <Button selectOnFocus primary={tab === name} aria-pressed={tab === name} key={name} onClick={() => { if (tab !== name) go(`settings/${name}`); }}>{name}</Button>)}</aside>
     <section className="panel settings-main">
       {tab === 'Portal Management' && <Portals />}
       {tab === 'Profile Management' && <Profiles />}
       {tab === 'Appearance' && <Appearance />}
       {tab === 'Remote control' && <RemoteControlPreview />}
+      {tab === 'Local Library' && <LocalLibraryPreview />}
       {tab === 'YouTube' && <><h2>YouTube</h2><p className="muted">One Google account for YouTube subscriptions on this server.</p><div className="account-box"><span className="avatar">G</span><div><strong>Google account</strong><small>{state.google ? 'viewer@example.com' : 'No account connected'}</small><small className={state.google ? 'good' : 'muted'}><MaterialIcon name="circle" className="status-dot" />{state.google ? 'Connected' : 'Disconnected'}</small></div>
         <Button onClick={() => state.google ? setState(current => ({ ...current, google: false })) : setModal({ type: 'google' })}>{state.google ? 'Disconnect' : 'Connect Google'}</Button></div>
         <Button onClick={() => go('pair')}>Link with TV code</Button>
@@ -93,6 +94,15 @@ export function SettingsPage() {
         <p className="footnote">Google credentials are encrypted on the server. No YouTube playback history is retrieved. Disconnect removes authorization for this profile only. To revoke Google access for the application across profiles, manage access at security.google.com/settings/security/permissions. YouTube Terms: youtube.com/t/terms. Google Privacy Policy: policies.google.com/privacy.</p></>}
     </section>
   </div></>;
+}
+
+function LocalLibraryPreview() {
+  const [state, setState] = useState<'idle' | 'running' | 'completed' | 'canceled'>('idle');
+  return <div className="list-page"><h2>Local Library</h2><p className="muted">Synthetic read and manage grant fixture.</p>
+    <section className="panel portal"><div><h3>Family films</h3><p>Movies · Available · {state === 'completed' ? '1 item' : '0 items'}</p><small>{state}</small></div>
+      <div className="actions">{state === 'running' ? <Button onClick={() => setState('canceled')}>Cancel</Button> : <Button onClick={() => setState('completed')}>{state === 'completed' ? 'Scan again' : state === 'canceled' ? 'Retry' : 'Scan'}</Button>}</div></section>
+    <section className="panel portal"><div><h3>TV collection</h3><p>TV Shows · Offline · 0 items</p><small>root_unavailable</small></div><Button disabled>Scan</Button></section>
+  </div>;
 }
 
 export function Portals() {

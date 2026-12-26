@@ -18,9 +18,13 @@ export type ServerItem = {
   year?: string | null;
   seasons?: number | null;
   updated?: number | null;
+  source?: 'portal' | 'local';
+  available?: boolean;
+  versions?: { id: string; label: string; mime?: string }[];
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
+export type LocalLibraryRoot = {id:string;label:string;kind:'movie'|'series';available:boolean;count:number;last_success:number|null;state:string;examined:number;skipped:number;code:string|null;job?:string};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
 export type CatchupOptions = { q?: string; sort?: BrowseOrder; pin_favorites?: boolean };
@@ -325,6 +329,11 @@ export class ServerApi {
   createProfile(name: string) { return this.call<ServerProfile>('POST', endpoint('profiles'), { name }); }
   renameProfile(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('profiles/' + id), { name }); }
   capabilities() { return this.call<Record<string, boolean | number>>('GET', endpoint('capabilities')); }
+  localLibraryRoots() { return this.call<{items:LocalLibraryRoot[]}>('GET', endpoint('local-library/roots')); }
+  scanLocalLibrary(id:string) { return this.call<{job:string;state:string}>('POST', endpoint(`local-library/roots/${encodeURIComponent(id)}/scan`), {}); }
+  cancelLocalLibraryScan(job:string) { return this.call<{job:string;state:string}>('DELETE', endpoint(`local-library/scans/${encodeURIComponent(job)}`)); }
+  localCatalog(kind:'movie'|'series',category?:string,q='',offset=0,limit=50) { return this.call<{items:ServerItem[];total:number;limit:number;revision:string}>('GET', endpoint('catalog',{kind,source:'local',...(category&&{category}),...(q&&{q}),offset,limit})); }
+  localDetails(kind:'movie'|'series',id:string) { return this.call<Record<string,unknown>>('GET', endpoint('details',{kind,id,source:'local'})); }
   connection(id: string, connect = false) {
     return this.call<Connection>(connect ? 'POST' : 'GET', endpoint('portals/' + encodeURIComponent(id) + '/connection'), connect ? {} : undefined);
   }

@@ -150,6 +150,10 @@ Catalog scans remain serial and yield between pages. VOD/series checkpoints vali
 
 No native portal search or parallel metadata mode is enabled. Serial scheduling retains independent cached-read access; a browse request can promote an already waiting catalog page. The local full-scope search and random-access catalog APIs do not issue provider calls.
 
+## Local Library
+
+Read-only, administrator-configured movie and TV show roots (`accounts[].local_libraries`) are isolated per logical account under the `catalog-v1/<hash>/local` namespace (schema version 32: `local_library_roots`, `local_library_files`), reusing existing `categories`, `media`, `membership`, `metadata`, `series_nodes`, `series_episodes`, `episode_identity` and `series_coverage` tables. Access is opt-in per client via `clients[].local_library` (`none` default, `read`, `manage`). All filesystem discovery, NFO/artwork reads and playback streams use directory-relative, no-follow opens (`openat` with `O_NOFOLLOW | O_CLOEXEC` on Linux) verifying file identity (`dev`, `ino`, `size`, `modified`) without exposing paths in APIs, logs or events. Local playback reuses `/api/v1/saved/stream/{client}/{ticket}` with HTTP Range support (`200`, `206`, `416`) while bypassing provider locks and stream slots.
+
 ## Storage invariants and schema
 
 SQLite migrations are additive where possible and transactional. Keep database, configuration, encryption keys and managed media backed up together; never share a live database between the server and the Python reference client. The authoritative schema and migration sequence are in `crates/media-hub-library`; the following records durable behavior rather than an exhaustive duplicate table listing.
