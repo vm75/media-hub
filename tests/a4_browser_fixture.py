@@ -145,6 +145,13 @@ def main():
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
             "testsrc2=size=160x90:rate=15", "-t", "60", *encoding, "-threads", "1", str(video),
         ], check=True)
+        movies = root / "movies" / "North Pier (2024)"
+        season = root / "shows" / "Miscellaneous" / "Signal House (2022)" / "Season 01"
+        for directory, name in [(movies, "North Pier (2024)"), (season, "E01 - Arrival")]:
+            directory.mkdir(parents=True)
+            (directory / (name + video.suffix)).write_bytes(video.read_bytes())
+        (movies / "movie.nfo").write_text("<movie><plot>Harbor story.</plot></movie>")
+        (movies / "poster.jpg").write_bytes(POSTER)
         portal.hls = {}
         if not webm:
             subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(video), "-c", "copy", "-t", "20",
@@ -158,9 +165,14 @@ def main():
         config = {
             "listen": os.environ["MEDIA_HUB_BROWSER_TEST_LISTEN"], "database": "library.sqlite",
             "web_ui": str(ROOT / "apps/web-ui/dist-browser"),
-            "accounts": [{"id": "home", "label": "Fixture portal", "settings": "portal.json"}],
+            "accounts": [{"id": "home", "label": "Fixture portal", "settings": "portal.json",
+                          "local_libraries": [
+                              {"id": "films", "label": "Personal Tamil", "kind": "movie", "path": str(root / "movies")},
+                              {"id": "shows", "label": "Favourite Hindi", "kind": "series", "path": str(root / "shows")},
+                          ]}],
             "clients": [
                 {"id": "browser", "token": "a" * 64, "account": "home", "profile": "Default"},
+                {"id": "library", "token": "c" * 64, "account": "home", "profile": "Library", "local_library": "manage"},
                 {"id": "reader", "token": "b" * 64, "account": "home", "profile": "Other grant"},
             ],
         }

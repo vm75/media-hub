@@ -676,8 +676,8 @@ export function Row({ title, detail, open, trailing, leading, onFocus, onHold, s
   })}>{open ? <button className="row-main" data-navigation={selectOnFocus ? 'select-on-focus' : undefined} aria-pressed={selectOnFocus ? selected : undefined} data-focus-id={focusId} {...handlers} onFocus={onFocus}>{content}</button> : <div className="row-main">{content}</div>}{trailing}</div>;
 }
 
-export function Dialog({ title, children, close, className = '', initialFocus }: {
-  title: string; children: ReactNode; close: () => void; className?: string; initialFocus?: RefObject<HTMLElement | null>;
+export function Dialog({ title, children, close, className = '', initialFocus, headerActions }: {
+  title: string; children: ReactNode; close: () => void; className?: string; initialFocus?: RefObject<HTMLElement | null>; headerActions?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
@@ -691,7 +691,7 @@ export function Dialog({ title, children, close, className = '', initialFocus }:
     };
   }, [initialFocus]);
   return <dialog ref={dialog} data-tv-color-scope className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
-    <div className="dialog-inner"><header><h2>{title}</h2><IconButton label="Close" onClick={close}><X /></IconButton></header>{children}</div>
+    <div className="dialog-inner"><header><h2>{title}</h2><div className="dialog-header-actions">{headerActions}<IconButton label="Close" onClick={close}><X /></IconButton></div></header>{children}</div>
   </dialog>;
 }
 

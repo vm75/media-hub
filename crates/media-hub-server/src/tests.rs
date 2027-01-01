@@ -103,6 +103,54 @@ fn client(id: &str, token: &str, account: &str, profile: &str) -> Client {
 }
 
 #[tokio::test]
+async fn local_library_manager_selects_folder_and_edits_first_category() {
+    let fixture=Fixture::new();
+    let media=Fixture::new();
+    let config=fixture.config("https://portal.example.invalid/stalker_portal/server/load.php");
+    let app=App::new_for_test(config,None).unwrap();
+    let router=api::router(app.clone());
+    app.store.run(|db|db.set_local_access("one","a",3)).await.unwrap();
+    let (_,caps)=request(&router,"GET","/api/v1/capabilities",Some(A),None).await;
+    assert_eq!(caps["local_categories"],true);
+    let mut path="/api/v1/local-library/folders".to_owned();
+    let mut folder=String::new();
+    for component in media.dir.iter().skip(1){
+        let mut offset=0;
+        loop{
+            let sep=if path.contains('?'){"&"}else{"?"};
+            let (st,res)=request(&router,"GET",&format!("{path}{sep}offset={offset}"),Some(A),None).await;
+            assert_eq!(st,StatusCode::OK);
+            if let Some(row)=res["items"].as_array().unwrap().iter().find(|r|r["name"]==component.to_str().unwrap()){
+                folder=row["handle"].as_str().unwrap().to_string();
+                path=format!("/api/v1/local-library/folders?handle={folder}");
+                break;
+            }
+            assert_eq!(res["more"],true);
+            offset+=100;
+        }
+    }
+    let body=json!({"label":"Personal Tamil","kind":"movie","folder":folder});
+    let url="/api/v1/local-library/roots";
+    assert_eq!(request(&router,"POST",url,Some(B),Some(body.clone())).await.0,StatusCode::FORBIDDEN);
+    let (status,data)=request(&router,"POST",url,Some(A),Some(body)).await;
+    assert_eq!(status,StatusCode::OK);
+    let id=data["id"].as_str().unwrap();
+    for _ in 0..100 {
+        let (_,roots)=request(&router,"GET",url,Some(A),None).await;
+        if roots["items"][0]["state"]=="completed"{break;}
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let edit=format!("{url}/{id}");
+    let rename=json!({"label":"Renamed","kind":"movie","revision":1});
+    assert_eq!(request(&router,"PUT",&edit,Some(A),Some(rename.clone())).await.0,StatusCode::OK);
+    assert_eq!(request(&router,"PUT",&edit,Some(A),Some(rename)).await.0,StatusCode::CONFLICT);
+    assert_eq!(request(&router,"DELETE",&format!("{edit}?revision=2"),Some(A),None).await.0,StatusCode::OK);
+    assert!(media.dir.is_dir());
+    assert_eq!(request(&router,"GET",url,Some(A),None).await.1["items"],json!([]));
+    app.stop().await;
+}
+
+#[tokio::test]
 async fn local_library_read_and_manage_grants_scope_roots_and_scan_results() {
     let fixture = Fixture::new();
     let root = fixture.dir.join("films");
@@ -204,6 +252,21 @@ async fn local_library_read_and_manage_grants_scope_roots_and_scan_results() {
         "image/jpeg"
     );
 
+    let (status,_) = request(&router,"PUT","/api/v1/favorites",Some(A),Some(json!({"source":"local","kind":"movie","id":movie_id,"value":true}))).await;
+    assert_eq!(status,StatusCode::OK);
+    let (_, starred)=request(&router,"GET","/api/v1/catalog?kind=movie&source=local&category=films",Some(A),None).await;
+    assert_eq!(starred["items"][0]["favorite"],true);
+    let (status,_) = request(&router,"GET","/api/v1/local-library/folders",Some(A),None).await;
+    assert_eq!(status,StatusCode::FORBIDDEN);
+
+    for url in ["/api/v1/catalog?source=all&kind=movie&window=true","/api/v1/favorites?window=true","/api/v1/search?q=North&window=true"] {
+        let (st,res)=request(&router,"GET",url,Some(A),None).await;
+        assert_eq!(st,StatusCode::OK,"{url}");
+        assert_eq!(res["items"][0]["source"],"local","{url}");
+        assert_eq!(res["items"][0]["favorite"],true);
+    }
+    let (st,_)=request(&router,"PUT","/api/v1/watch?source=local",Some(A),Some(json!({"kind":"movie","id":movie_id,"watched":true}))).await;
+    assert_eq!(st,StatusCode::OK);
     // Local movie playback start issues a saved/stream ticket without provider calls.
     let (status, play) = request(
         &router,

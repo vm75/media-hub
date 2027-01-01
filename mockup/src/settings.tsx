@@ -97,11 +97,30 @@ export function SettingsPage() {
 }
 
 function LocalLibraryPreview() {
+  const [editing, setEditing] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const [folder, setFolder] = useState('/cinema/tamil');
+  const [name, setName] = useState('Personal Tamil');
+  const [kind, setKind] = useState<'movie' | 'series'>('movie');
   const [state, setState] = useState<'idle' | 'running' | 'completed' | 'canceled'>('idle');
-  return <div className="list-page"><h2>Local Library</h2><p className="muted">Synthetic read and manage grant fixture.</p>
-    <section className="panel portal"><div><h3>Family films</h3><p>Movies · Available · {state === 'completed' ? '1 item' : '0 items'}</p><small>{state}</small></div>
-      <div className="actions">{state === 'running' ? <Button onClick={() => setState('canceled')}>Cancel</Button> : <Button onClick={() => setState('completed')}>{state === 'completed' ? 'Scan again' : state === 'canceled' ? 'Retry' : 'Scan'}</Button>}</div></section>
-    <section className="panel portal"><div><h3>TV collection</h3><p>TV Shows · Offline · 0 items</p><small>root_unavailable</small></div><Button disabled>Scan</Button></section>
+  return <div className="list-page"><header className="management-heading"><div><h2>Local Library</h2><p className="muted">Changes to categories leave your media files in place.</p></div><Button onClick={() => setState('idle')}>Refresh status</Button></header>
+    {browsing ? <section className="panel list-page">
+      <h3>/cinema</h3>
+      <div className="actions"><Button onClick={() => setBrowsing(false)}>Up</Button><Button>Refresh</Button></div>
+      <div className="actions"><Button onClick={() => setFolder('/cinema/tamil')}>tamil</Button><Button onClick={() => setFolder('/cinema/family')}>family</Button></div>
+      <div className="actions"><Button primary onClick={() => setBrowsing(false)}>Use this folder</Button><Button onClick={() => setBrowsing(false)}>Cancel</Button></div>
+    </section> : editing ? <section className="panel editor">
+      <h3>Add category</h3>
+      <label>Name<input maxLength={128} value={name} onChange={e => setName(e.target.value)} /></label>
+      <div className="actions"><Button primary={kind === 'movie'} onClick={() => setKind('movie')}>Movie</Button><Button primary={kind === 'series'} onClick={() => setKind('series')}>TV Show</Button></div>
+      <p>{folder}</p>
+      <div className="actions"><Button onClick={() => setBrowsing(true)}>Browse folders</Button><Button primary onClick={() => setEditing(false)}>Save</Button><Button onClick={() => setEditing(false)}>Cancel</Button></div>
+    </section> : <>
+      <Button primary onClick={() => setEditing(true)}>Add category</Button>
+      <section className="panel portal"><div><h3>Personal Tamil</h3><small>/cinema/tamil</small><p>Movies · Available · {state === 'completed' ? '1 item' : '0 items'}</p><small>{state}</small></div>
+        <div className="actions"><Button disabled={state !== 'completed'}>Open in Movies</Button><Button onClick={() => setEditing(true)}>Edit</Button><Button>Remove</Button>{state === 'running' ? <Button onClick={() => setState('canceled')}>Cancel</Button> : <Button onClick={() => setState('completed')}>{state === 'completed' ? 'Scan again' : state === 'canceled' ? 'Retry' : 'Scan'}</Button>}</div></section>
+      <section className="panel portal"><div><h3>Favourite Hindi</h3><small>/archive/hindi</small><p>TV Shows · Offline · 0 items</p><small>root_unavailable</small></div><div className="actions"><Button disabled>Open in TV Shows</Button><Button disabled>Scan</Button></div></section>
+    </>}
   </div>;
 }
 

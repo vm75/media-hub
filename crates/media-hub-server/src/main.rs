@@ -63,6 +63,14 @@ async fn run() -> Result<(), String> {
         println!("{}", login::hash_password(&password)?);
         return Ok(());
     }
+    if path == "--library-admin" {
+        let args=std::env::args().skip(2).collect::<Vec<_>>();
+        let [file,account,client,action]=args.as_slice() else {return Err("Usage: --library-admin CONFIG ACCOUNT CLIENT grant|revoke".into())};
+        let config=config::Config::load(std::path::Path::new(file))?;
+        if !config.clients.iter().any(|c|&c.account==account && &c.id==client){return Err("Unknown account or client".into())}
+        let level=match action.as_str(){"grant"=>3,"revoke"=>0,_=>return Err("Expected grant or revoke".into())};
+        return media_hub_library::Library::open(&config.database).and_then(|db|db.set_local_access(account,client,level)).map_err(|_|"Cannot save library access".into());
+    }
     if path == "--remote-admin" {
         let config_path = std::env::args_os()
             .nth(2)

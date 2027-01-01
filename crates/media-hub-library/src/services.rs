@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 32 {
+    if version > 33 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version == 0 {
@@ -368,6 +368,36 @@ pub(super) fn migrate(db: &Connection) -> Result<()> {
             CREATE INDEX IF NOT EXISTS local_library_item ON local_library_files(account,kind,item_id,role);
             CREATE INDEX IF NOT EXISTS local_library_identity ON local_library_files(account,root,dev,ino,size,modified);
             PRAGMA user_version=32;")?;
+        tx.commit()?;
+    }
+    if version < 33 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("ALTER TABLE local_library_files RENAME TO local_files_v32;
+            DROP INDEX IF EXISTS local_library_item;
+            DROP INDEX IF EXISTS local_library_identity;
+            CREATE TABLE IF NOT EXISTS local_library_files(
+            account TEXT NOT NULL,root TEXT NOT NULL,path TEXT NOT NULL,kind TEXT NOT NULL,
+            role TEXT NOT NULL DEFAULT 'video',item_id TEXT NOT NULL,
+            parent_id TEXT NOT NULL DEFAULT '',season_id TEXT NOT NULL DEFAULT '',
+            version_id TEXT NOT NULL,label TEXT NOT NULL DEFAULT '',mime TEXT NOT NULL DEFAULT '',
+            dev INTEGER NOT NULL DEFAULT 0,ino INTEGER NOT NULL DEFAULT 0,
+            size INTEGER NOT NULL DEFAULT 0,modified INTEGER NOT NULL DEFAULT 0,
+            sidecar TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(account,root,path,role,item_id));
+            CREATE INDEX IF NOT EXISTS local_library_item ON local_library_files(account,kind,item_id,role);
+            CREATE INDEX IF NOT EXISTS local_library_identity ON local_library_files(account,root,dev,ino,size,modified);
+INSERT INTO local_library_files SELECT * FROM local_files_v32;
+            DROP TABLE local_files_v32;
+            CREATE TABLE IF NOT EXISTS local_imports(account TEXT PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS local_categories(
+                account TEXT NOT NULL, id TEXT NOT NULL, label TEXT NOT NULL,
+                kind TEXT NOT NULL CHECK(kind IN ('movie','series')), path TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(account,id));
+            CREATE TABLE IF NOT EXISTS local_access(
+                account TEXT NOT NULL, client TEXT NOT NULL,
+                level INTEGER NOT NULL CHECK(level BETWEEN 0 AND 3),
+                PRIMARY KEY(account,client));
+            PRAGMA user_version=33;")?;
         tx.commit()?;
     }
     Ok(())
@@ -944,7 +974,7 @@ mod migration_tests {
             lib.db
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            32
+            33
         );
     }
     #[test]

@@ -46,6 +46,7 @@ struct JobRecord {
 }
 
 struct ScanCommand {
+    replacement:Option<media_hub_library::LocalCategory>,
     account: String,
     root: LocalLibraryRoot,
     cancel: Arc<AtomicBool>,
@@ -102,6 +103,10 @@ impl LocalScanner {
         account: &str,
         root: LocalLibraryRoot,
     ) -> (String, &'static str) {
+        self.queue(app,account,root,None)
+    }
+
+    fn queue(&self,app:&Shared,account:&str,root:LocalLibraryRoot,replacement:Option<media_hub_library::LocalCategory>)->(String,&'static str){
         self.start(app);
         let key = (account.to_owned(), root.id.clone());
         let mut jobs = self.jobs.lock().unwrap();
@@ -130,7 +135,7 @@ impl LocalScanner {
         );
         drop(jobs);
         if let Some(tx) = self.tx.lock().unwrap().as_ref() {
-            let _ = tx.send(ScanCommand {
+            let _ = tx.send(ScanCommand {replacement,
                 account: account.to_owned(),
                 root,
                 cancel,
@@ -198,12 +203,19 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
     // Read previous files for stable rename/replacement ID assignment.
     let ns_prev = ns.clone();
     let root_prev = root_id.clone();
+    let previous=app.reads.run(move|db|db.local_root_state(&ns_prev,&root_prev)).await;
+    let ns_prev=ns.clone();let root_prev=root_id.clone();
     let prev_files = app
         .reads
-        .run(move |db| db.local_files_for_root(&ns_prev, &root_prev))
-        .await
-        .unwrap_or_default();
+        .run(move |db| db.local_files_for_root(&ns_prev, &root_prev)).await;
+    let Ok(prev_files)=prev_files else{
+        app.local_scanner.update(&account,&root_id,|r|{r.state="failed";r.code=Some("read_failed")});return;
+    };
 
+    let Ok(previous)=previous else{
+        app.local_scanner.update(&account,&root_id,|r|{r.state="failed";r.code=Some("read_failed")});return;
+    };
+    let prev_files=if previous.as_ref().is_some_and(|p|p.kind!=cmd.root.kind){vec![]}else{prev_files};
     let path = cmd.root.path.clone();
     let kind = cmd.root.kind.clone();
     let cancel_bg = cmd.cancel.clone();
@@ -229,7 +241,7 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
                 r.state = if canceled { "canceled" } else { "failed" };
                 r.code = Some(code);
             });
-            if !canceled && code == "root_unavailable" {
+            if cmd.replacement.is_none() && !canceled && code == "root_unavailable" {
                 let ns_u = ns.clone();
                 let rid_u = root_id.clone();
                 let rkind_u = cmd.root.kind.clone();
@@ -277,10 +289,36 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
         return;
     };
 
+    if cmd.replacement.is_none() && previous.as_ref().is_some_and(|r|r.last_success.is_some()&&(r.dev!=root_id_meta.dev||r.ino!=root_id_meta.ino)){
+        let ns=ns.clone();let rid=root_id.clone();let kind=cmd.root.kind.clone();
+        let _=app.store.run(move|db|db.set_local_root_availability(&ns,&rid,&kind,false,Some("mount_changed"))).await;
+        app.local_scanner.update(&account,&root_id,|r|{r.state="failed";r.code=Some("mount_changed")});
+        publish_event(&app,&account);return;
+    }
     let (examined, skipped) = (discovery.examined, discovery.skipped);
-    let batch = build_batch(&cmd.root.id, &cmd.root.kind, discovery, &prev_files);
+    let mut batch = build_batch(&cmd.root.id, &cmd.root.kind, discovery, &prev_files);
+    let directory=cmd.root.path.clone();
+    let Ok(Some(batch))=tokio::task::spawn_blocking(move||{
+        for file in batch.files.iter_mut().filter(|f|f.role!="video"){
+            let (_,identity)=local_library::open_relative_with_identity(&directory,std::path::Path::new(&file.path)).ok()?;
+            file.dev=identity.dev;file.ino=identity.ino;file.modified=identity.modified;file.size=identity.size;
+        }
+        Some(batch)
+    }).await else{
+        app.local_scanner.update(&account,&root_id,|r|{r.state="failed";r.code=Some("artwork_changed")});return;
+    };
     let count = batch.items.len();
 
+    let _guard=app.folders.edits.lock().await;
+    if cmd.cancel.load(Ordering::Acquire) {
+        app.local_scanner.update(&account,&root_id,|r|r.state="canceled");return;
+    }
+    if cmd.replacement.is_some() && app.local_libraries.read().unwrap().iter().any(|(a,roots)|roots.iter().any(|r|(a!=&account||r.id!=root_id)&&(cmd.root.path.starts_with(&r.path)||r.path.starts_with(&cmd.root.path)))){
+        app.local_scanner.update(&account,&root_id,|r|{r.state="failed";r.code=Some("folder_in_use")});return;
+    }
+    let replacement=cmd.replacement;
+    let replacing=replacement.is_some();
+    let owner=account.clone();
     cmd.committing.store(true, Ordering::Release);
     let ns_pub = ns.clone();
     let root_id_pub = root_id.clone();
@@ -289,7 +327,7 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
     let result = app
         .store
         .run(move |db| {
-            db.publish_local_root(
+            db.publish_category(
                 &ns_pub,
                 &root_id_pub,
                 &label_pub,
@@ -298,7 +336,7 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
                 root_id_meta.ino,
                 examined,
                 skipped,
-                &batch,
+                &batch,replacement.as_ref().map(|r|(owner.as_str(),r)),
             )
         })
         .await;
@@ -306,6 +344,9 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
 
     match result {
         Ok((_gen, changed)) => {
+            if replacing {
+                if let Some(root)=app.local_libraries.write().unwrap().get_mut(&account).and_then(|roots|roots.iter_mut().find(|r|r.id==root_id)){*root=cmd.root;}
+            }
             app.local_scanner.update(&account, &root_id, |r| {
                 r.state = "completed";
                 r.examined = examined;
@@ -313,7 +354,7 @@ async fn run_one_scan(app: Shared, cmd: ScanCommand) {
                 r.count = count;
                 r.code = None;
             });
-            if changed {
+            if changed||replacing {
                 publish_event(&app, &account);
             }
         }
@@ -476,7 +517,14 @@ fn build_batch(
     }
 
     for show in discovery.shows {
-        let show_id = local_library::opaque("s", &format!("{root_id}:s:{}", show.folder));
+        let matching=|ep:&local_library::DiscoveredEpisode|{
+            ep.versions.iter().filter_map(|v|{
+                let candidates=by_ident.get(&(v.identity.dev,v.identity.ino,v.identity.size,v.identity.modified))?;
+                (candidates.len()==1 && candidates[0].kind=="episode").then_some(candidates[0])
+            }).collect::<Vec<_>>()
+        };
+        let prior:HashSet<_>=show.seasons.iter().flat_map(|s|&s.episodes).flat_map(matching).map(|f|&f.parent_id).collect();
+        let show_id=if prior.len()==1{(*prior.iter().next().unwrap()).clone()}else{local_library::opaque("s", &format!("{root_id}:s:{}", show.folder))};
         for (role, path_opt) in [("poster", &show.art.poster), ("backdrop", &show.art.backdrop)] {
             if let Some(rel) = path_opt {
                 batch.files.push(LocalMediaFile {
@@ -499,8 +547,8 @@ fn build_batch(
             }
         }
         for season in show.seasons {
-            let season_id =
-                local_library::opaque("n", &format!("{root_id}:{}:season:{}", show.folder, season.season));
+            let prior:HashSet<_>=season.episodes.iter().flat_map(matching).filter(|f|f.parent_id==show_id).map(|f|&f.season_id).collect();
+            let season_id=if prior.len()==1{(*prior.iter().next().unwrap()).clone()}else{local_library::opaque("n", &format!("{root_id}:{}:season:{}", show.folder, season.season))};
             let s_rank = season.season as i64;
             let s_meta = json!({
                 "source": "local",
@@ -541,6 +589,7 @@ fn build_batch(
                     "{root_id}:{}:s{}e{}-{}",
                     show.folder, ep.season, ep.episode_start, ep.episode_end
                 );
+                let fallback_seed=if let Some(v)=ep.versions.first(){format!("{fallback_seed}:{}:{}:{}:{}",v.identity.dev,v.identity.ino,v.identity.size,v.identity.modified)}else{fallback_seed};
                 let ep_id = resolve_parent_item(&ep.versions, "e", &fallback_seed);
                 let mut version_meta = Vec::new();
                 for v in &ep.versions {
@@ -641,7 +690,8 @@ fn build_batch(
 
 pub async fn prune_and_startup_scan(app: &Shared) {
     app.local_scanner.start(app);
-    for (account, roots) in &app.local_libraries {
+    let snapshot=app.local_libraries.read().unwrap().clone();
+    for (account, roots) in &snapshot {
         let ns = local_library_namespace(account);
         let active: Vec<String> = roots.iter().map(|r| r.id.clone()).collect();
         let ns_p = ns.clone();
@@ -658,14 +708,24 @@ pub async fn prune_and_startup_scan(app: &Shared) {
 pub async fn roots(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = api::auth(&app, &headers).await?;
     let roots = app
-        .local_libraries
+        .local_libraries.read().unwrap()
         .get(&grant.account)
         .cloned()
         .unwrap_or_default();
     if grant.local_library == LocalLibraryAccess::None || roots.is_empty() {
         return Ok(Json(json!({"items": []})));
     }
+    let account=grant.account.clone();
+    let definitions=if level(&app,&grant).await?==3{app.reads.run(move|db|db.local_categories(&account)).await.map_err(|_|Error::internal())?}else{vec![]};
     let ns = local_library_namespace(&grant.account);
+    let profile=profile(&app,&grant).await?;
+    let hidden=app.reads.run(move|db|{
+        let mut hidden=HashSet::new();
+        for kind in ["movie","series"]{
+            hidden.extend(db.cached_categories(profile,kind)?.into_iter().filter(|r|r.hidden).map(|r|r.id));
+        }
+        Ok::<_,rusqlite::Error>(hidden)
+    }).await.map_err(|_|Error::internal())?;
     let states = app
         .reads
         .run(move |db| db.local_root_states(&ns))
@@ -707,7 +767,8 @@ pub async fn roots(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
             "id": root.id,
             "label": root.label,
             "kind": root.kind,
-            "available": fs_available,
+            "hidden":hidden.contains(&root.id),
+            "available": fs_available && code!=Some("mount_changed"),
             "count": count,
             "last_success": last_success,
             "state": state,
@@ -719,6 +780,10 @@ pub async fn roots(State(app): State<Shared>, headers: HeaderMap) -> Result<Json
             if let Some(j) = active_job.filter(|j| matches!(j.state, "queued" | "running" | "canceling")) {
                 obj["job"] = json!(j.job_id);
             }
+        }
+        if let Some(def)=definitions.iter().find(|d| d.id==root.id){
+            obj["revision"]=json!(def.revision);
+            obj["location"]=json!(def.path);
         }
         items.push(obj);
     }
@@ -737,8 +802,9 @@ pub async fn scan(
     if !crate::config::valid_id(&id) {
         return Err(Error::invalid());
     }
+    let _guard=app.folders.edits.lock().await;
     let root = app
-        .local_libraries
+        .local_libraries.read().unwrap()
         .get(&grant.account)
         .and_then(|r| r.iter().find(|r| r.id == id))
         .cloned()
@@ -876,4 +942,182 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=-16", 1024), Some((1008, 1023)));
         assert_eq!(parse_byte_range("bytes=50-40", 1024), None);
     }
+}
+
+use crate::state::Grant;
+use std::path::PathBuf;
+use axum::extract::Query;
+use serde::Deserialize;
+
+#[derive(Default)]
+struct FolderHandles {
+    entries: HashMap<String, (String, String, PathBuf, local_library::RootIdentity)>,
+    order: std::collections::VecDeque<String>,
+}
+
+#[derive(Default)]
+pub struct Folders {
+    handles: Mutex<FolderHandles>,
+    edits: tokio::sync::Mutex<()>,
+}
+fn token()->Result<String>{
+    let mut buf=[0u8;16];
+    getrandom::fill(&mut buf).map_err(|_|Error::internal())?;
+    Ok(format!("{:032x}",u128::from_ne_bytes(buf)))
+}
+pub async fn level(app:&App,g:&Grant)->Result<u8>{
+    let (a,c)=(g.account.clone(),g.client.clone());
+    app.reads.run(move|db|db.local_access(&a,&c)).await.map_err(|_|Error::internal())
+}
+async fn manager(app:&Shared,headers:&HeaderMap)->Result<Grant>{
+    let g=api::auth(app,headers).await?;
+    if level(app,&g).await?!=3{return Err(Error::forbidden())}
+    Ok(g)
+}
+pub async fn access(State(app):State<Shared>,headers:HeaderMap)->Result<Json<Value>>{
+    let g=manager(&app,&headers).await?;
+    let mut items=vec![];
+    for client in app.grants.iter().filter(|c|c.account==g.account){
+        items.push(json!({"client":client.client,"level":level(&app,client).await?}));
+    }
+    Ok(Json(json!({"items":items})))
+}
+#[derive(Deserialize)]
+pub struct Access {client:String,level:u8}
+pub async fn set_access(State(app):State<Shared>,headers:HeaderMap,Json(data):Json<Access>)->Result<Json<Value>>{
+    let g=manager(&app,&headers).await?;
+    let client=app.grants.iter().find(|c|c.account==g.account&&c.client==data.client).ok_or_else(Error::missing)?;
+    if data.level>2||level(&app,client).await?==3{return Err(Error::forbidden())}
+    let account=g.account.clone();
+    app.store.run(move|db|db.set_local_access(&account,&data.client,data.level)).await.map_err(|_|Error::internal())?;
+    crate::sessions::close_revoked(&app).await;
+    publish_event(&app,&g.account);
+    Ok(Json(json!({})))
+}
+
+fn visible(app:&App,p:&std::path::Path)->bool{
+    !["/etc","/proc","/dev","/sys","/run","/root","/boot","/usr","/bin","/sbin","/lib","/lib64","/var/lib","/var/run","/var/log"].iter().any(|d|p.starts_with(d))
+    && !app.protected.iter().any(|d|p.starts_with(d))
+    && !p.components().any(|c|c.as_os_str().to_string_lossy().starts_with('.'))
+    && std::fs::canonicalize(p).is_ok_and(|real|real==p)
+}
+fn selectable(app:&App,p:&std::path::Path)->bool{
+    p.parent().is_some()&&visible(app,p)&&!app.protected.iter().any(|d|d.starts_with(p)) && p!=std::path::Path::new("/var")
+}
+fn resolve(app:&App,g:&Grant,key:&str)->Result<PathBuf>{
+    let (a,c,p,id)=app.folders.handles.lock().unwrap().entries.get(key).cloned().ok_or_else(Error::missing)?;
+    if a!=g.account||c!=g.client||!visible(app,&p)||local_library::root_identity(&p).ok()!=Some(id){return Err(Error::missing())}
+    Ok(p)
+}
+#[derive(Deserialize)]
+pub struct FolderQuery {handle:Option<String>,#[serde(default)] offset:usize}
+pub async fn folders(State(app):State<Shared>,headers:HeaderMap,Query(q):Query<FolderQuery>)->Result<Json<Value>>{
+    let g=manager(&app,&headers).await?;
+    tokio::task::spawn_blocking(move||{
+        let dir=match q.handle{Some(ref h)=>resolve(&app,&g,h)?,None=>PathBuf::from("/")};
+        let mut children=local_library::directory_entries(&dir).map_err(|_|Error::forbidden())?.flatten()
+            .filter(|e|e.file_type().is_ok_and(|t|t.is_dir())&&visible(&app,&dir.join(e.file_name())))
+            .map(|e|dir.join(e.file_name())).collect::<Vec<_>>();
+        children.sort();
+        let mut items=vec![];
+        let mut handles=app.folders.handles.lock().unwrap();
+        for p in children.iter().skip(q.offset).take(100){
+            let Ok(id)=local_library::root_identity(p) else{continue};
+            let key=token()?;
+            while handles.order.len()>=8192{
+                if let Some(old)=handles.order.pop_front(){handles.entries.remove(&old);}
+            }
+            handles.order.push_back(key.clone());
+            handles.entries.insert(key.clone(),(g.account.clone(),g.client.clone(),p.clone(),id));
+            items.push(json!({"name":p.file_name().unwrap().to_string_lossy(),"handle":key}));
+        }
+        Ok(Json(json!({"location":dir,"items":items,"selectable":selectable(&app,&dir),"more":children.len()>q.offset.saturating_add(100)})))
+    }).await.map_err(|_|Error::internal())?
+}
+#[derive(Deserialize,Default)]
+pub struct Edit {#[serde(default)] revision:i64,#[serde(default)]label:String,#[serde(default)]kind:String,folder:Option<String>}
+pub async fn save(State(app):State<Shared>,headers:HeaderMap,Json(data):Json<Edit>)->Result<Json<Value>>{
+    if data.revision!=0||data.folder.is_none(){return Err(Error::invalid())}
+    change(app,headers,token()?,data,false).await
+}
+pub async fn edit(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<String>,Json(data):Json<Edit>)->Result<Json<Value>>{
+    if data.revision<=0{return Err(Error::invalid())}
+    change(app,headers,id,data,false).await
+}
+pub async fn remove(State(app):State<Shared>,headers:HeaderMap,Path(id):Path<String>,Query(data):Query<Edit>)->Result<Json<Value>>{
+    if data.revision<=0{return Err(Error::invalid())}
+    change(app,headers,id,data,true).await
+}
+async fn change(app:Shared,headers:HeaderMap,id:String,data:Edit,remove:bool)->Result<Json<Value>>{
+    let _lock=app.folders.edits.lock().await;
+    let g=manager(&app,&headers).await?;
+    let a=g.account.clone();
+    let defs=app.store.run(move|db|db.local_categories(&a)).await.map_err(|_|Error::internal())?;
+    let old=defs.iter().find(|d|d.id==id);
+    if old.map_or(0,|d|d.revision)!=data.revision||app.local_scanner.snapshot(&g.account,&id).is_some_and(|j|matches!(j.state,"queued"|"running"|"canceling")){return Err(Error::library_conflict())}
+    let relink=data.folder.is_some();
+    let path=match data.folder{Some(h)=>{let p=resolve(&app,&g,&h)?;if !selectable(&app,&p){return Err(Error::forbidden())}p},None=>old.ok_or_else(Error::missing)?.path.clone()};
+    let label=data.label.trim().to_owned();
+    if !remove{
+        if label.is_empty()||label.len()>128||!matches!(data.kind.as_str(),"movie"|"series"){return Err(Error::invalid())}
+        if defs.iter().any(|d|d.id!=id&&d.kind==data.kind&&d.label.to_lowercase()==label.to_lowercase()){return Err(Error::library_conflict())}
+        for (account,roots) in app.local_libraries.read().unwrap().iter(){
+            for r in roots{
+                if (account!=&g.account||r.id!=id)&&(path.starts_with(&r.path)||r.path.starts_with(&path)||local_library::root_identity(&path).is_ok_and(|identity|identity.ino!=0&&Some(identity)==local_library::root_identity(&r.path).ok())){return Err(Error::library_conflict())}
+            }
+        }
+    }
+    let root=LocalLibraryRoot{id:id.clone(),label:label.clone(),kind:data.kind.clone(),path:path.clone()};
+    let def=media_hub_library::LocalCategory{id:id.clone(),label,kind:data.kind,path,revision:data.revision};
+    let account=g.account.clone();
+    if !remove&&old.is_some_and(|d|relink||d.kind!=def.kind){
+        let (job,state)=app.local_scanner.queue(&app,&account,root,Some(def));
+        return Ok(Json(json!({"id":id,"job":job,"state":state})))
+    }
+    let changed=app.store.run(move|db|db.save_category(&account,&def,remove)).await.map_err(|_|Error::internal())?;
+    if !changed{return Err(Error::library_conflict())}
+    {
+        let mut all=app.local_libraries.write().unwrap();
+        let roots=all.entry(g.account.clone()).or_default();
+        if remove{roots.retain(|r|r.id!=id)}
+        else if let Some(r)=roots.iter_mut().find(|r|r.id==id){*r=root.clone()}
+        else{roots.push(root.clone())}
+    }
+    if data.revision==0{app.local_scanner.enqueue(&app,&g.account,root);}
+    if remove {
+        crate::sessions::close_revoked(&app).await;
+    }
+    publish_event(&app,&g.account);
+    Ok(Json(json!({"id":id})))
+}
+
+pub async fn profile(app:&App,g:&Grant)->Result<i64>{
+    if g.local_library==LocalLibraryAccess::None{return Err(Error::forbidden())}
+    app.portal(g).mapped_profile(&local_library_namespace(&g.account),g.profile).await.map_err(|_|Error::internal())
+}
+
+pub async fn combined(app:&Shared,g:&Grant,q:media_hub_library::CombinedQuery,expected:Option<String>,array:bool)->Result<Json<Value>>{
+    let locked=g.adult_session.is_none();
+    let limit=q.limit;
+    let page=app.reads.run(move|db|db.with_parental_lock(locked,|db|db.combined_page(q))).await.map_err(|_|Error::internal())?;
+    if expected.is_some_and(|r|r!=page.revision)||!app.catalog_current(g){return Err(api::stale_catalog())}
+    let portal=app.portal(g);
+    let base=portal.artwork_base();
+    let items=page.rows.into_iter().map(|(entry,local,updated,available)|{
+        let mut row=if local{
+            let meta=serde_json::from_str::<Value>(&entry.item.raw).unwrap_or(Value::Null);
+            json!({"id":entry.item.id,"kind":entry.item.kind,"title":entry.item.title,"parent":null,"added":entry.item.added,
+                "favorite":entry.favorite,"watched":entry.watched,"position":entry.position,"available":available,"source":"local",
+                "year":meta["year"],"versions":meta["versions"],"genres":meta["genres"],"plot":meta["plot"],"runtime":meta["runtime"]})
+        }else{
+            let mut value=api::entry(app,entry,&base,&portal);
+            value["source"]=json!("portal");value
+        };
+        row["updated"]=json!(updated);row
+    }).collect::<Vec<_>>();
+    Ok(Json(if array{json!(items)}else{json!({"items":items,"revision":page.revision,"total":page.total,"limit":limit})}))
+}
+
+pub fn enabled(app:&App,g:&Grant,kind:Option<&str>)->bool{
+    g.local_library!=LocalLibraryAccess::None && app.local_libraries.read().unwrap().get(&g.account).is_some_and(|roots|roots.iter().any(|r|kind.is_none_or(|k|r.kind==k)))
 }

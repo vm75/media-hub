@@ -114,8 +114,19 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready', version: localStorage.getItem('test-server-version') === 'legacy' ? undefined : localStorage.getItem('test-server-version') ?? '1.2.3' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, local_library: localStorage.getItem('test-local-library') !== null, local_library_manage: localStorage.getItem('test-local-library') === 'manage', catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!(localStorage.getItem('test-live-window') || localStorage.getItem('test-catchup-window')),
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, local_categories:!!localStorage.getItem('test-category-manager'), local_library: localStorage.getItem('test-local-library') !== null, local_library_manage: localStorage.getItem('test-local-library') === 'manage', catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!(localStorage.getItem('test-live-window') || localStorage.getItem('test-catchup-window')),
         catchup_tools: !localStorage.getItem('test-legacy-catchup') };
+      else if(path==='local-library/folders')data=url.searchParams.has('handle')?{location:'/cinema',selectable:true,items:[]}:{location:'/',items:[{name:'cinema',handle:'opaque'}]};
+      else if(path==='local-library/access')data={items:[]};
+      else if(path==='local-library/roots'&&localStorage.getItem('test-category-manager')){
+        if(request.method==='POST')localStorage.setItem('fixture-label',request.body.label);
+        const label=localStorage.getItem('fixture-label');
+        data={items:label?[{id:'films',label,kind:'movie',available:true,count:1,state:'completed',revision:1}]:[]};
+      }
+      else if(['catalog','details'].includes(path)&&url.searchParams.get('source')==='local'){
+        const movie={kind:'movie',source:'local',id:'local-film',title:'North Pier',available:true,plot:'Harbor story.',favorite:false,position:0};
+        data=path==='details'?movie:{items:[movie],limit:100,total:1};
+      }
       else if (path === 'local-library/roots') data = {items:[{id:'films',label:'Family films',kind:'movie',available:true,count:1,state:'idle',examined:0,skipped:0,last_success:null,code:null}]};
       else if (path === 'local-library/roots/films/scan') data = {job:'local-films',state:'complete',count:1,examined:1,skipped:0};
       else if (path === 'collections') data = [];
@@ -3423,4 +3434,23 @@ test('Watch History and Favourites combine YouTube and IPTV in All tab and Favou
   await topSort.click();
   await page.getByRole('dialog', { name: 'Sort titles' }).getByRole('button', { name: 'Last update (oldest first)' }).click();
   await expect.poll(titles).toEqual(['Authorized test channel', 'Test YouTube channel', 'Authorized test movie']);
+});
+
+test('Local Library manager creates a category and starts a local movie',async({page})=>{
+  await page.addInitScript(()=>{localStorage.setItem('test-local-library','manage');localStorage.setItem('test-category-manager','yes');});
+  await page.goto('/');
+  await page.getByRole('link',{name:'Settings',exact:true}).click();
+  const click=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:5000});
+  await click('Local Library');
+  await click('Add category');
+  await page.getByLabel('Name',{exact:true}).fill('Personal Tamil');
+  await click('Browse folders');
+  await click('cinema');
+  await click('Use this folder');
+  await click('Save');
+  await click('Open in Movies');
+  await page.getByText('North Pier',{exact:true}).first().click({timeout:5000});
+  await expect(page.getByText('Harbor story.')).toBeVisible();
+  await click('Play');
+  await expect.poll(()=>page.evaluate(()=>(window as any).a3Test.requests)).toContainEqual(expect.objectContaining({method:'POST',path:'/api/v1/playback',body:{kind:'movie',id:'local-film',source:'local'}}));
 });

@@ -536,7 +536,7 @@ impl Portal {
         )
     }
 
-    async fn mapped_profile(&self, namespace: &str, logical: i64) -> Result<i64, String> {
+    pub(crate) async fn mapped_profile(&self, namespace: &str, logical: i64) -> Result<i64, String> {
         if namespace == self.key {
             return Ok(logical);
         }

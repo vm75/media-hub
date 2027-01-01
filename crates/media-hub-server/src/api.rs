@@ -76,7 +76,11 @@ pub fn router(app: Shared) -> Router {
         .route("/api/v1/capabilities", get(capabilities))
         .route(
             "/api/v1/local-library/roots",
-            get(crate::local_library::roots),
+            get(crate::local_library::roots).post(crate::local_library::save),
+        )
+        .route("/api/v1/local-library/folders",get(crate::local_library::folders))
+        .route("/api/v1/local-library/access",get(crate::local_library::access).put(crate::local_library::set_access))
+        .route("/api/v1/local-library/roots/{id}",put(crate::local_library::edit).delete(crate::local_library::remove),
         )
         .route(
             "/api/v1/local-library/roots/{id}/scan",
@@ -442,6 +446,9 @@ impl Error {
             _ => Self::portal(),
         }
     }
+    pub(crate) fn library_conflict()->Self{
+        Self(StatusCode::CONFLICT,"library_conflict","Category changed, scanning is active, or the name or folder is in use. Refresh and try again.".into(),false,None)
+    }
     pub(crate) fn conflict() -> Self {
         Self(
             StatusCode::CONFLICT,
@@ -579,6 +586,10 @@ pub(crate) async fn auth(app: &Shared, headers: &HeaderMap) -> Result<Grant> {
     if let Some(token) = headers.get("x-adult-session").and_then(|v| v.to_str().ok()) {
         grant.adult_session = app.parental.authorize(&grant, token);
     }
+    {
+        use crate::config::LocalLibraryAccess::*;
+        grant.local_library=match crate::local_library::level(app,&grant).await?{1=>Read,2|3=>Manage,_=>None};
+    }
     app.bind_catalog(grant).await
 }
 
@@ -668,11 +679,13 @@ async fn health(State(app): State<Shared>) -> Result<Json<Value>> {
 
 async fn capabilities(State(app): State<Shared>, headers: HeaderMap) -> Result<Json<Value>> {
     let grant = auth(&app, &headers).await?;
+    let manager=crate::local_library::level(&app,&grant).await?==3;
     Ok(Json(
         json!({"api": 1, "catchup": true, "transfers": app.transfers.contains_key(&grant.account), "cached_catalog": true, "catalog_refresh": true, "catalog_index": true, "catalog_window":true, "catalog_status":true, "result_windows":true, "catchup_window":true, "catchup_tools":true, "scoped_catalog_sync": true,
         "watch_mark": true, "events": true, "playback_sessions": true, "series": true, "epg": true, "search": true, "favorites": true, "remote_control": app.remote.settings.enabled,
-        "local_library": grant.local_library != crate::config::LocalLibraryAccess::None && app.local_libraries.get(&grant.account).is_some_and(|roots|!roots.is_empty()),
-        "local_library_manage": grant.local_library == crate::config::LocalLibraryAccess::Manage && app.local_libraries.get(&grant.account).is_some_and(|roots|!roots.is_empty())}),
+        "local_library": grant.local_library != crate::config::LocalLibraryAccess::None,
+        "local_categories": manager,
+        "local_library_manage": grant.local_library == crate::config::LocalLibraryAccess::Manage}),
     ))
 }
 
@@ -910,6 +923,8 @@ async fn disconnect(
 }
 
 #[derive(Deserialize)]
+struct MediaSource {source:Option<String>}
+#[derive(Deserialize)]
 struct CategoryQuery {
     kind: String,
 }
@@ -947,9 +962,17 @@ async fn catalog_counts(
     let kind = kind_name(kind(&query.kind)?);
     let locked = grant.adult_session.is_none();
     let profile = grant.catalog_profile();
+    let local=if crate::local_library::enabled(&app,&grant,Some(kind)){Some(crate::local_library::profile(&app,&grant).await?)}else{None};
     let counts = app
         .count_reads
-        .run(move |db| db.with_parental_lock(locked, |db| db.catalog_counts(profile, kind)))
+        .run(move |db| db.with_parental_lock(locked, |db| {
+            let mut counts=db.catalog_counts(profile,kind)?;
+            if let Some(local)=local{
+                let extra=db.catalog_counts(local,kind)?;
+                counts.all+=extra.all;counts.favorites+=extra.favorites;
+            }
+            Ok::<_,rusqlite::Error>(counts)
+        }))
         .await
         .map_err(|_| Error::internal())?;
     if !app.catalog_current(&grant) {
@@ -971,9 +994,15 @@ struct CategoryVisibility {
 async fn category_visibility(
     State(app): State<Shared>,
     headers: HeaderMap,
+    Query(source):Query<MediaSource>,
     Json(input): Json<CategoryVisibility>,
 ) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
+    let mut grant=auth(&app,&headers).await?;
+    if source.source.as_deref()==Some("local"){
+        let profile=crate::local_library::profile(&app,&grant).await?;
+        grant.catalog.as_mut().ok_or_else(Error::internal)?.profile=profile;
+    }else if source.source.as_deref().is_some_and(|v|v!="portal"){return Err(Error::invalid())}
+
     let kind = kind_name(kind(&input.kind)?);
     if input.id == "*" || !identifier(&input.id) {
         return Err(Error::invalid());
@@ -1085,7 +1114,7 @@ async fn catalog(
             return Err(Error::forbidden());
         }
         let roots = app
-            .local_libraries
+            .local_libraries.read().unwrap()
             .get(&grant.account)
             .cloned()
             .unwrap_or_default();
@@ -1096,20 +1125,13 @@ async fn catalog(
         if query.category.is_some() && matching_roots.is_empty() {
             return Err(Error::missing());
         }
-        let ns = media_hub_library::local_library_namespace(&grant.account);
-        let category = query.category.clone();
-        let q = query.q.clone();
-        let kind_owned = kind.to_owned();
-        let offset = query.offset as usize;
-        let lim = limit as usize;
-        let (page, total) = app
-            .reads
-            .run(move |db| db.local_catalog_rows(&ns, &kind_owned, category.as_deref(), &q, lim, offset))
-            .await
-            .map_err(|_| Error::internal())?;
-        return Ok(Json(
-            json!({"items": page, "limit": limit, "total": total, "revision": "local"}),
-        ));
+    }
+    if query.source.as_deref()==Some("local")|| (query.source.as_deref()==Some("all")&&crate::local_library::enabled(&app,&grant,Some(kind))){
+        let local=crate::local_library::profile(&app,&grant).await?;
+        return crate::local_library::combined(&app,&grant,media_hub_library::CombinedQuery{
+            local,portal:(query.source.as_deref()==Some("all")).then(||grant.catalog_profile()),kind:Some(kind.into()),category:query.category,text:query.q,limit,offset:query.offset,
+            order:browse_sort(query.sort.as_deref(),Some(kind))?,pin:query.pin_favorites.unwrap_or(true),search:false,favorites:false
+        },query.revision,false).await
     }
     diagnostics::log(format_args!(
         "catalog read kind={kind} category_selected={} filtered={} limit={limit} offset={}",
@@ -2222,9 +2244,15 @@ struct WatchNextChange {
 async fn change_watch_next(
     State(app): State<Shared>,
     headers: HeaderMap,
+    Query(source):Query<MediaSource>,
     Json(input): Json<WatchNextChange>,
 ) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
+    let mut grant=auth(&app,&headers).await?;
+    if source.source.as_deref()==Some("local"){
+        let profile=crate::local_library::profile(&app,&grant).await?;
+        grant.catalog.as_mut().ok_or_else(Error::internal)?.profile=profile;
+    }else if source.source.as_deref().is_some_and(|v|v!="portal"){return Err(Error::invalid())}
+
     if !identifier(&input.id)
         || !matches!(input.action.as_str(), "hide" | "restore" | "latest" | "add")
     {
@@ -2304,9 +2332,15 @@ enum Mark {
 async fn mark(
     State(app): State<Shared>,
     headers: HeaderMap,
+    Query(source):Query<MediaSource>,
     Json(input): Json<Mark>,
 ) -> Result<Json<Value>> {
-    let grant = auth(&app, &headers).await?;
+    let mut grant=auth(&app,&headers).await?;
+    if source.source.as_deref()==Some("local"){
+        let profile=crate::local_library::profile(&app,&grant).await?;
+        grant.catalog.as_mut().ok_or_else(Error::internal)?.profile=profile;
+    }else if source.source.as_deref().is_some_and(|v|v!="portal"){return Err(Error::invalid())}
+
     if let Mark::ClearLiveHistory { id } = &input {
         if !identifier(id) {
             return Err(Error::invalid());
@@ -2365,7 +2399,7 @@ async fn mark(
         };
         app.events
             .publish_item(grant.account.clone(), grant.profile, "watch", "series", id);
-        if !complete {
+        if !complete && source.source.as_deref()!=Some("local") {
             tokio::spawn(crate::media::fill_missing_seasons(app, grant, series));
         }
         return Ok(Json(json!({"updated":true})));
@@ -2480,6 +2514,7 @@ async fn mark(
 
 #[derive(Deserialize)]
 struct HistoryQuery {
+    after_source:Option<String>,
     after_series: Option<String>,
     after_download: Option<i64>,
     view: Option<String>,
@@ -2524,13 +2559,21 @@ async fn history(
             .unwrap_or("recent")
     ));
     let locked = grant.adult_session.is_none();
+    let local=if kind!=Some("live")&&crate::local_library::enabled(&app,&grant,None){Some(crate::local_library::profile(&app,&grant).await?)}else{None};
     let rows = app.history_reads.clone().run(move |db| db.with_parental_lock(locked,|db|{
         let mut rows = Vec::new();
         let watch_next = matches!(view, PersonalView::ContinueSeries);
         let mut seen_series = std::collections::HashSet::new();
         let candidate_limit = if watch_next { u32::MAX } else if paged { 51 } else { 50 };
         let profile = grant.catalog_profile();
-        let mut candidates = db.personal_items_page(profile, view, candidate_limit, offset, kind)?;
+        let first=if local.is_some(){0}else{offset};
+        let take=candidate_limit.saturating_add(offset-first);
+        let mut candidates = db.personal_items_page(profile,view,take,first,kind)?.into_iter().map(|r|(profile,r)).collect::<Vec<_>>();
+        if let Some(other)=local{
+            candidates.extend(db.personal_items_page(other,view,take,first,kind)?.into_iter().map(|r|(other,r)));
+            candidates.sort_by_key(|(_,r)|std::cmp::Reverse(r.last_played));
+            candidates.drain(..(offset as usize).min(candidates.len()));
+        }
         // Put the just-finished show ahead of the shelf limit, without subscribing.
         let mut continuation = None;
         if watch_next {
@@ -2544,26 +2587,27 @@ async fn history(
                     Err(error) => return Err(error),
                 }
             } else { query.after_series };
-            if let Some(id) = catalog_id {
+            let target=if query.after_source.as_deref()==Some("local"){local}else{Some(profile)};
+            if let (Some(id),Some(profile)) = (catalog_id,target) {
                 if let Some(entry) = db.entry(profile, "series", &id)? {
-                    continuation = Some(crate::media::series_id(&entry));
-                    candidates.insert(0, media_hub_library::PersonalItem { entry, episode: None, last_played: 0 });
+                    continuation = Some((profile,crate::media::series_id(&entry)));
+                    candidates.insert(0, (profile,media_hub_library::PersonalItem { entry, episode: None, last_played: 0 }));
                 }
             }
         }
-        for mut row in candidates {
+        for (profile,mut row) in candidates {
             let mut known_catalog_id = None;
             let mut episode_title = None;
             if matches!(view, PersonalView::ContinueSeries) {
                 let series = crate::media::series_id(&row.entry);
-                if !seen_series.insert(series.clone()) { continue; }
-                let next = if continuation.as_ref() == Some(&series) {
+                if !seen_series.insert((profile,series.clone())) { continue; }
+                let next = if continuation.as_ref() == Some(&(profile,series.clone())) {
                     db.following_episode(profile, &series)?
                 } else { db.watch_next_episode(profile, &series)? };
                 let Some(mut next) = next else { continue; };
-                known_catalog_id = db.series_catalog_id(grant.catalog_profile(), &series)?;
+                known_catalog_id = db.series_catalog_id(profile, &series)?;
                 if let Some(id) = &known_catalog_id {
-                    if let Some(entry) = db.entry(grant.catalog_profile(), "series", id)? { row.entry = entry; }
+                    if let Some(entry) = db.entry(profile, "series", id)? { row.entry = entry; }
                 }
                 episode_title = Some(next.entry.item.title.clone());
                 next.entry.item.title = format!("{} · {}", row.entry.item.title, next.entry.item.title);
@@ -2572,13 +2616,15 @@ async fn history(
             }
             let catalog_id = match (known_catalog_id, &row.episode) {
                 (Some(id), _) => Some(id),
-                (None, Some(e)) => db.series_catalog_id(grant.catalog_profile(), &e.0)?,
+                (None, Some(e)) => db.series_catalog_id(profile, &e.0)?,
                 (None, None) => None,
             };
             let progress = if row.entry.item.kind=="live" { None } else {
-                db.resume_progress(grant.catalog_profile(), &row.entry.item.kind, &row.entry.item.id)?.filter(|p|*p>0.0)
+                db.resume_progress(profile, &row.entry.item.kind, &row.entry.item.id)?.filter(|p|*p>0.0)
             };
-            rows.push(json!({"item": entry_with_extras(&app, row.entry, &artwork_base, &portal, progress, None), "episode": row.episode,
+            let mut item=entry_with_extras(&app,row.entry,&artwork_base,&portal,progress,None);
+            if Some(profile)==local{item["source"]=json!("local");}
+            rows.push(json!({"item": item, "episode": row.episode,
                 "catalog_id": catalog_id, "episode_title": episode_title, "last_played": row.last_played}));
             if rows.len() == (if paged { 51 } else { 50 }) { break; }
         }

@@ -1042,3 +1042,30 @@ test('a natural movie end closes the browser lease and returns Home', async ({ p
   expect((await released).ok()).toBe(true);
   await expect(page.getByRole('region', {name:'Continue Watching'}).getByRole('button', {name:'Movie'})).toHaveCount(0);
 });
+
+test('Local Library scans folders and plays movies and grouped episodes',async({page,request})=>{
+  await signIn(page,'c'.repeat(64));
+  await page.getByRole('link',{name:'Settings',exact:true}).click();
+  const click=(name:string)=>page.getByRole('button',{name,exact:true}).click({timeout:7000});
+  await click('Local Library');
+  await expect(page.getByText(/Available · 1 items/)).toHaveCount(2);
+  await click('Open in Movies');
+  await page.getByText('North Pier',{exact:true}).first().click({timeout:7000});
+  await expect(page.getByText('Harbor story.')).toBeVisible();
+  await click('Play');
+  const video=page.locator('video');
+  await expect.poll(()=>video.evaluate(v=>v.currentTime)).toBeGreaterThan(0);
+  const stream=new URL(await video.evaluate(v=>v.currentSrc));
+  expect(stream.pathname).toMatch(/^\/api\/v1\/saved\/stream\/library\//);
+  expect((await request.get(stream.pathname,{headers:{Range:'bytes=10-19'}})).status()).toBe(206);
+  await click('Forward 10 seconds');
+  await expect.poll(()=>video.evaluate(v=>v.currentTime)).toBeGreaterThan(10);
+  const closed=page.waitForResponse(r=>r.request().method()==='DELETE'&&r.url().includes('/playback/'));
+  await page.goBack();
+  expect((await closed).ok()).toBe(true);
+  await page.getByRole('link',{name:'TV Shows',exact:true}).click();
+  await page.getByRole('button',{name:/Favourite Hindi/}).click();
+  await page.getByText('Signal House',{exact:true}).first().click({timeout:7000});
+  await page.getByRole('button',{name:'Play Arrival',exact:true}).click({timeout:7000});
+  await expect.poll(()=>video.evaluate(v=>v.currentTime)).toBeGreaterThan(0);
+});
