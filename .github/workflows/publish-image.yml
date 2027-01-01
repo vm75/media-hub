@@ -40,6 +40,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-backend
+      - name: Install FFmpeg for media regression
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Rust backend regression
         run: cargo test --locked -p media-hub-server -p media-hub-core -p media-hub-library -p media-hub-providers
 

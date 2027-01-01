@@ -29,6 +29,9 @@ jobs:
       - name: Backend tests
         if: inputs.scope == 'backend'
         run: cargo test --locked -p media-hub-core -p media-hub-library -p media-hub-providers
+      - name: Install FFmpeg for media regression
+        if: inputs.scope == 'workspace'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Full workspace tests
         if: inputs.scope == 'workspace'
         run: cargo test --locked --workspace
