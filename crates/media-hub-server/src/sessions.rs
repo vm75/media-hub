@@ -60,6 +60,7 @@ struct Relay {
     closed: watch::Sender<()>,
     requests: Arc<Semaphore>,
     resources: crate::browser_media::Resources,
+    mpegts: Option<crate::browser_media::MpegtsIndex>,
 }
 
 impl Relay {
@@ -71,6 +72,7 @@ impl Relay {
             closed: watch::channel(()).0,
             requests: Arc::new(Semaphore::new(8)),
             resources: Default::default(),
+            mpegts: None,
         })
     }
 
@@ -133,6 +135,7 @@ pub async fn browser_stream(
     watch::Receiver<()>,
     OwnedSemaphorePermit,
     crate::browser_media::Resources,
+    Option<crate::browser_media::MpegtsIndex>,
 )> {
     let mut bytes = [0; 32];
     if ticket.len() != bytes.len() * 2 || !ticket.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -167,6 +170,7 @@ pub async fn browser_stream(
         relay.closed.subscribe(),
         permit,
         relay.resources.clone(),
+        relay.mpegts,
     ))
 }
 
@@ -611,11 +615,23 @@ async fn start_playback(
         }
         drop(connection);
         let source = &link.playback().url;
-        let playlist = source.path().to_ascii_lowercase().ends_with(".m3u8");
+        let path_lower = source.path().to_ascii_lowercase();
+        let playlist = path_lower.ends_with(".m3u8");
         let origins = portal.browser_media_origins();
-        let relay = if !browser { None }
+        let mut relay = if !browser { None }
             else if crate::browser_media::allowed(source, &origins) || crate::browser_media::public_target(source, source) { Some(Relay::new()?) }
             else { return Err(Error::media_origin()); };
+        if let (Some(relay), Some(browser_media)) = (relay.as_mut(), app.browser_media.as_ref()) {
+            if !playlist && q.kind != "live" && path_lower.ends_with(".ts") {
+                relay.mpegts = browser_media
+                    .probe_mpegts(source, &origins, &link.playback().media_user_agent)
+                    .await;
+            }
+        }
+        let mpegts_duration_ms = relay
+            .as_ref()
+            .and_then(|r| r.mpegts)
+            .map(|idx| (idx.duration_secs * 1000.0).round() as u64);
         let profile = grant.catalog_profile();
         let (id,resume) = app.store.run(move |db| {
             db.begin_playback(profile,&watch_kind,&watch_id,&title,receipt.as_deref())
@@ -623,7 +639,12 @@ async fn start_playback(
         let resume=if remote_beginning {0}else{resume};
         let url = relay.as_ref().map(|relay| relay.path(&grant.client)).unwrap_or_else(|| source.to_string());
         let response = if browser {
-            json!({"id":id,"url":url,"hls":playlist,"resume":resume,"lease_seconds":LEASE.as_secs()})
+            let mut value = json!({"id":id,"url":url,"hls":playlist,"resume":resume,"lease_seconds":LEASE.as_secs()});
+            if let Some(duration_ms) = mpegts_duration_ms {
+                value["duration_ms"] = json!(duration_ms);
+                value["remux_seek"] = json!(true);
+            }
+            value
         } else {
             json!({"id":id,"url":url,"user_agent":link.playback().media_user_agent,"resume":resume,"lease_seconds":LEASE.as_secs(),"allow_http_media":portal.allow_http_media()})
         };

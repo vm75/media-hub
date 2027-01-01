@@ -48,6 +48,7 @@ impl BrowserMedia {
         user_agent: &str,
         range: Option<&str>,
         mut public_only: bool,
+        allow_ts_range: bool,
     ) -> Result<(reqwest::Response, bool)> {
         for _ in 0..=4 {
             let client = if !public_only && allowed(&url, origins) {
@@ -61,10 +62,12 @@ impl BrowserMedia {
             let mut request = client
                 .get(url.clone())
                 .header(header::USER_AGENT, user_agent);
-            // Playlist byte offsets change when its URLs are rewritten.
-            if let Some(range) =
-                range.filter(|_| !url.path().to_ascii_lowercase().ends_with(".m3u8"))
-            {
+            // Playlist byte offsets change when its URLs are rewritten, and
+            // root MPEG-TS streams are remuxed sequentially into fMP4.
+            if let Some(range) = range.filter(|_| {
+                let path = url.path().to_ascii_lowercase();
+                !path.ends_with(".m3u8") && (allow_ts_range || !path.ends_with(".ts"))
+            }) {
                 request = request.header(header::RANGE, range);
             }
             let response = request.send().await.map_err(|_| Error::portal())?;
@@ -87,6 +90,206 @@ impl BrowserMedia {
         }
         Err(Error::portal())
     }
+
+    async fn fetch_range_bytes(
+        &self,
+        url: &Url,
+        origins: &[Url],
+        user_agent: &str,
+        start: u64,
+        end: u64,
+    ) -> Option<(Vec<u8>, Option<u64>)> {
+        let range = format!("bytes={start}-{end}");
+        let (mut response, _) = self
+            .fetch_stream(url.clone(), url, origins, user_agent, Some(&range), false, true)
+            .await
+            .ok()?;
+        if response.status() != StatusCode::PARTIAL_CONTENT {
+            return None;
+        }
+        let total = response
+            .headers()
+            .get(header::CONTENT_RANGE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.rsplit_once('/').and_then(|(_, total)| total.parse::<u64>().ok()));
+        let limit = end.saturating_sub(start).saturating_add(1).min(512 * 1024) as usize;
+        let mut bytes = Vec::with_capacity(limit.min(262_144));
+        while let Ok(Some(chunk)) = response.chunk().await {
+            if bytes.len() + chunk.len() > limit {
+                bytes.extend_from_slice(&chunk[..limit - bytes.len()]);
+                break;
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Some((bytes, total))
+    }
+
+    pub async fn probe_mpegts(
+        &self,
+        url: &Url,
+        origins: &[Url],
+        user_agent: &str,
+    ) -> Option<MpegtsIndex> {
+        tokio::time::timeout(Duration::from_secs(6), async {
+            const WINDOW: u64 = 262_144;
+            let (head, total) = self
+                .fetch_range_bytes(url, origins, user_agent, 0, WINDOW - 1)
+                .await?;
+            let total_bytes = total.filter(|&size| size > WINDOW * 2)?;
+            let (first_pts, _) = parse_video_pts_range(&head)?;
+            let (tail, _) = self
+                .fetch_range_bytes(
+                    url,
+                    origins,
+                    user_agent,
+                    total_bytes - WINDOW,
+                    total_bytes - 1,
+                )
+                .await?;
+            let (_, last_pts) = parse_video_pts_range(&tail)?;
+            let duration_secs = pts_delta(first_pts, last_pts) as f64 / 90_000.0;
+            (1.0..=48.0 * 3600.0)
+                .contains(&duration_secs)
+                .then_some(MpegtsIndex {
+                    total_bytes,
+                    first_pts,
+                    duration_secs,
+                })
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn seek_mpegts_offset(
+        &self,
+        index: MpegtsIndex,
+        target_secs: f64,
+        url: &Url,
+        origins: &[Url],
+        user_agent: &str,
+    ) -> u64 {
+        let target = target_secs.clamp(0.0, index.duration_secs);
+        if target < 1.0 || index.total_bytes <= 188 {
+            return 0;
+        }
+        let max_off = align_ts(index.total_bytes.saturating_sub(188));
+        let (mut lo_b, mut hi_b) = (0u64, max_off);
+        let (mut lo_t, mut hi_t) = (0.0f64, index.duration_secs);
+        let mut best_off = align_ts((index.total_bytes as f64 * (target / index.duration_secs)) as u64).min(max_off);
+        let mut best_err = f64::INFINITY;
+        let mut guess = best_off;
+        for _ in 0..3 {
+            let end = guess.saturating_add(131_071).min(index.total_bytes - 1);
+            let Some((buf, _)) = tokio::time::timeout(
+                Duration::from_secs(3),
+                self.fetch_range_bytes(url, origins, user_agent, guess, end),
+            )
+            .await
+            .ok()
+            .flatten() else {
+                break;
+            };
+            let Some((pts, _)) = parse_video_pts_range(&buf) else {
+                break;
+            };
+            let actual = pts_delta(index.first_pts, pts) as f64 / 90_000.0;
+            if actual > index.duration_secs + 60.0 {
+                break;
+            }
+            let err = (actual - target).abs();
+            if err < best_err {
+                best_err = err;
+                best_off = guess;
+            }
+            if err <= 5.0 {
+                return guess;
+            }
+            if actual < target {
+                lo_b = guess;
+                lo_t = actual;
+            } else {
+                hi_b = guess;
+                hi_t = actual;
+            }
+            let span_t = hi_t - lo_t;
+            if span_t <= 0.5 || hi_b <= lo_b + 188 {
+                break;
+            }
+            let next = align_ts(lo_b + ((hi_b - lo_b) as f64 * ((target - lo_t) / span_t)) as u64)
+                .clamp(lo_b, hi_b);
+            if next == guess {
+                break;
+            }
+            guess = next;
+        }
+        best_off
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MpegtsIndex {
+    pub total_bytes: u64,
+    pub first_pts: u64,
+    pub duration_secs: f64,
+}
+
+fn align_ts(offset: u64) -> u64 {
+    offset - (offset % 188)
+}
+
+fn pts_delta(start: u64, end: u64) -> u64 {
+    const MASK: u64 = (1u64 << 33) - 1;
+    end.wrapping_sub(start) & MASK
+}
+
+fn parse_video_pts_range(buf: &[u8]) -> Option<(u64, u64)> {
+    let mut off = 0;
+    if buf.len() < 188 {
+        return None;
+    }
+    let scan_limit = buf.len().saturating_sub(188 * 2).min(188);
+    for i in 0..scan_limit {
+        if buf[i] == 0x47
+            && buf.get(i + 188) == Some(&0x47)
+            && buf.get(i + 376) == Some(&0x47)
+        {
+            off = i;
+            break;
+        }
+    }
+    let mut first = None;
+    let mut last = None;
+    while off + 188 <= buf.len() {
+        let pkt = &buf[off..off + 188];
+        off += 188;
+        if pkt[0] != 0x47 || (pkt[1] & 0x40) == 0 {
+            continue;
+        }
+        let afc = (pkt[3] >> 4) & 3;
+        let mut idx = 4usize;
+        if afc == 2 {
+            continue;
+        }
+        if afc == 3 {
+            idx += 1 + pkt[4] as usize;
+        }
+        if idx + 14 > 188 || pkt[idx] != 0 || pkt[idx + 1] != 0 || pkt[idx + 2] != 1 {
+            continue;
+        }
+        if (pkt[idx + 3] & 0xF0) != 0xE0 || (pkt[idx + 7] & 0x80) == 0 {
+            continue;
+        }
+        let b = &pkt[idx + 9..idx + 14];
+        let pts = (((b[0] & 0x0E) as u64) << 29)
+            | ((b[1] as u64) << 22)
+            | (((b[2] & 0xFE) as u64) << 14)
+            | ((b[3] as u64) << 7)
+            | ((b[4] as u64) >> 1);
+        first.get_or_insert(pts);
+        last = Some(pts);
+    }
+    Some((first?, last?))
 }
 
 // The HTTP client connects to the addresses returned by this resolver. A
@@ -192,6 +395,7 @@ pub type Resources = Arc<std::sync::Mutex<hashlink::LinkedHashMap<String, (Url, 
 #[derive(Deserialize)]
 pub struct StreamQuery {
     part: Option<String>,
+    start: Option<f64>,
 }
 
 fn rewrite_playlist(
@@ -263,7 +467,7 @@ pub async fn stream(
     headers: HeaderMap,
 ) -> Result<Response> {
     let browser = app.browser_media.as_ref().ok_or_else(Error::missing)?;
-    let (root, user_agent, portal, mut closed, permit, resources) =
+    let (root, user_agent, portal, mut closed, permit, resources, mpegts_index) =
         sessions::browser_stream(&app, &client, &ticket).await?;
     let (url, public_only) = match &query.part {
         None => (root.clone(), false),
@@ -274,7 +478,23 @@ pub async fn stream(
             .map(|value| value.clone())
             .ok_or_else(Error::missing)?,
     };
-    let range = if let Some(range) = headers.get(header::RANGE) {
+    let origins = portal.browser_media_origins();
+    let seek_start = query
+        .start
+        .filter(|&s| query.part.is_none() && s > 0.0 && s.is_finite());
+    let seek_range = match (seek_start, mpegts_index) {
+        (Some(start_sec), Some(index)) => {
+            let offset = tokio::select! {
+                offset = browser.seek_mpegts_offset(index, start_sec, &root, &origins, &user_agent) => offset,
+                _ = closed.changed() => return Err(Error::missing()),
+            };
+            (offset > 0).then(|| format!("bytes={offset}-"))
+        }
+        _ => None,
+    };
+    let range = if seek_range.is_some() {
+        seek_range.as_deref()
+    } else if let Some(range) = headers.get(header::RANGE) {
         let range = range.to_str().map_err(|_| Error::invalid())?;
         let valid = range
             .strip_prefix("bytes=")
@@ -294,9 +514,9 @@ pub async fn stream(
     } else {
         None
     };
-    let origins = portal.browser_media_origins();
+    let allow_ts_range = query.part.is_some() || seek_range.is_some();
     let (mut upstream, public_only) = tokio::select! {
-        response = browser.fetch_stream(url, &root, &origins, &user_agent, range, public_only) => response?,
+        response = browser.fetch_stream(url, &root, &origins, &user_agent, range, public_only, allow_ts_range) => response?,
         _ = closed.changed() => return Err(Error::missing()),
     };
     let status = upstream.status();
@@ -312,12 +532,8 @@ pub async fn stream(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.split(';').next())
         .unwrap_or("application/octet-stream");
-    let playlist = upstream
-        .url()
-        .path()
-        .to_ascii_lowercase()
-        .ends_with(".m3u8")
-        || mime.to_ascii_lowercase().contains("mpegurl");
+    let path_lower = upstream.url().path().to_ascii_lowercase();
+    let playlist = path_lower.ends_with(".m3u8") || mime.to_ascii_lowercase().contains("mpegurl");
     if playlist && status == StatusCode::OK {
         let mut bytes = Vec::new();
         while let Some(chunk) = tokio::select! {
@@ -350,6 +566,47 @@ pub async fn stream(
             )
             .body(Body::from(playlist))
             .expect("static playlist headers"));
+    }
+    let mpegts = query.part.is_none()
+        && (mime.eq_ignore_ascii_case("video/mp2t") || path_lower.ends_with(".ts"));
+    if mpegts {
+        // Explicit server-side seeks already start at a chosen byte offset.
+        // Extensionless MPEG-TS URLs may honor a browser Range header before we know the type.
+        let full_upstream = if status == StatusCode::PARTIAL_CONTENT && seek_range.is_some() {
+            upstream
+        } else if status == StatusCode::PARTIAL_CONTENT {
+            let content_range = upstream
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok());
+            let from_start = content_range.is_some_and(|value| {
+                value
+                    .strip_prefix("bytes 0-")
+                    .and_then(|rest| rest.split_once('/'))
+                    .and_then(|(end, total)| {
+                        Some((end.parse::<u64>().ok()?, total.parse::<u64>().ok()?))
+                    })
+                    .is_some_and(|(end, total)| total > 0 && end.checked_add(1) == Some(total))
+            });
+            if from_start {
+                upstream
+            } else {
+                drop(upstream);
+                let (refetched, _) = tokio::select! {
+                    response = browser.fetch_stream(root.clone(), &root, &origins, &user_agent, None, false, false) => response?,
+                    _ = closed.changed() => return Err(Error::missing()),
+                };
+                if refetched.status() != StatusCode::OK {
+                    return Err(Error::portal());
+                }
+                refetched
+            }
+        } else if status == StatusCode::OK {
+            upstream
+        } else {
+            return Err(Error::portal());
+        };
+        return remux_mpegts(full_upstream, closed, permit).await;
     }
     if status != StatusCode::RANGE_NOT_SATISFIABLE
         && !mime.starts_with("video/")
@@ -391,6 +648,126 @@ pub async fn stream(
     Ok(response
         .body(Body::from_stream(body))
         .map_err(|_| Error::portal())?)
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+// Browsers cannot play raw MPEG-TS in <video>. Remux (stream-copy without
+// re-encoding) into fragmented MP4 over pipes so ffmpeg never opens URLs or files.
+async fn remux_mpegts(
+    mut upstream: reqwest::Response,
+    mut closed: tokio::sync::watch::Receiver<()>,
+    permit: tokio::sync::OwnedSemaphorePermit,
+) -> Result<Response> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut child = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "pipe",
+            "-fflags",
+            "+genpts",
+            "-f",
+            "mpegts",
+            "-i",
+            "pipe:0",
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0?",
+            "-c",
+            "copy",
+            "-bsf:a",
+            "aac_adtstoasc",
+            "-f",
+            "mp4",
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| Error::media_format())?;
+
+    let mut stdin = child.stdin.take().ok_or_else(Error::internal)?;
+    let mut stdout = child.stdout.take().ok_or_else(Error::internal)?;
+    let mut feed_closed = closed.clone();
+    let feeder = AbortOnDrop(tokio::spawn(async move {
+        loop {
+            let chunk = tokio::select! {
+                result = upstream.chunk() => match result {
+                    Ok(Some(chunk)) => chunk,
+                    _ => break,
+                },
+                _ = feed_closed.changed() => break,
+            };
+            if stdin.write_all(&chunk).await.is_err() {
+                break;
+            }
+        }
+        let _ = stdin.shutdown().await;
+    }));
+
+    let mut first = vec![0u8; 64 * 1024];
+    let n = tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(20), stdout.read(&mut first)) => {
+            result.map_err(|_| Error::portal())?.map_err(|_| Error::media_format())?
+        }
+        _ = closed.changed() => return Err(Error::missing()),
+    };
+    if n == 0 {
+        return Err(Error::media_format());
+    }
+    first.truncate(n);
+
+    let body = futures_util::stream::unfold(
+        (Some(first), stdout, child, feeder, closed, permit),
+        |(first, mut stdout, child, feeder, mut closed, permit)| async move {
+            if let Some(chunk) = first {
+                return Some((Ok::<_, std::io::Error>(chunk), (None, stdout, child, feeder, closed, permit)));
+            }
+            let mut buf = vec![0u8; 64 * 1024];
+            let read = tokio::select! {
+                result = stdout.read(&mut buf) => result,
+                _ = closed.changed() => return None,
+            };
+            match read {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    Some((Ok(buf), (None, stdout, child, feeder, closed, permit)))
+                }
+                Err(_) => Some((
+                    Err(std::io::Error::other("Provider stream interrupted")),
+                    (None, stdout, child, feeder, closed, permit),
+                )),
+            }
+        },
+    );
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "video/mp4")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        )
+        .header("cross-origin-resource-policy", "same-origin")
+        .body(Body::from_stream(body))
+        .map_err(|_| Error::portal())
 }
 
 #[cfg(test)]
@@ -466,5 +843,192 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    async fn serve_bytes(bytes: Vec<u8>, content_type: &'static str) -> String {
+        use axum::{routing::get, Router};
+        let app = Router::new().route(
+            "/movie.ts",
+            get(move || {
+                let bytes = bytes.clone();
+                async move { ([(header::CONTENT_TYPE, content_type)], bytes) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        format!("http://{addr}/movie.ts")
+    }
+
+    #[tokio::test]
+    async fn remuxes_mpegts_stream_to_fragmented_mp4_and_rejects_invalid_bytes() {
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=160x120:rate=10:duration=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=1",
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-muxrate",
+                "800k",
+                "-f",
+                "mpegts",
+                "pipe:1",
+            ])
+            .output()
+            .expect("ffmpeg available");
+        assert!(generated.status.success());
+
+        let url = serve_bytes(generated.stdout, "video/mp2t").await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let upstream = client.get(&url).send().await.unwrap();
+        assert_eq!(upstream.status(), StatusCode::OK);
+        let (_tx, rx) = tokio::sync::watch::channel(());
+        let sem = Arc::new(tokio::sync::Semaphore::new(1));
+        let permit = sem.clone().try_acquire_owned().unwrap();
+        let response = remux_mpegts(upstream, rx, permit).await.ok().unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "video/mp4"
+        );
+        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(body.len() > 16);
+        assert_eq!(&body[4..8], b"ftyp");
+
+        let bad_url = serve_bytes(b"not an mpegts stream".to_vec(), "video/mp2t").await;
+        let bad_upstream = client.get(&bad_url).send().await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(());
+        let permit = sem.clone().try_acquire_owned().unwrap();
+        let err = remux_mpegts(bad_upstream, rx, permit).await.err().unwrap();
+        assert_eq!(err.code(), "browser_media_format");
+    }
+
+    #[test]
+    fn parses_video_pts_and_handles_33bit_wraparound() {
+        let mut buf = Vec::new();
+        for pts in [10_000u64, 90_000 + 10_000, 180_000 + 10_000] {
+            let mut pkt = [0u8; 188];
+            pkt[0] = 0x47;
+            pkt[1] = 0x41; // PUSI=1, PID=0x100
+            pkt[3] = 0x10; // payload only
+            pkt[4] = 0x00;
+            pkt[5] = 0x00;
+            pkt[6] = 0x01;
+            pkt[7] = 0xE0; // video PES
+            pkt[11] = 0x80; // PTS flag
+            pkt[12] = 0x05;
+            pkt[13] = 0x21 | (((pts >> 30) as u8 & 0x07) << 1);
+            pkt[14] = (pts >> 22) as u8;
+            pkt[15] = 0x01 | (((pts >> 15) as u8 & 0x7F) << 1);
+            pkt[16] = (pts >> 7) as u8;
+            pkt[17] = 0x01 | (((pts & 0x7F) as u8) << 1);
+            buf.extend_from_slice(&pkt);
+        }
+        assert_eq!(parse_video_pts_range(&buf), Some((10_000, 190_000)));
+        assert_eq!(align_ts(188 * 5 + 42), 188 * 5);
+        assert_eq!(pts_delta((1u64 << 33) - 90_000, 90_000), 180_000);
+    }
+
+    #[tokio::test]
+    async fn probes_mpegts_duration_and_seeks_by_range() {
+        use axum::{http::HeaderMap, routing::get, Router};
+        let generated = std::process::Command::new("ffmpeg")
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=160x120:rate=10:duration=12",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=12",
+                "-c:v",
+                "libx264",
+                "-b:v",
+                "600k",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-muxrate",
+                "800k",
+                "-f",
+                "mpegts",
+                "pipe:1",
+            ])
+            .output()
+            .expect("ffmpeg available");
+        assert!(generated.status.success());
+        let data = Arc::new(generated.stdout);
+        assert!(data.len() > 512 * 1024);
+
+        let data_for_route = data.clone();
+        let app = Router::new().route(
+            "/vod.ts",
+            get(move |headers: HeaderMap| {
+                let data = data_for_route.clone();
+                async move {
+                    let total = data.len();
+                    if let Some(range) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+                        let (s, e) = range
+                            .strip_prefix("bytes=")
+                            .and_then(|v| v.split_once('-'))
+                            .unwrap();
+                        let start: usize = s.parse().unwrap();
+                        let end: usize = if e.is_empty() {
+                            total - 1
+                        } else {
+                            e.parse::<usize>().unwrap().min(total - 1)
+                        };
+                        return Response::builder()
+                            .status(StatusCode::PARTIAL_CONTENT)
+                            .header(header::CONTENT_TYPE, "video/mp2t")
+                            .header(
+                                header::CONTENT_RANGE,
+                                format!("bytes {start}-{end}/{total}"),
+                            )
+                            .body(Body::from(data[start..=end].to_vec()))
+                            .unwrap();
+                    }
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "video/mp2t")
+                        .body(Body::from(data.as_ref().clone()))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let url = Url::parse(&format!("http://{addr}/vod.ts")).unwrap();
+        let origins = vec![url.clone()];
+        let media = BrowserMedia::new().unwrap();
+        let index = media.probe_mpegts(&url, &origins, "test-agent").await.unwrap();
+        assert_eq!(index.total_bytes, data.len() as u64);
+        assert!((index.duration_secs - 12.0).abs() < 1.5, "got {}", index.duration_secs);
+
+        let off = media
+            .seek_mpegts_offset(index, 6.0, &url, &origins, "test-agent")
+            .await;
+        assert_eq!(off % 188, 0);
+        assert!(off > 0 && off < index.total_bytes);
     }
 }

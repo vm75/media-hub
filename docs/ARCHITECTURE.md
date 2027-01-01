@@ -103,7 +103,7 @@ The shared React components implement Home shelves, Live TV/EPG, catch-up, Movie
 
 Server-resolved playback leases bind the media and provider session to the authorized client/profile. Short-lived descriptors contain only required media access information, not portal credentials. The player checkpoints observed progress, rejects stale generation events and stops/releases on teardown, cancellation, idle timeout or server shutdown. The server can relay authorized media/artwork as needed.
 
-Android uses bundled WebView UI, Kotlin HTTPS/WebSocket transport, Media3 native video surfaces and a libVLC Live TV compatibility fallback. Browser uses same-origin Fetch/WebSocket and HTML video/HLS; a browser-local conversion worker can retry incompatible Live TV on the same lease. The server is not a general-purpose transcoder. See the [user guide](USER_GUIDE.md) for client setup.
+Android uses bundled WebView UI, Kotlin HTTPS/WebSocket transport, Media3 native video surfaces and a libVLC Live TV compatibility fallback. Browser uses same-origin Fetch/WebSocket and HTML video/HLS; the server relay stream-copy remuxes raw MPEG-TS streams to fragmented MP4 for browser playback (with PTS-based VOD duration and byte-range seeking), and a browser-local conversion worker can retry incompatible Live TV on the same lease. The server is not a general-purpose transcoder. See the [user guide](USER_GUIDE.md) for client setup.
 
 ## Downloads and recordings
 
