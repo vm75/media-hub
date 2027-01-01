@@ -66,15 +66,33 @@ pub async fn details(
         };
         let ns = media_hub_library::local_library_namespace(&grant.account);
         let id = q.id.clone();
-        let details = app
-            .reads
-            .run(move |db| {
-                if kind == "series" {
-                    db.local_series_details(&ns, &id)
-                } else {
-                    db.local_movie_details(&ns, &id)
+        let profile=crate::local_library::profile(&app,&grant).await?;
+        let details = app.reads.run(move|db|{
+            let Some(entry)=db.entry(profile,&kind,&id)? else{return Ok::<_,rusqlite::Error>(None)};
+            let mut data=if kind=="series"{db.local_series_details(&ns,&id)?}else{db.local_movie_details(&ns,&id)?};
+            if let Some(value)=&mut data{
+                value["favorite"]=json!(entry.favorite);
+                value["position"]=json!(entry.position);
+                value["watched"]=json!(entry.watched);
+                if kind=="series"{
+                    value["watch_next_tracked"]=json!(db.watch_next_tracked(profile,&id)?&&!db.watch_next_hidden(profile,&id)?);
                 }
-            })
+                if let Some(seasons)=value.get_mut("seasons").and_then(Value::as_array_mut){
+                    for season in seasons{
+                        if let Some(episodes)=season["episodes"].as_array_mut(){
+                            for ep in episodes{
+                                let key=json!([id,ep["season"],ep["id"]]).to_string();
+                                if let Some((position,watched))=db.watch_state(profile,"episode",&key)?{
+                                    ep["position"]=json!(position);
+                                    ep["watched"]=json!(watched);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(data)
+        })
             .await
             .map_err(|_| Error::internal())?
             .ok_or_else(Error::missing)?;
@@ -1274,6 +1292,13 @@ pub async fn search(
     }
     let locked = grant.adult_session.is_none();
     let kind = q.kind.as_deref().map(api::kind).transpose()?.map(kind_name);
+    if crate::local_library::enabled(&app,&grant,q.kind.as_deref()){
+        let local=crate::local_library::profile(&app,&grant).await?;
+        return crate::local_library::combined(&app,&grant,media_hub_library::CombinedQuery{
+            local,portal:Some(grant.catalog_profile()),kind:q.kind,category:None,text:q.q,limit,offset:q.offset,
+            order:media_hub_library::BrowseSort::Name.into(),pin:true,search:true,favorites:!true
+        },q.revision,false).await
+    }
     let profile = grant.catalog_profile();
     let window = q.window;
     let expected = q.revision.clone();
@@ -1348,6 +1373,13 @@ pub async fn favorites(
         q.offset
     ));
     let sort = api::favorite_sort(q.sort.as_deref(), q.kind.as_deref())?;
+    if crate::local_library::enabled(&app,&grant,q.kind.as_deref()){
+        let local=crate::local_library::profile(&app,&grant).await?;
+        return crate::local_library::combined(&app,&grant,media_hub_library::CombinedQuery{
+            local,portal:Some(grant.catalog_profile()),kind:q.kind,category:None,text:q.q,limit,offset:q.offset,
+            order:sort,pin:false,search:false,favorites:!false
+        },q.revision,!q.window).await
+    }
     let locked = grant.adult_session.is_none();
     let account = grant.catalog_account().to_owned();
     let kind_filter = q.kind.clone();
@@ -1438,6 +1470,7 @@ pub async fn favorites(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Favorite {
+    source: Option<String>,
     kind: String,
     id: String,
     value: bool,
@@ -1454,6 +1487,18 @@ pub async fn favorite(
         return Err(Error::invalid());
     }
     let events = app.events.clone();
+    if q.source.as_deref()==Some("local"){
+        let profile=crate::local_library::profile(&app,&grant).await?;
+        let changed=app.store.run(move|db|{
+            if db.entry(profile,kind,&q.id)?.is_none(){return Ok(false)}
+            db.favorite(profile,kind,&q.id,q.value)?;
+            events.publish_item(grant.account,grant.profile,"favorites",kind,q.id);
+            Ok::<_,rusqlite::Error>(true)
+        }).await.map_err(|_|Error::internal())?;
+        if !changed{return Err(Error::missing())}
+        return Ok(Json(json!({"updated":true})))
+    }
+    if q.source.as_deref().is_some_and(|s|s!="portal"){return Err(Error::invalid())}
     let portal = app.portal(&grant);
     let locked = grant.adult_session.is_none();
     let changed = app

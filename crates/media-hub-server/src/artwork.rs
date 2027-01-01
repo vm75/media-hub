@@ -136,14 +136,20 @@ pub async fn get(
         let role = q.role.clone().unwrap_or_else(|| "poster".to_owned());
         let ns = media_hub_library::local_library_namespace(&grant.account);
         let id = q.id.clone();
+        let profile=crate::local_library::profile(&app,&grant).await?;
         let found = app
             .reads
-            .run(move |db| db.local_artwork_file(&ns, &kind, &id, &role))
+            .run(move |db| {
+                let Some(pair)=db.local_artwork_file(&ns,&kind,&id,&role)? else{return Ok::<_,rusqlite::Error>(None)};
+                let parent_kind=if kind=="movie"{"movie"}else{"series"};
+                if !db.cached_categories(profile,parent_kind)?.iter().any(|r|r.id==pair.0&&!r.hidden){return Ok(None)}
+                Ok(Some(pair))
+            })
             .await
             .map_err(|_| Error::internal())?
             .ok_or_else(Error::missing)?;
         let root_path = app
-            .local_libraries
+            .local_libraries.read().unwrap()
             .get(&grant.account)
             .and_then(|roots| roots.iter().find(|r| r.id == found.0))
             .map(|r| r.path.clone())

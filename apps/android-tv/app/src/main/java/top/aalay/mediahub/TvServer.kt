@@ -187,6 +187,7 @@ internal class TvServer(private val context: Context, private val remote: Remote
             method == "GET" && path in setOf("/api/v1/details", "/api/v1/epg", "/api/v1/series") -> metadataReads
             path.startsWith("/api/v1/youtube/") -> youtubeRequests
             method == "PUT" && path in setOf("/api/v1/watch", "/api/v1/watch-next", "/api/v1/favorites", "/api/v1/categories") -> localActions
+            path.startsWith("/api/v1/local-library/") -> localActions
             path in setOf("/api/v1/catalog/refresh", "/api/v1/catalog/sync", "/api/v1/series", "/api/v1/catchup/refresh") -> upstreamWrites
             else -> executor
         }

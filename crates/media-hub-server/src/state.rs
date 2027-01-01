@@ -164,9 +164,11 @@ pub struct App {
     pub history_reads: Store,
     pub count_reads: Store,
     pub portals: HashMap<String, Arc<Portal>>,
-    pub(crate) local_libraries: HashMap<String, Vec<crate::config::LocalLibraryRoot>>,
+    pub(crate) local_libraries: std::sync::RwLock<HashMap<String, Vec<crate::config::LocalLibraryRoot>>>,
+    pub(crate) folders: crate::local_library::Folders,
+    pub(crate) protected: Vec<std::path::PathBuf>,
     pub(crate) local_scanner: Arc<crate::local_library::LocalScanner>,
-    grants: Vec<Grant>,
+    pub(crate) grants: Vec<Grant>,
     pub channel_logos: crate::channel_logos::ChannelLogos,
     pub artwork: crate::artwork::ArtworkRelay,
     pub browser_media: Option<crate::browser_media::BrowserMedia>,
@@ -206,7 +208,7 @@ impl App {
     }
 
     fn new_with_services(
-        config: Config,
+        mut config: Config,
         download_dir: Option<std::path::PathBuf>,
         youtube: crate::youtube::Youtube,
         remote_settings: crate::remote::Settings,
@@ -216,6 +218,7 @@ impl App {
         }
         let mut accounts = HashMap::new();
         let mut keys = HashSet::new();
+        let protected=config.accounts.iter().map(|a|&a.settings).chain([&config.database]).filter_map(|p|p.parent().map(|d|d.to_owned())).chain(config.web_ui.clone()).chain(download_dir.clone()).map(|p|p.canonicalize().unwrap_or(p)).collect();
         let mut configured_roots = Vec::new();
         let browser_media = config
             .web_ui
@@ -223,7 +226,15 @@ impl App {
             .map(|_| crate::browser_media::BrowserMedia::new())
             .transpose()?;
         let artwork = crate::artwork::ArtworkRelay::new(&config.database)?;
-        for account in config.accounts {
+        let migration = media_hub_core::diagnostics::Span::new("server.open_migrate_db");
+        let mut library =
+            Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
+        drop(migration);
+        library.enable_server_favorites();
+        for mut account in config.accounts {
+            if library.local_imported(&account.id).map_err(|_|"Cannot check local import")? {
+                account.local_libraries=library.local_categories(&account.id).map_err(|_|"Cannot read local categories")?.into_iter().map(|r|crate::config::LocalLibraryRoot{id:r.id,label:r.label,kind:r.kind,path:r.path}).collect();
+            }
             if !config::valid_id(&account.id)
                 || account.label.trim().is_empty()
                 || account.label.len() > 128
@@ -307,11 +318,16 @@ impl App {
             }
         }
 
-        let migration = media_hub_core::diagnostics::Span::new("server.open_migrate_db");
-        let mut library =
-            Library::open(&config.database).map_err(|_| "Cannot migrate/open library")?;
-        drop(migration);
-        library.enable_server_favorites();
+        for (account,(key,_,_,_,_,_,roots)) in &accounts {
+            library.migrate_local_playback(account,key).map_err(|_|"Cannot migrate local playback")?;
+            let defs=roots.iter().map(|r|media_hub_library::LocalCategory{id:r.id.clone(),label:r.label.clone(),kind:r.kind.clone(),path:r.path.clone(),revision:1}).collect::<Vec<_>>();
+            let access=config.clients.iter().filter(|c|&c.account==account).map(|c|(c.id.as_str(),c.local_library as u8)).collect::<Vec<_>>();
+            library.import_local_categories(account,&defs,&access).map_err(|_|"Cannot import local categories")?;
+        }
+        for client in &mut config.clients {
+            use crate::config::LocalLibraryAccess::*;
+            client.local_library=match library.local_access(&client.account,&client.id).map_err(|_|"Cannot load library access")? {1=>Read,2|3=>Manage,_=>None};
+        }
         let mut legacy_owners = HashMap::new();
         for (id, (key, _, _, _, _, entries, _)) in &accounts {
             let known = (entries.len() == 1 && entries[0].identity == *key)
@@ -502,7 +518,8 @@ impl App {
             history_reads,
             count_reads,
             portals,
-            local_libraries,
+            local_libraries:std::sync::RwLock::new(local_libraries),
+            folders:Default::default(),protected,
             local_scanner: Arc::new(crate::local_library::LocalScanner::new()),
             grants,
             sessions,

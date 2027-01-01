@@ -491,7 +491,12 @@ test('settings consolidate management and show synthetic Local Library grants', 
   await expect(settings.getByRole('button', { name: 'Local Library' })).toBeEnabled();
   await page.goto('/#settings/Local%20Library');
   await expect(page.getByRole('heading', { name: 'Local Library' })).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'Family films' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Personal Tamil' })).toBeVisible();
+  await page.getByRole('button', { name: 'Add category', exact: true }).click();
+  await page.getByRole('button', { name: 'Browse folders', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '/cinema' })).toBeVisible();
+  await page.getByRole('button', { name: 'Use this folder', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Scan', exact: true }).first().click();
   await expect(page.getByText('Movies · Available · 1 item')).toBeVisible();
   await settings.getByRole('button', { name: 'YouTube' }).click();

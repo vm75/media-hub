@@ -206,11 +206,22 @@ fn extract_file_identity(meta: &fs::Metadata) -> FileIdentity {
 #[cfg(target_os = "linux")]
 fn open_dir_nofollow(path: &Path) -> Result<File, String> {
     use std::os::unix::fs::OpenOptionsExt;
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|_| "Library root unavailable".into())
+    use std::os::fd::AsRawFd;
+    if !path.is_absolute(){return Err("Invalid library root".into())}
+    let mut current=File::open("/").map_err(|_|"Library root unavailable")?;
+    for component in path.components(){
+        match component{
+            Component::RootDir=>continue,
+            Component::Normal(name)=>{
+                let base=PathBuf::from(format!("/proc/self/fd/{}",current.as_raw_fd()));
+                current=fs::OpenOptions::new().read(true)
+                    .custom_flags(libc::O_DIRECTORY|libc::O_NOFOLLOW|libc::O_CLOEXEC|libc::O_PATH)
+                    .open(base.join(name)).map_err(|_|"Library root unavailable")?;
+            }
+            _=>return Err("Invalid library root".into())
+        }
+    }
+    Ok(current)
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -915,14 +926,26 @@ fn stamp_of(items: &[Option<FileIdentity>]) -> String {
     digest[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Enumerate the opened directory, including when an ancestor is renamed.
+pub fn directory_entries(dir:&Path)->std::io::Result<fs::ReadDir>{
+    #[cfg(target_os="linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let file=open_dir_nofollow(dir).map_err(std::io::Error::other)?;
+        fs::read_dir(format!("/proc/self/fd/{}",file.as_raw_fd()))
+    }
+    #[cfg(not(target_os="linux"))]
+    {fs::read_dir(dir)}
+}
+
 fn list_real_entries(dir: &Path) -> Result<Vec<(String, String, fs::Metadata)>, String> {
     let mut out = Vec::new();
-    let rd = fs::read_dir(dir).map_err(|_| "Library read failed")?;
+    let rd = directory_entries(dir).map_err(|_| "Library read failed")?;
     for entry in rd {
         let entry = entry.map_err(|_| "Library read failed")?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        let meta = fs::symlink_metadata(entry.path()).map_err(|_| "Library read failed")?;
-        out.push((name, entry.path().to_string_lossy().into_owned(), meta));
+        let meta = entry.metadata().map_err(|_| "Library read failed")?;
+        out.push((name, dir.join(entry.file_name()).to_string_lossy().into_owned(), meta));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(out)
@@ -971,7 +994,7 @@ pub fn discover(
         ..Default::default()
     };
     let mut rules = Vec::new();
-    let root_entries_raw = fs::read_dir(root)
+    let root_entries_raw = directory_entries(root)
         .map_err(|_| "Library read failed")?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Library read failed")?;
@@ -982,7 +1005,10 @@ pub fn discover(
         rules.push(rule);
     }
 
-    let top = list_real_entries(root)?;
+    let mut pending = vec![(String::new(), rules)];
+    let mut visited = 0;
+    while let Some((base,rules)) = pending.pop() {
+    let top = list_real_entries(&root.join(&base))?;
     for (name, _, meta) in top {
         if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
             return Err("Scan canceled".into());
@@ -994,6 +1020,7 @@ pub fn discover(
             out.skipped += 1;
             continue;
         }
+        let name = if base.is_empty(){name}else{format!("{base}/{name}")};
         if is_ignored(&rules, &name, meta.is_dir()) {
             continue;
         }
@@ -1008,19 +1035,52 @@ pub fn discover(
             }
             continue;
         }
-        if is_disc_dir_name(&name) {
+        let leaf = name.rsplit('/').next().unwrap_or(&name);
+        if is_disc_dir_name(leaf) {
             out.skipped += 1;
             continue;
         }
-        if is_excluded_dir_name(&name) {
+        if is_excluded_dir_name(leaf) {
             continue;
         }
-        if kind == "movie" {
+        visited += 1;
+        if visited > max_entries || name.matches('/').count() >= 16 {
+            return Err("Library exceeds directory limit".into());
+        }
+        let entries = directory_entries(&root.join(&name)).and_then(|dir| dir.collect::<Result<Vec<_>,_>>()).map_err(|_| "Library read failed")?;
+        let title = entries.iter().any(|e|{
+            let file = e.file_name();
+            let file = file.to_string_lossy();
+            if kind=="movie" {media_mime(&file).is_some() || file.eq_ignore_ascii_case("movie.nfo")}
+            else {parse_season_dir(&file).is_some() || file.eq_ignore_ascii_case("tvshow.nfo")}
+        });
+        if !title {
+            let mut nested=rules.clone();
+            if let Some((skip,rule))=load_dir_ignore(root,&name,&entries)?{
+                if skip {continue;}
+                nested.push(rule);
+            }
+            pending.push((name,nested));
+        } else if kind == "movie" {
             discover_movie_folder(root, &name, &rules, cancel, max_entries, &mut out)?;
         } else {
             discover_show_folder(root, &name, &rules, cancel, max_entries, &mut out)?;
         }
     }
+    }
+    // Prefer the existing shallow path when a grouped episode is hard linked.
+    out.shows.sort_by_key(|s| s.folder.matches('/').count());
+    let mut seen = std::collections::HashSet::new();
+    for show in &mut out.shows {
+        for season in &mut show.seasons {
+            for ep in &mut season.episodes {
+                ep.versions.retain(|v| v.identity.ino==0 || seen.insert((v.identity,ep.season,ep.episode_start,ep.episode_end)));
+            }
+            season.episodes.retain(|ep| !ep.versions.is_empty());
+        }
+        show.seasons.retain(|s| !s.episodes.is_empty());
+    }
+    out.shows.retain(|s| !s.seasons.is_empty());
     out.movies.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     out.shows.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
     Ok(out)
@@ -1035,7 +1095,7 @@ fn discover_movie_folder(
     out: &mut Discovery,
 ) -> Result<(), String> {
     let dir = root.join(folder);
-    let raw_entries = fs::read_dir(&dir)
+    let raw_entries = directory_entries(&dir)
         .map_err(|_| "Library read failed")?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Library read failed")?;
@@ -1048,7 +1108,7 @@ fn discover_movie_folder(
     }
 
     let entries = list_real_entries(&dir)?;
-    let folder_stem = folder;
+    let folder_stem = folder.rsplit('/').next().unwrap_or(folder);
     let folder_lower = folder_stem.to_ascii_lowercase();
     let mut versions = Vec::new();
     let mut art_files = Vec::new();
@@ -1162,7 +1222,7 @@ fn discover_movie_folder(
             .then_with(|| a.relative.cmp(&b.relative))
     });
 
-    let (parsed_title, parsed_year, parsed_ids) = parse_title_and_ids(folder);
+    let (parsed_title, parsed_year, parsed_ids) = parse_title_and_ids(folder.rsplit('/').next().unwrap_or(folder));
     let mut nfo_meta = NfoMetadata {
         title: Some(parsed_title),
         year: parsed_year,
@@ -1214,7 +1274,7 @@ fn discover_show_folder(
     out: &mut Discovery,
 ) -> Result<(), String> {
     let dir = root.join(folder);
-    let raw_entries = fs::read_dir(&dir)
+    let raw_entries = directory_entries(&dir)
         .map_err(|_| "Library read failed")?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Library read failed")?;
@@ -1282,7 +1342,7 @@ fn discover_show_folder(
 
     season_dirs.sort_by_key(|(num, _)| *num);
 
-    let (parsed_title, parsed_year, parsed_ids) = parse_title_and_ids(folder);
+    let (parsed_title, parsed_year, parsed_ids) = parse_title_and_ids(folder.rsplit('/').next().unwrap_or(folder));
     let mut show_meta = NfoMetadata {
         title: Some(parsed_title),
         year: parsed_year,
@@ -1356,7 +1416,7 @@ fn discover_season_folder(
 ) -> Result<Option<DiscoveredSeason>, String> {
     let rel_season = format!("{show_folder}/{season_name}");
     let dir = root.join(&rel_season);
-    let raw_entries = fs::read_dir(&dir)
+    let raw_entries = directory_entries(&dir)
         .map_err(|_| "Library read failed")?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| "Library read failed")?;
@@ -1465,7 +1525,9 @@ fn discover_season_folder(
             out.skipped += 1;
             continue;
         }
-        let (ep_start, ep_end, raw_title) = match parse_episode_stem(&stem) {
+        let (ep_start, ep_end, raw_title) = match if stem.starts_with(['E','e']) && stem.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+            parse_episode_stem(&format!("S{season_num}{stem}"))
+        } else { parse_episode_stem(&stem) } {
             Ok(Some((s_file, start, end, rest))) => {
                 if s_file != season_num {
                     out.skipped += 1;
@@ -1681,6 +1743,23 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn local_library_grouped_season_and_hard_link() {
+        let root = temp_dir("grouped");
+        let dir = root.join("Miscellaneous/Signal House (2022)/Season 01");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("E01 - Arrival.mkv");
+        fs::write(&file, b"episode").unwrap();
+        let scan = discover(&root,"series",None,100).unwrap();
+        assert_eq!(scan.shows[0].title,"Signal House");
+        assert_eq!(scan.shows[0].seasons[0].episodes[0].episode_start,1);
+        let alias = root.join("Signal House (2022)/Season 01");
+        fs::create_dir_all(&alias).unwrap();
+        fs::hard_link(file,alias.join("S01E01 - Arrival.mkv")).unwrap();
+        assert_eq!(discover(&root,"series",None,100).unwrap().shows.len(),1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -5,6 +5,80 @@
 use super::*;
 use serde_json::{json, Value};
 
+#[derive(Clone, Debug)]
+pub struct LocalCategory {
+    pub id:String, pub label:String, pub kind:String, pub path:std::path::PathBuf, pub revision:i64,
+}
+
+impl Library {
+    // Before v33 local playback wrote to the active portal profile. Move only
+    // keys present in the old local index and absent from that portal.
+    pub fn migrate_local_playback(&mut self,account:&str,logical_account:&str)->Result<()>{
+        if self.local_imported(account)?{return Ok(())}
+        let ns=local_library_namespace(account);
+        let rows={
+            let mut stmt=self.db.prepare("SELECT COALESCE(pm.logical_profile,p.id),p.id,w.kind,w.id
+                FROM profiles p LEFT JOIN catalog_profile_map pm ON pm.profile=p.id
+                JOIN profiles logical ON logical.id=COALESCE(pm.logical_profile,p.id)
+                JOIN watch w ON w.profile=p.id
+                WHERE logical.account=?1 AND p.account!=?2 AND (
+                    (w.kind='movie' AND EXISTS(SELECT 1 FROM media WHERE account=?2 AND kind='movie' AND id=w.id)
+                        AND NOT EXISTS(SELECT 1 FROM media WHERE account=p.account AND kind='movie' AND id=w.id))
+                    OR (w.kind='episode' AND EXISTS(SELECT 1 FROM episode_identity WHERE account=?2 AND watch_id=w.id)
+                        AND NOT EXISTS(SELECT 1 FROM episode_identity WHERE account=p.account AND watch_id=w.id)))
+                ORDER BY w.last_played DESC")?;
+            let rows=stmt.query_map(params![logical_account,ns],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?)))?;
+            rows.collect::<Result<Vec<_>>>()?
+        };
+        for (logical,old,kind,id) in rows {
+            let profile=self.catalog_profile(logical_account,&ns,logical)?;
+            let tx=self.db.transaction()?;
+            for (table,col) in [("watch","id"),("watch_recency","media_id"),("watch_sessions","media_id"),("watch_delivery","id")]{
+                tx.execute(&format!("UPDATE OR IGNORE {table} SET profile=?1 WHERE profile=?2 AND kind=?3 AND {col}=?4"),params![profile,old,kind,id])?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
+    }
+    pub fn local_imported(&self, account:&str)->Result<bool>{
+        self.db.query_row("SELECT EXISTS(SELECT 1 FROM local_imports WHERE account=?1)",[account],|r|r.get(0))
+    }
+    pub fn import_local_categories(&self,account:&str,roots:&[LocalCategory],access:&[(&str,u8)])->Result<()> {
+        let tx=self.db.unchecked_transaction()?;
+        if tx.execute("INSERT OR IGNORE INTO local_imports VALUES(?1)",[account])?==0{return Ok(())}
+        for root in roots {
+            tx.execute("INSERT INTO local_categories(account,id,label,kind,path) VALUES(?1,?2,?3,?4,?5)",params![account,root.id,root.label,root.kind,root.path.to_str().ok_or(rusqlite::Error::InvalidQuery)?])?;
+        }
+        for (client,level) in access {
+            tx.execute("INSERT OR IGNORE INTO local_access VALUES(?1,?2,?3)",params![account,client,level])?;
+        }
+        tx.commit()
+    }
+    pub fn local_categories(&self,account:&str)->Result<Vec<LocalCategory>> {
+        let mut stmt=self.db.prepare("SELECT id,label,kind,path,revision FROM local_categories WHERE account=?1 ORDER BY rowid")?;
+        let rows=stmt.query_map([account],|r|Ok(LocalCategory{id:r.get(0)?,label:r.get(1)?,kind:r.get(2)?,path:r.get::<_,String>(3)?.into(),revision:r.get(4)?}))?;
+        rows.collect()
+    }
+    pub fn edit_category(&self,account:&str,root:&LocalCategory,remove:bool)->Result<bool>{
+        let path=root.path.to_str().ok_or(rusqlite::Error::InvalidQuery)?;
+        let changed=if remove {
+            self.db.execute("DELETE FROM local_categories WHERE account=?1 AND id=?2 AND revision=?3",params![account,root.id,root.revision])?
+        }else if root.revision==0{
+            self.db.execute("INSERT INTO local_categories(account,id,label,kind,path) VALUES(?1,?2,?3,?4,?5)",params![account,root.id,root.label,root.kind,path])?
+        }else{
+            self.db.execute("UPDATE local_categories SET label=?3,kind=?4,path=?5,revision=revision+1 WHERE account=?1 AND id=?2 AND revision=?6",params![account,root.id,root.label,root.kind,path,root.revision])?
+        };
+        Ok(changed==1)
+    }
+    pub fn local_access(&self,account:&str,client:&str)->Result<u8>{
+        self.db.query_row("SELECT COALESCE((SELECT level FROM local_access WHERE account=?1 AND client=?2),0)",params![account,client],|r|r.get(0))
+    }
+    pub fn set_local_access(&self,account:&str,client:&str,level:u8)->Result<()> {
+        self.db.execute("INSERT INTO local_access VALUES(?1,?2,?3) ON CONFLICT(account,client) DO UPDATE SET level=excluded.level",params![account,client,level])?;
+        Ok(())
+    }
+}
+
 pub fn local_library_namespace(account: &str) -> String {
     format!("{}local", catalog_namespace_prefix(account))
 }
@@ -264,7 +338,32 @@ impl Library {
         skipped: usize,
         batch: &LocalRootBatch,
     ) -> Result<(u64, bool)> {
+        self.publish_category(ns,root,label,kind,dev,ino,examined,skipped,batch,None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn publish_category(
+        &self,
+        ns: &str,
+        root: &str,
+        label: &str,
+        kind: &str,
+        dev: u64,
+        ino: u64,
+        examined: usize,
+        skipped: usize,
+        batch: &LocalRootBatch,
+        replacement:Option<(&str,&LocalCategory)>,
+    ) -> Result<(u64, bool)> {
         let tx = self.db.unchecked_transaction()?;
+        if let Some((account,def))=replacement {
+            if !self.edit_category(account,def,false)?{return Err(rusqlite::Error::InvalidQuery)}
+            if let Some(previous)=self.local_root_state(ns,root)? {
+                if previous.kind!=kind {
+                    Self::drop_local_index(&tx,ns,&previous)?;
+                }
+            }
+        }
         let prev_gen: i64 = tx
             .query_row(
                 "SELECT generation FROM local_library_roots WHERE account=?1 AND root=?2",
@@ -499,15 +598,20 @@ impl Library {
         Ok((generation as u64, changed))
     }
 
-    /// Removes index entries for roots that were removed from server configuration.
-    pub fn prune_removed_local_roots(&self, ns: &str, active_roots: &[String]) -> Result<usize> {
-        let existing = self.local_root_states(ns)?;
-        let tx = self.db.unchecked_transaction()?;
-        let mut removed = 0;
-        for state in existing {
-            if active_roots.iter().any(|r| r == &state.root) {
-                continue;
-            }
+    pub fn save_category(&self,account:&str,root:&LocalCategory,remove:bool)->Result<bool>{
+        let tx=self.db.unchecked_transaction()?;
+        if !self.edit_category(account,root,remove)? {return Ok(false)}
+        let ns=local_library_namespace(account);
+        if remove {
+            if let Some(state)=self.local_root_state(&ns,&root.id)?{Self::drop_local_index(&tx,&ns,&state)?;}
+        }else{
+            tx.execute("UPDATE categories SET name=?3 WHERE account=?1 AND id=?2",params![ns,root.id,root.label])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
+    fn drop_local_index(tx:&Connection,ns:&str,state:&LocalRootState)->Result<()>{
             let ids: Vec<String> = {
                 let mut stmt = tx.prepare(
                     "SELECT id FROM membership WHERE account=?1 AND kind=?2 AND category=?3",
@@ -564,6 +668,19 @@ impl Library {
                 "DELETE FROM metadata WHERE account=?1 AND kind='local_root_fp' AND id=?2",
                 params![ns, state.root],
             )?;
+        Ok(())
+    }
+
+    /// Removes index entries for roots that were removed from server configuration.
+    pub fn prune_removed_local_roots(&self, ns: &str, active_roots: &[String]) -> Result<usize> {
+        let existing = self.local_root_states(ns)?;
+        let tx = self.db.unchecked_transaction()?;
+        let mut removed = 0;
+        for state in existing {
+            if active_roots.iter().any(|r| r == &state.root) {
+                continue;
+            }
+            Self::drop_local_index(&tx,ns,&state)?;
             removed += 1;
         }
         tx.commit()?;
@@ -990,7 +1107,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn local_library_migration_32_and_index_roundtrip() {
+    fn local_library_migration_and_index_roundtrip() {
         let dir = std::env::temp_dir().join(format!("mh-lib-local-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1000,7 +1117,19 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 32);
+        assert_eq!(ver, 33);
+        let mut root=LocalCategory{id:"films".into(),label:"Family".into(),kind:"movie".into(),path:"/library".into(),revision:1};
+        lib.import_local_categories("home",std::slice::from_ref(&root),&[("tv",2)]).unwrap();
+        root.label="Renamed".into();
+        assert!(lib.edit_category("home",&root,false).unwrap());
+        assert!(!lib.edit_category("home",&root,true).unwrap());
+        lib.import_local_categories("home",&[],&[("tv",0)]).unwrap();
+        assert_eq!(lib.local_categories("home").unwrap()[0].label,"Renamed");
+        assert_eq!(lib.local_access("home","tv").unwrap(),2);
+        root.revision=2;
+        assert!(lib.edit_category("home",&root,true).unwrap());
+        lib.import_local_categories("home",&[root],&[]).unwrap();
+        assert!(lib.local_categories("home").unwrap().is_empty());
 
         let ns = local_library_namespace("home");
         let batch = LocalRootBatch {
@@ -1066,5 +1195,82 @@ mod tests {
 
         drop(lib);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+pub struct CombinedQuery {
+    pub portal:Option<i64>,
+    pub local:i64,
+    pub kind:Option<String>,
+    pub category:Option<String>,
+    pub text:String,
+    pub order:BrowseOrder,
+    pub pin:bool,
+    pub favorites:bool,
+    pub search:bool,
+    pub offset:u32,
+    pub limit:u32,
+}
+
+pub struct CombinedPage {
+    pub rows:Vec<(Entry,bool,i64,bool)>,
+    pub revision:String,
+    pub total:usize,
+}
+
+impl Library {
+    /// Order authorized identities together, then hydrate only the requested page.
+    pub fn combined_page(&self,q:CombinedQuery)->Result<CombinedPage>{
+        use sha2::{Digest,Sha256};
+        let tx=self.db.unchecked_transaction()?;
+        let adult=self.adult_item_visible_sql();
+        let visible=if q.favorites {visible_favorite("p.id")}else{
+            format!("EXISTS(SELECT 1 FROM membership c WHERE c.account=m.account AND c.kind=m.kind AND c.id=m.id AND (?4 IS NULL OR c.category=?4) AND {})",visible_membership("p.id"))
+        };
+        let sort=q.order.fallback.order("m.",BROWSE_UPDATED,CHANNEL_NUMBER,"0");
+        let recent=if q.order.recent {
+            "(SELECT MAX(wr.last_session) FROM episode_identity i JOIN watch_recency wr ON wr.profile=p.id AND wr.kind='episode' AND wr.media_id=i.watch_id WHERE i.account=m.account AND i.series=m.id) DESC,"
+        }else{""};
+        let priority=if q.pin {"(f.id IS NOT NULL) DESC,"}else{""};
+        let relevance=if q.search {"CASE WHEN lower(m.title)=lower(?5) THEN 0 WHEN instr(lower(m.title),lower(?5))=1 THEN 1 ELSE 2 END,"}else{""};
+        let sql=format!("SELECT p.id,m.kind,m.id,m.title,{BROWSE_UPDATED},f.id IS NOT NULL
+            FROM profiles p JOIN media m ON m.account=p.account
+            LEFT JOIN favorites f ON f.profile=p.id AND f.kind=m.kind AND f.id=m.id
+            WHERE p.id IN (?1,?2) AND m.kind IN ('live','movie','series')
+            AND (?3 IS NULL OR m.kind=?3) AND (?6=0 OR f.id IS NOT NULL)
+            AND {adult} AND {visible}
+            AND (?5='' OR instr(lower(m.title),lower(?5))>0 OR (?7 AND EXISTS(
+              SELECT 1 FROM metadata d WHERE d.account=m.account AND d.kind=m.kind AND d.id=m.id AND instr(lower(d.payload),lower(?5))>0)))
+            ORDER BY {priority}{recent}{relevance}{sort},m.kind,p.id");
+        let mut digest=Sha256::new();
+        let mut total=0;
+        let mut page=vec![];
+        {
+            let mut stmt=tx.prepare(&sql)?;
+            let mut rows=stmt.query(params![q.portal,q.local,q.kind,q.category,q.text,q.favorites,q.search])?;
+            while let Some(r)=rows.next()?{
+                let profile:i64=r.get(0)?;
+                let kind:String=r.get(1)?;
+                let id:String=r.get(2)?;
+                let title:String=r.get(3)?;
+                let updated=r.get::<_,Option<i64>>(4)?.unwrap_or_default();
+                digest.update(json!([profile,kind,id,title,updated,r.get::<_,bool>(5)?]).to_string());
+                if total>=q.offset as usize && page.len()<q.limit as usize{page.push((profile,kind,id,updated));}
+                total+=1;
+            }
+        }
+        let mut rows=Vec::new();
+        let ns=self.profile_account(q.local)?;
+        let states=self.local_root_states(&ns)?;
+        for state in &states{digest.update(json!([state.root,state.generation,state.available]).to_string());}
+        for (profile,kind,id,updated) in page{
+            if let Some(entry)=self.entry(profile,&kind,&id)?{
+                let local=profile==q.local;
+                let available=!local||tx.query_row("SELECT EXISTS(SELECT 1 FROM membership m JOIN local_library_roots r ON r.account=m.account AND r.root=m.category WHERE m.account=?1 AND m.kind=?2 AND m.id=?3 AND r.available=1)",params![ns,kind,id],|r|r.get::<_,bool>(0))?;
+                rows.push((entry,local,updated,available));
+            }
+        }
+        tx.commit()?;
+        Ok(CombinedPage{rows,total,revision:format!("{:x}",digest.finalize())})
     }
 }

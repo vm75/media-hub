@@ -93,8 +93,10 @@ impl Relay {
 
 async fn selection_allowed(app: &App, grant: &Grant, selection: &Start) -> bool {
     if selection.source.as_deref() == Some("local") {
-        return app.session_current(grant)
-            && grant.local_library != crate::config::LocalLibraryAccess::None;
+        if !app.session_current(grant)||!crate::local_library::level(app,grant).await.is_ok_and(|level|level>0){return false}
+        let (kind,id)=(selection.kind.clone(),selection.id.clone());
+        let Ok(profile)=crate::local_library::profile(app,grant).await else{return false};
+        return app.reads.run(move|db|db.entry(profile,&kind,&id)).await.is_ok_and(|e|e.is_some());
     }
     // Existing leases survive changes to stream limits and other same-provider settings.
     if !app.session_current(grant)
@@ -216,6 +218,7 @@ pub async fn local_stream(
         return Err(Error::missing());
     }
     let local = active.local.as_ref().ok_or_else(Error::missing)?;
+    if !app.local_libraries.read().unwrap().get(&active.grant.account).is_some_and(|roots|roots.iter().any(|root|root.path==local.root_path)){return Err(Error::missing())}
     let relay = active.relay.as_ref().ok_or_else(Error::missing)?;
     let permit = relay
         .requests
@@ -346,6 +349,12 @@ async fn start_playback(
     {
         return Err(Error::invalid());
     }
+    if q.source.as_deref()==Some("local"){
+        if !matches!(q.kind.as_str(),"movie"|"series"){return Err(Error::invalid())}
+        if !selection_allowed(&app,&grant,&q).await{return Err(Error::missing())}
+        let profile=crate::local_library::profile(&app,&grant).await?;
+        grant.catalog.as_mut().ok_or_else(Error::internal)?.profile=profile;
+    }
     let key = headers
         .get("idempotency-key")
         .map(|v| {
@@ -361,7 +370,7 @@ async fn start_playback(
         .and_then(|k| k.strip_prefix("remote:"))
         .map(str::to_owned);
     let remote_beginning = if let Some(request) = remote_request.as_deref() {
-        if browser || !app.remote.settings.enabled || !crate::config::valid_id(request) {
+        if q.source.as_deref()==Some("local") || browser || !app.remote.settings.enabled || !crate::config::valid_id(request) {
             return Err(Error::forbidden());
         }
         grant.adult_session = None;
@@ -447,7 +456,7 @@ async fn start_playback(
                 }
             };
             let root_path = app
-                .local_libraries
+                .local_libraries.read().unwrap()
                 .get(&grant.account)
                 .and_then(|roots| roots.iter().find(|r| r.id == f.root))
                 .map(|r| r.path.clone())
@@ -759,17 +768,26 @@ pub async fn checkpoint(
         } else {
             format!("{}:{}:{key}", grant.client, grant.catalog_profile())
         };
+        let local=if grant.local_library!=crate::config::LocalLibraryAccess::None{
+            let profile=crate::local_library::profile(&app,&grant).await?;
+            Some((profile,format!("{}:{profile}:{key}",grant.client)))
+        }else{None};
         let events = app.events.clone();
         let updated = app
             .store
             .run(move |db| {
-                let updated = db.save_playback(
+                let mut updated = db.save_playback(
                     id,
                     grant.catalog_profile(),
                     Some(&receipt),
                     (p.position, p.duration, p.played, p.finished),
                     true,
                 )?;
+                if !updated {
+                    if let Some((profile,receipt))=local {
+                        updated=db.save_playback(id,profile,Some(&receipt),(p.position,p.duration,p.played,p.finished),true)?;
+                    }
+                }
                 if updated {
                     events.publish(grant.account, Some(grant.profile), "watch");
                 }

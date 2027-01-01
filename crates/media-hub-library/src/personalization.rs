@@ -192,6 +192,14 @@ impl Library {
         )? {
             return Err(rusqlite::Error::InvalidQuery);
         }
+        let mut profiles={
+            let mut stmt=tx.prepare("SELECT profile FROM catalog_profile_map WHERE logical_profile=?1")?;
+            let rows=stmt.query_map([id],|r|r.get::<_,i64>(0))?;
+            rows.collect::<Result<Vec<_>>>()?
+        };
+        tx.execute("DELETE FROM catalog_profile_map WHERE logical_profile=?1",[id])?;
+        profiles.push(id);
+        for id in profiles {
         tx.execute("DELETE FROM collection_items WHERE collection IN(SELECT id FROM collections WHERE profile=?1)",[id])?;
         for table in [
             "collections",
@@ -205,6 +213,7 @@ impl Library {
             tx.execute(&format!("DELETE FROM {table} WHERE profile=?1"), [id])?;
         }
         tx.execute("DELETE FROM profiles WHERE id=?1", [id])?;
+        }
         tx.commit()
     }
     /// Resume progress is known only when a positive playback duration was saved.

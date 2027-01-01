@@ -24,7 +24,10 @@ export type ServerItem = {
 };
 export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
-export type LocalLibraryRoot = {id:string;label:string;kind:'movie'|'series';available:boolean;count:number;last_success:number|null;state:string;examined:number;skipped:number;code:string|null;job?:string};
+
+export type LocalEpisode = {id:string;title:string;season:string;number:string;versions:ServerItem['versions'];position?:number;watched?:boolean;plot?:string|null;runtime?:string|number|null;episode_start?:number|null;episode_end?:number|null;is_special?:boolean};
+export type LocalTitle = Omit<ServerItem,'seasons'> & {plot?:string|null;runtime?:string|number|null;genres?:string[];seasons?:{id:string;title:string;is_special?:boolean;episodes:LocalEpisode[]}[]};
+export type LocalLibraryRoot = {hidden?:boolean;revision?:number;location?:string;id:string;label:string;kind:'movie'|'series';available:boolean;count:number;last_success:number|null;state:string;examined:number;skipped:number;code:string|null;job?:string};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
 export type CatchupOptions = { q?: string; sort?: BrowseOrder; pin_favorites?: boolean };
@@ -93,14 +96,14 @@ export type Guide = { fetched: number; refresh_failed: boolean; refresh_message?
 export type SeriesRefresh = { state: 'idle' | 'queued' | 'running' | 'completed' | 'failed' | 'canceled'; error?: string; code?: string };
 export type Series = { complete: boolean; caught_up: boolean; refresh_failed?: boolean; browse?: boolean;
   seasons?: {id: string; rank?: number; refresh: SeriesRefresh}[]; seasons_refresh?: SeriesRefresh; full_refresh?: SeriesRefresh; episodes: { season: string; id: string; watch_id: string; title: string; season_order?: number; episode_order?: number; watched: boolean; position: number; favorite: boolean }[] };
-export type Selection = { kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string };
+export type Selection = {source?:'local'|'portal';version?:string} & ({ kind: 'live' | 'movie' | 'saved'; id: string } | { kind: 'series'; id: string; season: string; episode: string } | { kind: 'catchup'; id: string; date: string; program: string });
 export type ArchiveProgram = { id: string; title: string; start: number; end: number };
 export type ArchiveGuide = { items: ArchiveProgram[]; stale?: boolean };
 export type Transfer = { id: number; title: string; kind: 'live' | 'movie' | 'episode' | 'catchup'; archive?: { channel: string; channel_title: string; start: number }; state: 'queued' | 'running' | 'stopping' | 'complete' | 'failed' | 'canceled'; bytes: number; error?: string | null };
 export type TransferSelection = { kind: ServerKind; id: string; season?: string; episode?: string } | Extract<Selection, { kind: 'catchup' }>;
 export type Lease = { id: number; url: string; user_agent?: string; resume: number; lease_seconds: number; hls?: boolean; allow_http_media?: boolean; duration_ms?: number; remux_seek?: boolean };
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
-export type CatalogScope = { kind: ServerKind; category?: string | null };
+export type CatalogScope = { kind: ServerKind | 'local-library'; category?: string | null };
 export type ServerEvent = { topic: string; catalog_scope?: CatalogScope; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
 export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null; episode_title?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
@@ -120,7 +123,7 @@ export interface Transport {
 
 export class ServerError extends Error {
   constructor(readonly status: number, readonly code: string, readonly retryable: boolean, message?: string) {
-    super(code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_client_token' && message ? message : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? message || 'This portal account already has an active stream.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
+    super(code==='library_conflict'&&message?message:code === 'profile_unavailable' ? 'Profile name unavailable or profile limit reached' : code === 'invalid_client_token' && message ? message : code === 'invalid_portal' && message ? message : code === 'duplicate_portal' ? 'A portal with this URL and MAC address already exists.' : code === 'portal_limit' ? 'Portal limit reached.' : code === 'browser_media_origin' ? 'This provider media address requires explicit approval in the server configuration' : code === 'browser_media_format' ? 'The provider returned an unsupported media format' : code === 'playback_active' ? message || 'This portal account already has an active stream.' : status === 401 ? 'Invalid server grant' : status === 403 ? 'Not authorized for this account' :
       code === 'playlist_unavailable' && message ? message :
       code === 'portal_rate_limited' ? 'The IPTV portal is rate limiting requests. Retry after the cooldown.' :
       code === 'catalog_revision_changed' ? 'The catalog changed. Reload the current window.' :
@@ -148,7 +151,7 @@ const favoritesPath = (kind?: ServerKind, offset = 0, force = false, sort: Brows
   endpoint('favorites', { sort, sync: true, offset, limit, ...(kind ? { kind } : {}), ...(force ? { force: true } : {}) });
 const catalogPath = (kind: ServerKind, offset = 0, category?: string, q = '', limit = 100, sort: BrowseOrder = 'name', pinFavorites = true) =>
   endpoint('catalog', { kind, offset, q, limit, sort, pin_favorites: pinFavorites, ...(category === undefined ? {} : { category }) });
-export const itemKey = (kind: ServerItem['kind'], id: string) => kind + ':' + encodeURIComponent(id);
+export const itemKey = (kind: ServerItem['kind'], id: string,source?:string) => (source==='local'?'local:':'') + kind + ':' + encodeURIComponent(id);
 
 const cacheable = new Set(['capabilities', 'categories', 'counts', 'catalog', 'catalog/index', 'search', 'details', 'epg', 'series', 'favorites', 'history', 'watch', 'catchup', 'catchup/channels', 'youtube/queue']);
 const endpointName = (path: string) => {
@@ -167,6 +170,7 @@ export class ServerApi {
 
   invalidate(topic = 'resync', item?: ServerEvent['item'], scope?: CatalogScope) {
     if (topic === 'transfers' || topic === 'profiles' || topic === 'epg' || topic === 'offline' || topic === 'unauthorized') return;
+    if(scope?.kind==='local-library'){scope=undefined;this.reads.delete(endpoint('capabilities'));}
     const affected = topic === 'youtube' ? ['youtube/queue']
       : topic === 'archive-guide' ? ['catchup']
       : topic === 'favorites' ? ['counts', 'favorites', 'catalog', 'catalog/index', 'search', 'watch', 'history', 'catchup/channels', 'series']
@@ -207,7 +211,7 @@ export class ServerApi {
 
   private call<T>(method: Method, path: string, body?: object, key?: string, signal?: AbortSignal): Promise<T> {
     const name = endpointName(path);
-    if (method !== 'GET' || !cacheable.has(name) || (path.includes('force=true'))) {
+    if (path.includes('source=local') || path.includes('source=all') || method !== 'GET' || !cacheable.has(name) || (path.includes('force=true'))) {
       return this.request<T>(method, path, body, key, signal);
     }
     return this.read<T>(path, signal);
@@ -329,11 +333,22 @@ export class ServerApi {
   createProfile(name: string) { return this.call<ServerProfile>('POST', endpoint('profiles'), { name }); }
   renameProfile(id: number, name: string) { return this.call<{ updated: boolean }>('PUT', endpoint('profiles/' + id), { name }); }
   capabilities() { return this.call<Record<string, boolean | number>>('GET', endpoint('capabilities')); }
+  localFolders(handle?:string,offset=0) {
+    return this.call<{location:string;selectable:boolean;more:boolean;items:{name:string;handle:string}[]}>('GET',endpoint('local-library/folders',{...(handle?{handle}:{}),offset}));
+  }
+  localAccess(){return this.call<{items:{client:string;level:number}[]}>('GET',endpoint('local-library/access'));}
+  setLocalAccess(client:string,level:number){return this.call('PUT',endpoint('local-library/access'),{client,level});}
+  saveCategory(body:{label:string;kind:string;folder?:string;revision?:number},id?:string){
+    return this.call(id?'PUT':'POST',endpoint('local-library/roots'+(id?'/'+encodeURIComponent(id):'')),body);
+  }
+  removeCategory(root:LocalLibraryRoot){
+    return this.call('DELETE',endpoint('local-library/roots/'+encodeURIComponent(root.id),{revision:root.revision??0}));
+  }
   localLibraryRoots() { return this.call<{items:LocalLibraryRoot[]}>('GET', endpoint('local-library/roots')); }
   scanLocalLibrary(id:string) { return this.call<{job:string;state:string}>('POST', endpoint(`local-library/roots/${encodeURIComponent(id)}/scan`), {}); }
   cancelLocalLibraryScan(job:string) { return this.call<{job:string;state:string}>('DELETE', endpoint(`local-library/scans/${encodeURIComponent(job)}`)); }
-  localCatalog(kind:'movie'|'series',category?:string,q='',offset=0,limit=50) { return this.call<{items:ServerItem[];total:number;limit:number;revision:string}>('GET', endpoint('catalog',{kind,source:'local',...(category&&{category}),...(q&&{q}),offset,limit})); }
-  localDetails(kind:'movie'|'series',id:string) { return this.call<Record<string,unknown>>('GET', endpoint('details',{kind,id,source:'local'})); }
+  localCatalog(kind:'movie'|'series',category?:string,q='',offset=0,limit=50,sort:BrowseOrder='name',pinFavorites=true) { return this.call<{items:ServerItem[];total:number;limit:number;revision:string}>('GET', endpoint('catalog',{kind,sort,pin_favorites:pinFavorites,source:category?'local':'all',...(category&&{category}),...(q&&{q}),offset,limit})); }
+  localDetails(kind:'movie'|'series',id:string) { return this.call<LocalTitle>('GET', endpoint('details',{kind,id,source:'local'})); }
   connection(id: string, connect = false) {
     return this.call<Connection>(connect ? 'POST' : 'GET', endpoint('portals/' + encodeURIComponent(id) + '/connection'), connect ? {} : undefined);
   }
@@ -350,7 +365,7 @@ export class ServerApi {
     return this.call<{withdrawn:boolean}>('DELETE',endpoint('catalog/sync/'+encodeURIComponent(id)));
   }
   categoryVisibility(kind: ServerKind, id: string, hidden: boolean) {
-    return this.call<{ updated: boolean }>('PUT', endpoint('categories'), { kind, id, hidden });
+    return this.call<{ updated: boolean }>('PUT', endpoint('categories',id.startsWith('local:')?{source:'local'}:undefined), { kind, id:id.startsWith('local:')?id.slice(6):id, hidden });
   }
   refresh(kind: ServerKind, category?: string) {
     return this.call<{ count: number }>('POST', endpoint('catalog/refresh'), { kind, ...(category === undefined ? {} : { category }) });
@@ -408,8 +423,8 @@ export class ServerApi {
   favorites(kind?: ServerKind, offset = 0, force = false, sort: BrowseOrder = 'name', signal?: AbortSignal, limit?:number) {
     return this.call<ServerItem[]>('GET', favoritesPath(kind, offset, force, sort,limit), undefined, undefined, signal);
   }
-  favorite(kind: ServerKind, id: string, value: boolean) {
-    return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value });
+  favorite(kind: ServerKind, id: string, value: boolean, source?:string) {
+    return this.call<{ updated: boolean }>('PUT', endpoint('favorites'), { kind, id, value, ...(source==='local'?{source}:{}) });
   }
   history(view: 'recent' | 'live' | 'resume' | 'next' = 'recent', after?: { after_series: string } | { after_download: string }) {
     return this.call<HistoryRow[]>('GET', endpoint('history', { view, ...after }));
@@ -427,14 +442,17 @@ export class ServerApi {
   cancelWatchNextRefresh(id:string) {
     return this.call<{withdrawn:boolean}>('DELETE',endpoint('watch-next/refresh/'+encodeURIComponent(id)));
   }
-  changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest' | 'add') { return this.call<{updated: boolean}>('PUT', endpoint('watch-next'), {id, action}); }
-  markMovie(id: string, watched: boolean) { return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'movie', id, watched }); }
+  changeWatchNext(id: string, action: 'hide' | 'restore' | 'latest' | 'add',source?:string) { return this.call<{updated: boolean}>('PUT', endpoint('watch-next',source==='local'?{source}:undefined), {id, action}); }
+  localMark(kind:'movie'|'series'|'season'|'episode',id:string,watched:boolean,season?:string,episode?:string){
+    return this.call('PUT',endpoint('watch',{source:'local'}),{kind,id,watched,season,episode});
+  }
+  markMovie(id: string, watched: boolean,source?:string) { return this.call<{ updated: boolean }>('PUT', endpoint('watch',source==='local'?{source}:undefined), { kind: 'movie', id, watched }); }
   startFrom(id: string, season: string, episode: string) {
     return this.call('PUT', endpoint('watch'), { kind: 'startfrom', id, season, episode });
   }
   dismissResume(row: HistoryRow) {
     const target = row.episode ? { id: row.catalog_id, season: row.episode[1], episode: row.episode[2] } : { id: row.item.id };
-    return this.call('PUT', endpoint('watch'), { kind: 'dismiss', ...target });
+    return this.call('PUT', endpoint('watch',row.item.source==='local'?{source:'local'}:undefined), { kind: 'dismiss', ...target });
   }
   markEpisode(id: string, season: string, episode: string, watched: boolean) {
     return this.call<{ updated: boolean }>('PUT', endpoint('watch'), { kind: 'episode', id, season, episode, watched });
