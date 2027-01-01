@@ -103,7 +103,7 @@ The shared React components implement Home shelves, Live TV/EPG, catch-up, Movie
 
 Server-resolved playback leases bind the media and provider session to the authorized client/profile. Short-lived descriptors contain only required media access information, not portal credentials. The player checkpoints observed progress, rejects stale generation events and stops/releases on teardown, cancellation, idle timeout or server shutdown. The server can relay authorized media/artwork as needed.
 
-Android uses bundled WebView UI, Kotlin HTTPS/WebSocket transport, Media3 native video surfaces and a libVLC Live TV compatibility fallback. Browser uses same-origin Fetch/WebSocket and HTML video/HLS; a browser-local conversion worker can retry incompatible Live TV on the same lease. The server is not a general-purpose transcoder. See the [user guide](USER_GUIDE.md) for client setup.
+Android uses bundled WebView UI, Kotlin HTTPS/WebSocket transport, Media3 native video surfaces and a libVLC Live TV compatibility fallback. Browser uses same-origin Fetch/WebSocket and HTML video/HLS; the server relay stream-copy remuxes raw MPEG-TS streams to fragmented MP4 for browser playback (with PTS-based VOD duration and byte-range seeking), and a browser-local conversion worker can retry incompatible Live TV on the same lease. The server is not a general-purpose transcoder. See the [user guide](USER_GUIDE.md) for client setup.
 
 ## Downloads and recordings
 
@@ -149,6 +149,10 @@ The [server differential fixture](DEVELOPMENT.md#regression-and-testing) compare
 Catalog scans remain serial and yield between pages. VOD/series checkpoints validate the previously accepted page and advertised coverage before resuming; identical overlaps are accepted, conflicting rows or missing reliable totals cannot authorize removal. Rate-limited API responses honor numeric and HTTP-date Retry-After (bounded to 24 hours) without sleeping while holding a provider request slot. Catalog retries and maintenance cool down separately from cached local reads.
 
 No native portal search or parallel metadata mode is enabled. Serial scheduling retains independent cached-read access; a browse request can promote an already waiting catalog page. The local full-scope search and random-access catalog APIs do not issue provider calls.
+
+## Local Library
+
+Read-only, administrator-configured movie and TV show roots (`accounts[].local_libraries`) are isolated per logical account under the `catalog-v1/<hash>/local` namespace (schema version 32: `local_library_roots`, `local_library_files`), reusing existing `categories`, `media`, `membership`, `metadata`, `series_nodes`, `series_episodes`, `episode_identity` and `series_coverage` tables. Access is opt-in per client via `clients[].local_library` (`none` default, `read`, `manage`). All filesystem discovery, NFO/artwork reads and playback streams use directory-relative, no-follow opens (`openat` with `O_NOFOLLOW | O_CLOEXEC` on Linux) verifying file identity (`dev`, `ino`, `size`, `modified`) without exposing paths in APIs, logs or events. Local playback reuses `/api/v1/saved/stream/{client}/{ticket}` with HTTP Range support (`200`, `206`, `416`) while bypassing provider locks and stream slots.
 
 ## Storage invariants and schema
 

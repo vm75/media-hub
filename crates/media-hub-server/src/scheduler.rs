@@ -124,7 +124,10 @@ impl<T> Scheduler<T> {
                     let mut state = self.state.lock().unwrap();
                     // Fairness among maintenance lanes must never delay playback
                     // or a user waiting for episodes, details or selected content.
-                    let urgent = state.waiting.iter().any(|w| w.1 <= Priority::Interactive || w.1 == Priority::WatchNext);
+                    let urgent = state
+                        .waiting
+                        .iter()
+                        .any(|w| w.1 <= Priority::Interactive || w.1 == Priority::WatchNext);
                     let index = if state.grants % 8 == 7 && !urgent {
                         0
                     } else {

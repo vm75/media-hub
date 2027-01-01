@@ -312,7 +312,8 @@ mod tests {
     #[test]
     fn private_settings_write_uses_owner_only_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("media-hub-settings-mode-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("media-hub-settings-mode-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("portal.json");
         write_private_file(&path, b"{}").unwrap();

@@ -4,7 +4,7 @@ import type { EpisodePreview } from './ui';
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clapperboard, Clock, Edit3, Eye, EyeOff, Film, Grid2X2, Heart, History, House, Info, List, ListVideo, Maximize, Menu, Minimize, MoreHorizontal, Pause, Play, RefreshCw, RotateCcw, RotateCw, Search, Server, Settings, SkipBack, SkipForward, Trash2, Tv, User, Users, Volume2, VolumeX, X } from 'lucide-react';
 import type { ServerBridge, SavedGrant } from './server-bridge';
 import { BrowseOrderControls, useBrowsePreferences } from './browse-order';
-import { ServerApi, ServerError, itemKey, type ArchiveGuide, type BaseSort, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
+import { ServerApi, ServerError, itemKey, type ArchiveGuide, type BaseSort, type BrowseOrder, type CatalogIndex, type CatalogTitle, type CatalogWindow, type CatalogJobStatus, type LocalLibraryRoot, type Portal, type PortalInput, type ServerCategory, type ServerProfile, type ServerItem, type ServerKind, type Selection, type Series, type HistoryRow, type ServerEvent, type YouTubeVideo, type YouTubeChannel, type YouTubeLibraryItem, type Transfer, type TransferSelection } from './server-api';
 import { ServerPlayback } from './server-playback';
 import { RemotePlaybackController, type RemoteApproval } from './remote-control';
 import { RemoteSettings } from './remote-settings';
@@ -3557,15 +3557,17 @@ function ServerSettings({ api, bridge, grant, profile, profiles, switchProfile, 
   homeColor: string; onChangeHomeColor: (color: string) => void;
 }) {
   const [savedTab, setTab] = useViewState('server-settings-tab', initialTab ?? 'Portal Management');
+  const capabilities = useLoad('settings-capabilities', revisions.portals, () => api.capabilities());
+  const localEnabled = capabilities.value?.local_library === true;
   const availableTabs: readonly string[] = bridge.remote ? [...settingsTabs, 'Remote control'] : settingsTabs;
-  const tab = savedTab !== 'Local Library' && availableTabs.includes(savedTab) ? savedTab : 'Portal Management';
-  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{availableTabs.map(name => <Button selectOnFocus={name !== 'Local Library'} disabled={name === 'Local Library'} key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab && name !== 'Local Library') setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
+  const tab = availableTabs.includes(savedTab) && (savedTab !== 'Local Library' || localEnabled) ? savedTab : 'Portal Management';
+  return <><Heading title="Settings" /><div className="settings-layout"><aside className="panel settings-nav" aria-label="Settings sections">{availableTabs.map(name => <Button selectOnFocus={name !== 'Local Library'} disabled={name === 'Local Library' && !localEnabled} key={name} primary={name === tab} aria-pressed={name === tab} onClick={() => { if (name !== tab && (name !== 'Local Library' || localEnabled)) setTab(name); }}>{name}</Button>)}<UpdateButton /></aside>
     <section className="panel settings-main">
       {tab === 'Profile Management' ? (
         <ProfileManagement api={api} bridge={bridge} grant={grant} profile={profile} profiles={profiles} switchProfile={switchProfile} refreshProfiles={refreshProfiles} revision={revisions.parental} parentalChanged={parentalChanged} unlockRequested={unlockRequested} consumeUnlock={consumeUnlock} />
       ) : tab === 'Portal Management' ? (
         <PortalManagement api={api} parentalChanged={parentalChanged} revision={revisions.portals} parentalRevision={revisions.parental} retry={retry} refreshPortals={refreshProfiles} />
-      ) : tab === 'Remote control' && bridge.remote ? <RemoteSettings api={api} remote={bridge.remote} grant={grant.id} profile={profile.id} /> : tab === 'YouTube' ? <><h2>YouTube</h2><YouTubeSettings api={api} bridge={bridge} grant={grant} revision={revisions.youtube} /></> : <div className="list-page">
+      ) : tab === 'Local Library' && localEnabled ? <LocalLibrarySettings api={api} manage={capabilities.value?.local_library_manage === true} /> : tab === 'Remote control' && bridge.remote ? <RemoteSettings api={api} remote={bridge.remote} grant={grant.id} profile={profile.id} /> : tab === 'YouTube' ? <><h2>YouTube</h2><YouTubeSettings api={api} bridge={bridge} grant={grant} revision={revisions.youtube} /></> : <div className="list-page">
         <header className="management-heading"><div><h2>Appearance</h2><p className="muted">Customize the Home and brand accent color in this client.</p></div>
           <div className="tools"><Button onClick={() => onChangeHomeColor(defaultHomeColor)}>Reset</Button></div></header>
         <div className="panel portal appearance-box">
@@ -3583,6 +3585,36 @@ function ServerSettings({ api, bridge, grant, profile, profiles, switchProfile, 
         </div>
       </div>}</section>
   </div></>;
+}
+
+function LocalLibrarySettings({api,manage}:{api:ServerApi;manage:boolean}) {
+  const [revision,setRevision]=useState(0);const roots=useLoad('local-library-roots',revision,()=>api.localLibraryRoots());
+  const [busy,setBusy]=useState('');const [message,setMessage]=useState('');
+  const [browseRoot,setBrowseRoot]=useState<LocalLibraryRoot|null>(null);
+  const items=roots.value?.items??[];
+  const active=items.some(r=>r.state==='queued'||r.state==='running'||r.state==='canceling');
+  useEffect(()=>{if(!active)return;const timer=window.setInterval(()=>setRevision(n=>n+1),1000);return()=>window.clearInterval(timer);},[active]);
+  async function scan(id:string){setBusy(id);setMessage('');try{const result=await api.scanLocalLibrary(id);setMessage(`Scan ${result.state} (${result.job}).`);setRevision(n=>n+1);}catch(e){setMessage(errorText(e));}finally{setBusy('');}}
+  async function cancel(job:string,id:string){setBusy(id);setMessage('');try{const result=await api.cancelLocalLibraryScan(job);setMessage(`Scan ${result.state}.`);setRevision(n=>n+1);}catch(e){setMessage(errorText(e));}finally{setBusy('');}}
+  return <div className="list-page"><header className="management-heading"><div><h2>Local Library</h2><p className="muted">Read-only folders configured by the server administrator.</p></div><Button disabled={busy!==''} onClick={()=>setRevision(n=>n+1)}>Refresh status</Button></header>
+    <Status result={roots} retry={()=>setRevision(n=>n+1)} />{message&&<p role="status">{message}</p>}
+    {items.map(root=>{const running=root.state==='queued'||root.state==='running'||root.state==='canceling';const failed=root.state==='failed'||root.state==='canceled';
+      return <section className="panel portal" key={root.id}><div><h3>{root.label}</h3><p>{root.kind==='movie'?'Movies':'TV Shows'} · {root.available?'Available':'Offline'} · {root.count} items</p><small>{root.state}{root.examined?` · ${root.examined} examined`:''}{root.skipped?` · ${root.skipped} skipped`:''}{root.code?` · ${root.code}`:''}{root.last_success?` · Last scan ${new Date(root.last_success*1000).toLocaleString()}`:''}</small></div>
+        <div className="actions"><Button disabled={!root.available||root.count===0} onClick={()=>setBrowseRoot(browseRoot?.id===root.id?null:root)}>{browseRoot?.id===root.id?'Hide':'Browse'}</Button>
+          {manage&&running&&root.job&&<Button disabled={busy===root.id||root.state==='canceling'} onClick={()=>void cancel(root.job!,root.id)}>{root.state==='canceling'?'Canceling…':'Cancel'}</Button>}
+          {manage&&!running&&<Button disabled={busy===root.id||!root.available} onClick={()=>void scan(root.id)}>{busy===root.id?'Starting…':failed?'Retry':'Scan'}</Button>}</div></section>;})}
+    {browseRoot&&<LocalLibraryBrowser api={api} root={browseRoot} />}
+    {!roots.loading&&!roots.error&&!items.length&&<Empty>No local library roots are configured.</Empty>}
+  </div>;
+}
+
+function LocalLibraryBrowser({api,root}:{api:ServerApi;root:LocalLibraryRoot}) {
+  const catalog=useLoad(`local-catalog-${root.id}`,0,()=>api.localCatalog(root.kind,root.id));
+  return <section className="panel list-page" aria-label={`${root.label} items`}><h3>{root.label}</h3>
+    <Status result={catalog} retry={()=>{}} />
+    {catalog.value?.items.map(item=><article className="panel portal" key={`local:${item.id}`}><div><strong>{item.title}</strong><span className="pill">Local</span><p>{item.available===false?'Offline':'Available'}{item.year?` · ${item.year}`:''}{item.versions&&item.versions.length>1?` · ${item.versions.length} versions`:''}</p></div></article>)}
+    {!catalog.loading&&!catalog.error&&!catalog.value?.items.length&&<Empty>No indexed items in this root yet.</Empty>}
+  </section>;
 }
 
 function toggleBrowserFullscreen(element: HTMLElement | null) {

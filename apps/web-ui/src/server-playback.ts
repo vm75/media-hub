@@ -141,7 +141,9 @@ export class ServerPlayback {
         active.timer = window.setInterval(() => this.save(active), selection.kind === 'live' ? 20_000 : 10_000);
         return { id, url: lease.url, userAgent: lease.user_agent, serverLease: true, onDemand: selection.kind !== 'live',
           kind: lease.hls || pathname.endsWith('.m3u8') ? 'hls' : pathname.endsWith('.ts') ? 'mpeg-ts' : 'progressive',
-          resumeMs: selection.kind === 'live' ? 0 : lease.resume * 1000 };
+          resumeMs: selection.kind === 'live' ? 0 : lease.resume * 1000,
+          ...(lease.duration_ms && lease.duration_ms > 0 ? { durationMs: lease.duration_ms } : {}),
+          ...(lease.remux_seek ? { remuxSeek: true } : {}) };
       }),
       sample: (media, state) => {
         const active = this.active.get(media.id);

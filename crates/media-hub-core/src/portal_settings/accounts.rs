@@ -1,7 +1,10 @@
 //! Saved portal accounts. The selected portal remains in portal.json so GTK
 //! and existing installations keep using the same settings and keyring format.
-use super::{PortalSettings, KeyringReference, valid_uuid, forget_secret};
-use std::{fs, path::{Path, PathBuf}};
+use super::{forget_secret, valid_uuid, KeyringReference, PortalSettings};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedPortal {
@@ -23,23 +26,44 @@ impl PortalAccounts {
     }
 
     fn identity(settings: &PortalSettings) -> Result<(String, String), String> {
-        let config = settings.config().map_err(|_| "Invalid portal URL".to_owned())?;
+        let config = settings
+            .config()
+            .map_err(|_| "Invalid portal URL".to_owned())?;
         // Validate provider configuration without making a network request.
-        let endpoint = config.portal_endpoint().map_err(|_| "Invalid portal endpoint".to_owned())?;
+        let endpoint = config
+            .portal_endpoint()
+            .map_err(|_| "Invalid portal endpoint".to_owned())?;
         let mac = config.mac.as_bytes();
-        if mac.len() != 17 || !mac.iter().enumerate().all(|(i, value)| {
-            if i % 3 == 2 { *value == b':' } else { value.is_ascii_hexdigit() }
-        }) {
+        if mac.len() != 17
+            || !mac.iter().enumerate().all(|(i, value)| {
+                if i % 3 == 2 {
+                    *value == b':'
+                } else {
+                    value.is_ascii_hexdigit()
+                }
+            })
+        {
             return Err("Invalid MAC address; use six colon-separated hexadecimal pairs.".into());
         }
         let key = media_hub_library::portal_account_key(endpoint.as_str(), &config.mac);
-        let id = key.strip_prefix("stalker:").ok_or("Invalid account identity")?.to_owned();
-        let title = format!("{} · …{}", endpoint.host_str().unwrap_or("Portal"), &config.mac[12..]);
+        let id = key
+            .strip_prefix("stalker:")
+            .ok_or("Invalid account identity")?
+            .to_owned();
+        let title = format!(
+            "{} · …{}",
+            endpoint.host_str().unwrap_or("Portal"),
+            &config.mac[12..]
+        );
         Ok((id, title))
     }
 
     fn archive_path(&self, id: &str) -> Result<PathBuf, String> {
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+        if id.len() != 64
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        {
             return Err("Invalid saved account ID".into());
         }
         Ok(self.directory.join(format!("{id}.json")))
@@ -49,7 +73,11 @@ impl PortalAccounts {
         let mut rows = Vec::new();
         if let Some(settings) = PortalSettings::load(&self.active)? {
             if let Ok((id, title)) = Self::identity(&settings) {
-                rows.push(SavedPortal { id, title, active: true });
+                rows.push(SavedPortal {
+                    id,
+                    title,
+                    active: true,
+                });
             }
         }
         let entries = match fs::read_dir(&self.directory) {
@@ -60,21 +88,33 @@ impl PortalAccounts {
         for entry in entries {
             let entry = entry.map_err(|error| error.to_string())?;
             let path = entry.path();
-            if path.extension().and_then(|s| s.to_str()) != Some("json") { continue; }
-            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else { continue; };
-            if self.archive_path(id).is_err() || rows.iter().any(|row| row.id == id) { continue; }
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if self.archive_path(id).is_err() || rows.iter().any(|row| row.id == id) {
+                continue;
+            }
             // A damaged/inaccessible saved account remains removable, rather than
             // preventing all other accounts from being used.
             let title = match PortalSettings::load(&path).and_then(|settings| {
                 let settings = settings.ok_or("Saved portal missing")?;
                 let (actual, title) = Self::identity(&settings)?;
-                if actual != id { return Err("Saved portal identity mismatch".into()); }
+                if actual != id {
+                    return Err("Saved portal identity mismatch".into());
+                }
                 Ok(title)
             }) {
                 Ok(title) => title,
                 Err(_) => format!("Unavailable saved portal ({})", &id[..8]),
             };
-            rows.push(SavedPortal { id: id.to_owned(), title, active: false });
+            rows.push(SavedPortal {
+                id: id.to_owned(),
+                title,
+                active: false,
+            });
         }
         rows.sort_by(|a, b| b.active.cmp(&a.active).then_with(|| a.title.cmp(&b.title)));
         Ok(rows)
@@ -82,10 +122,15 @@ impl PortalAccounts {
 
     pub fn load(&self, id: &str) -> Result<PortalSettings, String> {
         if let Some(settings) = PortalSettings::load(&self.active)? {
-            if Self::identity(&settings).is_ok_and(|(active, _)| active == id) { return Ok(settings); }
+            if Self::identity(&settings).is_ok_and(|(active, _)| active == id) {
+                return Ok(settings);
+            }
         }
-        let settings = PortalSettings::load(&self.archive_path(id)?)?.ok_or("Saved portal missing")?;
-        if Self::identity(&settings)?.0 != id { return Err("Saved portal identity mismatch".into()); }
+        let settings =
+            PortalSettings::load(&self.archive_path(id)?)?.ok_or("Saved portal missing")?;
+        if Self::identity(&settings)?.0 != id {
+            return Err("Saved portal identity mismatch".into());
+        }
         Ok(settings)
     }
 
@@ -121,7 +166,11 @@ impl PortalAccounts {
             }
         }
         let require_keyring = uses_keyring(&self.archive_path(&id)?);
-        save(settings, &self.active, require_keyring || uses_keyring(&self.active))
+        save(
+            settings,
+            &self.active,
+            require_keyring || uses_keyring(&self.active),
+        )
     }
 
     pub fn select(&self, id: &str) -> Result<(), String> {
@@ -147,7 +196,8 @@ impl PortalAccounts {
 }
 
 fn uses_keyring(path: &Path) -> bool {
-    fs::read(path).ok()
+    fs::read(path)
+        .ok()
         .and_then(|bytes| serde_json::from_slice::<KeyringReference>(&bytes).ok())
         .is_some_and(|reference| valid_uuid(&reference.keyring_ref))
 }
@@ -158,10 +208,13 @@ fn remove_settings(path: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.to_string()),
     };
-    let reference = serde_json::from_slice::<KeyringReference>(&bytes).ok()
+    let reference = serde_json::from_slice::<KeyringReference>(&bytes)
+        .ok()
         .filter(|reference| valid_uuid(&reference.keyring_ref));
     fs::remove_file(path).map_err(|error| error.to_string())?;
-    if let Some(reference) = reference { forget_secret(&reference.keyring_ref); }
+    if let Some(reference) = reference {
+        forget_secret(&reference.keyring_ref);
+    }
     Ok(())
 }
 
@@ -177,7 +230,8 @@ mod tests {
 
     #[test]
     fn switching_accounts_preserves_both_profiles_and_failed_replacement_keeps_active() {
-        let dir = std::env::temp_dir().join(format!("media-hub-portal-switch-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("media-hub-portal-switch-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let active = dir.join("portal.json");
         let accounts = PortalAccounts::new(active.clone());
@@ -206,12 +260,20 @@ mod tests {
             }
         });
         assert!(failure.is_err());
-        assert_eq!(PortalSettings::load(&active).unwrap().unwrap().profile_id, Some(10));
+        assert_eq!(
+            PortalSettings::load(&active).unwrap().unwrap().profile_id,
+            Some(10)
+        );
         accounts.activate_with(&second, write_fixture).unwrap();
         second.profile = "Renamed second".into();
         accounts.activate_with(&second, write_fixture).unwrap();
-        accounts.activate_with(&accounts.load(&first_id).unwrap(), write_fixture).unwrap();
-        assert_eq!(PortalSettings::load(&active).unwrap().unwrap().profile_id, Some(10));
+        accounts
+            .activate_with(&accounts.load(&first_id).unwrap(), write_fixture)
+            .unwrap();
+        assert_eq!(
+            PortalSettings::load(&active).unwrap().unwrap().profile_id,
+            Some(10)
+        );
         let saved_second = accounts.load(&second_id).unwrap();
         assert_eq!(saved_second.profile, "Renamed second");
         assert_eq!(saved_second.profile_id, Some(20));
@@ -221,20 +283,37 @@ mod tests {
 
     #[test]
     fn reads_legacy_active_and_saved_accounts_without_exposing_credentials() {
-        let dir = std::env::temp_dir().join(format!("media-hub-saved-portals-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("media-hub-saved-portals-{}", std::process::id()));
         fs::create_dir_all(dir.join("saved-portals")).unwrap();
         let active = dir.join("portal.json");
         let accounts = PortalAccounts::new(active.clone());
-        let first = PortalSettings { endpoint: "https://one.invalid/stalker_portal/c/".into(),
-            mac: "00:11:22:33:44:55".into(), profile: "First".into(), ..Default::default() };
-        let second = PortalSettings { endpoint: "https://two.invalid/stalker_portal/c/".into(),
-            mac: "00:11:22:33:44:66".into(), profile: "Second".into(), ..Default::default() };
+        let first = PortalSettings {
+            endpoint: "https://one.invalid/stalker_portal/c/".into(),
+            mac: "00:11:22:33:44:55".into(),
+            profile: "First".into(),
+            ..Default::default()
+        };
+        let second = PortalSettings {
+            endpoint: "https://two.invalid/stalker_portal/c/".into(),
+            mac: "00:11:22:33:44:66".into(),
+            profile: "Second".into(),
+            ..Default::default()
+        };
         let first_id = PortalAccounts::identity(&first).unwrap().0;
         let second_id = PortalAccounts::identity(&second).unwrap().0;
         fs::write(&active, serde_json::to_vec(&first).unwrap()).unwrap();
-        fs::write(accounts.archive_path(&second_id).unwrap(), serde_json::to_vec(&second).unwrap()).unwrap();
+        fs::write(
+            accounts.archive_path(&second_id).unwrap(),
+            serde_json::to_vec(&second).unwrap(),
+        )
+        .unwrap();
         // Duplicate active archive is not shown.
-        fs::write(accounts.archive_path(&first_id).unwrap(), serde_json::to_vec(&first).unwrap()).unwrap();
+        fs::write(
+            accounts.archive_path(&first_id).unwrap(),
+            serde_json::to_vec(&first).unwrap(),
+        )
+        .unwrap();
         let rows = accounts.list().unwrap();
         assert_eq!(rows.len(), 2);
         assert!(rows[0].active);

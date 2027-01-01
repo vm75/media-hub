@@ -147,7 +147,10 @@ impl ChannelLogos {
     }
 
     pub fn has_logo(&self, title: &str, raw: &Value) -> bool {
-        self.0.read().ok().is_some_and(|index| index.find(title, raw).is_some())
+        self.0
+            .read()
+            .ok()
+            .is_some_and(|index| index.find(title, raw).is_some())
     }
 
     fn replace(&self, index: Index) -> bool {

@@ -1,5 +1,10 @@
 use serde::Deserialize;
-use std::{fs::File, io::Read, net::SocketAddr, path::{Path, PathBuf}};
+use std::{
+    fs::File,
+    io::Read,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +24,26 @@ pub struct Account {
     pub settings: PathBuf,
     #[serde(default)]
     pub browser_media_origins: Vec<String>,
+    #[serde(default)]
+    pub local_libraries: Vec<LocalLibraryRoot>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalLibraryRoot {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalLibraryAccess {
+    #[default]
+    None,
+    Read,
+    Manage,
 }
 
 #[derive(Clone, Deserialize)]
@@ -29,11 +54,15 @@ pub struct Client {
     pub account: String,
     pub profile: String,
     pub profile_id: Option<i64>,
+    #[serde(default)]
+    pub local_library: LocalLibraryAccess,
 }
 
 pub(crate) fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let file = File::open(path).map_err(|_| "Cannot open configuration file")?;
-    let metadata = file.metadata().map_err(|_| "Cannot inspect configuration file")?;
+    let metadata = file
+        .metadata()
+        .map_err(|_| "Cannot inspect configuration file")?;
     if !metadata.is_file() || metadata.len() > 1024 * 1024 {
         return Err("Invalid configuration file".into());
     }
@@ -45,7 +74,8 @@ pub(crate) fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Resul
         }
     }
     let mut bytes = Vec::new();
-    file.take(1024 * 1024 + 1).read_to_end(&mut bytes)
+    file.take(1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| "Cannot read configuration file")?;
     if bytes.len() > 1024 * 1024 {
         return Err("Configuration file exceeds size limit".into());
@@ -67,8 +97,11 @@ impl Config {
 }
 
 pub fn valid_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= 64 &&
-        id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 pub fn valid_token(token: &str) -> bool {

@@ -113,6 +113,10 @@ pub struct ArtworkQuery {
     detail: bool,
     #[serde(default)]
     logo_only: bool,
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default)]
+    role: Option<String>,
 }
 
 pub async fn get(
@@ -121,6 +125,44 @@ pub async fn get(
     Query(q): Query<ArtworkQuery>,
 ) -> Result<Response> {
     let grant = api::auth(&app, &headers).await?;
+    if q.source.as_deref() == Some("local") {
+        if grant.local_library == crate::config::LocalLibraryAccess::None {
+            return Err(Error::forbidden());
+        }
+        let kind = match q.kind.as_str() {
+            "movie" | "series" | "season" | "episode" => q.kind.clone(),
+            _ => return Err(Error::invalid()),
+        };
+        let role = q.role.clone().unwrap_or_else(|| "poster".to_owned());
+        let ns = media_hub_library::local_library_namespace(&grant.account);
+        let id = q.id.clone();
+        let found = app
+            .reads
+            .run(move |db| db.local_artwork_file(&ns, &kind, &id, &role))
+            .await
+            .map_err(|_| Error::internal())?
+            .ok_or_else(Error::missing)?;
+        let root_path = app
+            .local_libraries
+            .get(&grant.account)
+            .and_then(|roots| roots.iter().find(|r| r.id == found.0))
+            .map(|r| r.path.clone())
+            .ok_or_else(Error::missing)?;
+        let rel = found.1;
+        let (bytes, mime) = tokio::task::spawn_blocking(move || {
+            media_hub_core::local_library::read_artwork(&root_path, &rel)
+        })
+        .await
+        .map_err(|_| Error::internal())?
+        .map_err(|_| Error::missing())?;
+        return Ok(Response::builder()
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CACHE_CONTROL, "private, max-age=300")
+            .header(header::VARY, "Authorization, X-Profile-ID")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Body::from(bytes))
+            .expect("static local artwork headers"));
+    }
     let kind = media_hub_core::kind_name(api::kind(&q.kind)?);
     let row = media::visible(&app, &grant, kind, &q.id).await?;
     let portal = app.portal(&grant);
@@ -147,7 +189,13 @@ pub async fn get(
             .or_else(|| api::entry_artwork(&row.item.raw, &artwork_base));
         if let Some(url) = source.and_then(|source| Url::parse(&source).ok()) {
             match app.artwork.load(&url, &origins).await {
-                Ok(response) => return if app.catalog_current(&grant){Ok(response)}else{Err(Error::missing())},
+                Ok(response) => {
+                    return if app.catalog_current(&grant) {
+                        Ok(response)
+                    } else {
+                        Err(Error::missing())
+                    }
+                }
                 Err(error) => provider_error = error,
             }
         }
@@ -161,8 +209,12 @@ pub async fn get(
             .and_then(|url| Url::parse(&url).ok())
             .filter(public_artwork_url)
         {
-            let response=app.artwork.load(&url,&[]).await?;
-            return if app.catalog_current(&grant){Ok(response)}else{Err(Error::missing())};
+            let response = app.artwork.load(&url, &[]).await?;
+            return if app.catalog_current(&grant) {
+                Ok(response)
+            } else {
+                Err(Error::missing())
+            };
         }
     }
     Err(provider_error)

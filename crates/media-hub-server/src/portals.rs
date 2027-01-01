@@ -1,12 +1,19 @@
-use media_hub_core::{playback::StreamLimit, portal_settings::{write_private_file, PortalSettings}, Command, Event, PortalSender, Store};
+use media_hub_core::{
+    playback::StreamLimit,
+    portal_settings::{write_private_file, PortalSettings},
+    Command, Event, PortalSender, Store,
+};
 use media_hub_library::portal_account_key;
 use media_hub_providers::stalker::{Config, Stalker};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    collections::{HashSet,HashMap},
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{atomic::{AtomicBool, Ordering}, Arc, RwLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, RwLock,
+    },
 };
 use tokio::sync::{mpsc, oneshot, Mutex, Semaphore};
 
@@ -106,11 +113,13 @@ pub struct Portal {
     pub key: String,
     legacy_owner: Option<String>,
     store: Store,
-    catalog_profiles: std::sync::Mutex<HashMap<(String,i64),i64>>,
-    pub(crate) metadata: crate::scheduler::Flights<((String,u64),String,String),axum::Json<Value>>,
-    pub(crate) epg: crate::scheduler::Flights<((String,u64),String,bool),axum::Json<Value>>,
-    pub(crate) guides: crate::scheduler::Flights<((String,u64),String,String),Value>,
-    pub(crate) series: crate::scheduler::Flights<((String,u64),String,crate::media::SeriesRead),usize>,
+    catalog_profiles: std::sync::Mutex<HashMap<(String, i64), i64>>,
+    pub(crate) metadata:
+        crate::scheduler::Flights<((String, u64), String, String), axum::Json<Value>>,
+    pub(crate) epg: crate::scheduler::Flights<((String, u64), String, bool), axum::Json<Value>>,
+    pub(crate) guides: crate::scheduler::Flights<((String, u64), String, String), Value>,
+    pub(crate) series:
+        crate::scheduler::Flights<((String, u64), String, crate::media::SeriesRead), usize>,
     pub(crate) series_jobs: crate::catalog_jobs::Jobs,
     pub(crate) watch_next_jobs: crate::catalog_jobs::Jobs,
     pub(crate) archive_sync: Arc<Semaphore>,
@@ -120,7 +129,7 @@ pub struct Portal {
     pub saved_media: Mutex<()>,
     pub catalog_sync: Arc<Semaphore>,
     pub(crate) catalog_jobs: crate::catalog_jobs::Jobs,
-    pub(crate) catalog_flights: crate::scheduler::Flights<crate::catalog_jobs::Key,usize>,
+    pub(crate) catalog_flights: crate::scheduler::Flights<crate::catalog_jobs::Key, usize>,
     pub favorite_sync: tokio::sync::Notify,
     connected: AtomicBool,
     connecting: AtomicBool,
@@ -142,7 +151,9 @@ fn managed_path(settings_path: &Path) -> PathBuf {
 }
 
 fn clean_override(value: Option<&str>) -> std::result::Result<Option<String>, PortalConfigError> {
-    let Some(raw) = value else { return Ok(None); };
+    let Some(raw) = value else {
+        return Ok(None);
+    };
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(None);
@@ -150,13 +161,17 @@ fn clean_override(value: Option<&str>) -> std::result::Result<Option<String>, Po
     if trimmed.len() > 256 || trimmed.chars().any(char::is_control) {
         return Err(PortalConfigError::Invalid(
             "invalid_portal",
-            "Request header overrides must be 256 characters or fewer without control characters.".into(),
+            "Request header overrides must be 256 characters or fewer without control characters."
+                .into(),
         ));
     }
     Ok(Some(trimmed.to_owned()))
 }
 
-fn clean_secret(incoming: Option<&str>, existing: Option<&str>) -> std::result::Result<String, PortalConfigError> {
+fn clean_secret(
+    incoming: Option<&str>,
+    existing: Option<&str>,
+) -> std::result::Result<String, PortalConfigError> {
     let selected = match incoming.map(str::trim).filter(|value| !value.is_empty()) {
         Some(value) => value,
         None => existing.unwrap_or("").trim(),
@@ -164,7 +179,8 @@ fn clean_secret(incoming: Option<&str>, existing: Option<&str>) -> std::result::
     if selected.len() > 256 || selected.chars().any(char::is_control) {
         return Err(PortalConfigError::Invalid(
             "invalid_portal",
-            "Device identity fields must be 256 characters or fewer without control characters.".into(),
+            "Device identity fields must be 256 characters or fewer without control characters."
+                .into(),
         ));
     }
     Ok(selected.to_owned())
@@ -176,12 +192,23 @@ fn build_entry(
     settings: PortalSettings,
     allowed_media_origins: &[String],
 ) -> std::result::Result<PortalEntry, String> {
-    let config = settings.config().map_err(|_| "Invalid portal URL".to_owned())?;
-    let endpoint = config.portal_endpoint().map_err(|_| "Invalid portal endpoint".to_owned())?;
+    let config = settings
+        .config()
+        .map_err(|_| "Invalid portal URL".to_owned())?;
+    let endpoint = config
+        .portal_endpoint()
+        .map_err(|_| "Invalid portal endpoint".to_owned())?;
     let identity = portal_account_key(endpoint.as_str(), &config.mac);
     Stalker::new(config.clone()).map_err(|_| "Invalid portal device configuration".to_owned())?;
     let browser_media_origins = crate::browser_media::origins(&endpoint, allowed_media_origins)?;
-    Ok(PortalEntry { id, label, settings, config, identity, browser_media_origins })
+    Ok(PortalEntry {
+        id,
+        label,
+        settings,
+        config,
+        identity,
+        browser_media_origins,
+    })
 }
 
 fn validate_entry(
@@ -192,7 +219,10 @@ fn validate_entry(
 ) -> std::result::Result<PortalEntry, PortalConfigError> {
     let label = input.label.trim().to_owned();
     if label.is_empty() || label.len() > 128 || label.chars().any(char::is_control) {
-        return Err(PortalConfigError::Invalid("invalid_portal", "Enter a portal name (1–128 characters).".into()));
+        return Err(PortalConfigError::Invalid(
+            "invalid_portal",
+            "Enter a portal name (1–128 characters).".into(),
+        ));
     }
     let endpoint = input.url.trim().to_owned();
     let parsed = reqwest::Url::parse(&endpoint).ok();
@@ -213,7 +243,13 @@ fn validate_entry(
     let mac = input.mac.trim().to_owned();
     let mac_bytes = mac.as_bytes();
     if mac_bytes.len() != 17
-        || !mac_bytes.iter().enumerate().all(|(i, b)| if i % 3 == 2 { *b == b':' } else { b.is_ascii_hexdigit() })
+        || !mac_bytes.iter().enumerate().all(|(i, b)| {
+            if i % 3 == 2 {
+                *b == b':'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
     {
         return Err(PortalConfigError::Invalid(
             "invalid_portal",
@@ -224,13 +260,30 @@ fn validate_entry(
         endpoint,
         mac,
         serial: clean_secret(input.serial.as_deref(), existing.map(|s| s.serial.as_str()))?,
-        device_id: clean_secret(input.device_id.as_deref(), existing.map(|s| s.device_id.as_str()))?,
-        device_id2: clean_secret(input.device_id2.as_deref(), existing.map(|s| s.device_id2.as_str()))?,
-        signature: clean_secret(input.signature.as_deref(), existing.map(|s| s.signature.as_str()))?,
-        prehash: clean_secret(input.prehash.as_deref(), existing.map(|s| s.prehash.as_str()))?,
-        hw_version_2: clean_secret(input.hw_version_2.as_deref(), existing.map(|s| s.hw_version_2.as_str()))?,
+        device_id: clean_secret(
+            input.device_id.as_deref(),
+            existing.map(|s| s.device_id.as_str()),
+        )?,
+        device_id2: clean_secret(
+            input.device_id2.as_deref(),
+            existing.map(|s| s.device_id2.as_str()),
+        )?,
+        signature: clean_secret(
+            input.signature.as_deref(),
+            existing.map(|s| s.signature.as_str()),
+        )?,
+        prehash: clean_secret(
+            input.prehash.as_deref(),
+            existing.map(|s| s.prehash.as_str()),
+        )?,
+        hw_version_2: clean_secret(
+            input.hw_version_2.as_deref(),
+            existing.map(|s| s.hw_version_2.as_str()),
+        )?,
         adid: clean_secret(input.adid.as_deref(), existing.map(|s| s.adid.as_str()))?,
-        profile: existing.map(|s| s.profile.clone()).unwrap_or_else(|| "Default".into()),
+        profile: existing
+            .map(|s| s.profile.clone())
+            .unwrap_or_else(|| "Default".into()),
         profile_id: existing.and_then(|s| s.profile_id),
         mag520: input.mag520,
         timezone: clean_override(input.timezone.as_deref())?,
@@ -240,15 +293,24 @@ fn validate_entry(
         portal_version: clean_override(input.portal_version.as_deref())?,
         media_user_agent: clean_override(input.media_user_agent.as_deref())?,
         allow_http_media: is_http && input.allow_http_media,
-        allow_multiple_streams: input.allow_multiple_streams.or_else(|| existing.and_then(|settings| settings.allow_multiple_streams)),
+        allow_multiple_streams: input
+            .allow_multiple_streams
+            .or_else(|| existing.and_then(|settings| settings.allow_multiple_streams)),
     };
     if settings.mag520 {
-        let serial_ok = settings.serial.len() == 13 && settings.serial.bytes().all(|c| c.is_ascii_alphanumeric());
-        let dev_ok = settings.device_id.len() == 64 && settings.device_id.bytes().all(|c| c.is_ascii_hexdigit());
-        let prehash_ok = settings.prehash.len() == 40 && settings.prehash.bytes().all(|c| c.is_ascii_hexdigit());
-        let required_ok = [&settings.device_id2, &settings.signature, &settings.hw_version_2]
-            .iter()
-            .all(|s| !s.trim().is_empty());
+        let serial_ok = settings.serial.len() == 13
+            && settings.serial.bytes().all(|c| c.is_ascii_alphanumeric());
+        let dev_ok = settings.device_id.len() == 64
+            && settings.device_id.bytes().all(|c| c.is_ascii_hexdigit());
+        let prehash_ok =
+            settings.prehash.len() == 40 && settings.prehash.bytes().all(|c| c.is_ascii_hexdigit());
+        let required_ok = [
+            &settings.device_id2,
+            &settings.signature,
+            &settings.hw_version_2,
+        ]
+        .iter()
+        .all(|s| !s.trim().is_empty());
         if !serial_ok || !dev_ok || !prehash_ok || !required_ok {
             return Err(PortalConfigError::Invalid(
                 "invalid_portal",
@@ -264,7 +326,10 @@ fn new_portal_id(existing: &[PortalEntry]) -> std::result::Result<String, Portal
     for _ in 0..8 {
         let mut bytes = [0u8; 8];
         getrandom::fill(&mut bytes).map_err(|_| PortalConfigError::Storage)?;
-        let candidate = format!("portal_{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>());
+        let candidate = format!(
+            "portal_{}",
+            bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        );
         if !existing.iter().any(|entry| entry.id == candidate) {
             return Ok(candidate);
         }
@@ -272,10 +337,20 @@ fn new_portal_id(existing: &[PortalEntry]) -> std::result::Result<String, Portal
     Err(PortalConfigError::Storage)
 }
 
-fn persist_runtime(runtime: &PortalRuntime, write_primary_settings: bool) -> std::result::Result<(), PortalConfigError> {
+fn persist_runtime(
+    runtime: &PortalRuntime,
+    write_primary_settings: bool,
+) -> std::result::Result<(), PortalConfigError> {
     if write_primary_settings {
-        if let Some(primary) = runtime.entries.iter().find(|entry| entry.id == runtime.primary_id) {
-            primary.settings.save_plain(&runtime.settings_path).map_err(|_| PortalConfigError::Storage)?;
+        if let Some(primary) = runtime
+            .entries
+            .iter()
+            .find(|entry| entry.id == runtime.primary_id)
+        {
+            primary
+                .settings
+                .save_plain(&runtime.settings_path)
+                .map_err(|_| PortalConfigError::Storage)?;
         }
     }
     let primary_label = runtime
@@ -375,9 +450,11 @@ impl Portal {
     ) -> Self {
         let (commands, receiver) = mpsc::unbounded_channel();
         let (events, incoming) = mpsc::unbounded_channel();
-        let worker_store=store.clone();
-        std::thread::Builder::new().name("media-hub-portal".into())
-            .spawn(move || media_hub_core::worker_with_store(Some(worker_store), receiver, events)).expect("portal worker");
+        let worker_store = store.clone();
+        std::thread::Builder::new()
+            .name("media-hub-portal".into())
+            .spawn(move || media_hub_core::worker_with_store(Some(worker_store), receiver, events))
+            .expect("portal worker");
         let runtime = PortalRuntime {
             account_key: key.clone(),
             primary_id,
@@ -386,14 +463,22 @@ impl Portal {
             allowed_media_origins,
             active_id,
             entries,
-            remote_revision: getrandom::u64().unwrap_or_else(|_|
-                std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default().as_nanos() as u64),
+            remote_revision: getrandom::u64().unwrap_or_else(|_| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos() as u64
+            }),
         };
-        let allow_multiple = Self::active_entry(&runtime).settings.allow_multiple_streams.unwrap_or(true);
+        let allow_multiple = Self::active_entry(&runtime)
+            .settings
+            .allow_multiple_streams
+            .unwrap_or(true);
         Self {
             key,
-            legacy_owner,store,catalog_profiles:Default::default(),
+            legacy_owner,
+            store,
+            catalog_profiles: Default::default(),
             metadata: Default::default(),
             epg: Default::default(),
             guides: crate::scheduler::Flights::new(),
@@ -406,18 +491,23 @@ impl Portal {
             stream_limit: Arc::new(StreamLimit::new(allow_multiple)),
             saved_media: Mutex::new(()),
             catalog_sync: Arc::new(Semaphore::new(1)),
-            catalog_jobs:Default::default(),
-            catalog_flights:Default::default(),
+            catalog_jobs: Default::default(),
+            catalog_flights: Default::default(),
             favorite_sync: tokio::sync::Notify::new(),
             connected: AtomicBool::new(false),
             connecting: AtomicBool::new(false),
-            state: crate::scheduler::Scheduler::new(Connection { connected: false, events: incoming }),
+            state: crate::scheduler::Scheduler::new(Connection {
+                connected: false,
+                events: incoming,
+            }),
         }
     }
 
     pub fn try_lock(&self) -> Option<crate::scheduler::Guard<Connection>> {
-        let lock=self.state.try_lock();
-        if lock.is_none() { media_hub_core::diagnostics::log(format_args!("portal lock busy")); }
+        let lock = self.state.try_lock();
+        if lock.is_none() {
+            media_hub_core::diagnostics::log(format_args!("portal lock busy"));
+        }
         lock
     }
 
@@ -437,69 +527,123 @@ impl Portal {
         Self::active_entry(&self.read_runtime()).identity.clone()
     }
 
-    pub(crate) fn catalog_namespace(&self)->String{
-        let runtime=self.read_runtime();
-        media_hub_library::catalog_namespace(&self.key,&Self::active_entry(&runtime).identity,self.legacy_owner.as_deref())
+    pub(crate) fn catalog_namespace(&self) -> String {
+        let runtime = self.read_runtime();
+        media_hub_library::catalog_namespace(
+            &self.key,
+            &Self::active_entry(&runtime).identity,
+            self.legacy_owner.as_deref(),
+        )
     }
 
-    async fn mapped_profile(&self,namespace:&str,logical:i64)->Result<i64,String>{
-        if namespace==self.key{return Ok(logical);}
-        let key=(namespace.to_owned(),logical);
-        if let Some(profile)=self.catalog_profiles.lock().unwrap().get(&key).copied(){return Ok(profile);}
-        let (account,ns)=(self.key.clone(),namespace.to_owned());
-        let profile=self.store.run(move|db|db.catalog_profile(&account,&ns,logical)).await?;
-        let mut cache=self.catalog_profiles.lock().unwrap();
-        if cache.len()>=512{cache.clear();}
-        cache.insert(key,profile);
+    async fn mapped_profile(&self, namespace: &str, logical: i64) -> Result<i64, String> {
+        if namespace == self.key {
+            return Ok(logical);
+        }
+        let key = (namespace.to_owned(), logical);
+        if let Some(profile) = self.catalog_profiles.lock().unwrap().get(&key).copied() {
+            return Ok(profile);
+        }
+        let (account, ns) = (self.key.clone(), namespace.to_owned());
+        let profile = self
+            .store
+            .run(move |db| db.catalog_profile(&account, &ns, logical))
+            .await?;
+        let mut cache = self.catalog_profiles.lock().unwrap();
+        if cache.len() >= 512 {
+            cache.clear();
+        }
+        cache.insert(key, profile);
         Ok(profile)
     }
 
-    pub(crate) async fn bind_catalog(&self,profile:i64,base_profile:i64)->Result<crate::state::CatalogBinding,String>{
-        let (scope,account)={
-            let runtime=self.read_runtime();
-            let identity=Self::active_entry(&runtime).identity.clone();
-            let account=media_hub_library::catalog_namespace(&self.key,&identity,self.legacy_owner.as_deref());
-            ((identity,runtime.remote_revision),account)
+    pub(crate) async fn bind_catalog(
+        &self,
+        profile: i64,
+        base_profile: i64,
+    ) -> Result<crate::state::CatalogBinding, String> {
+        let (scope, account) = {
+            let runtime = self.read_runtime();
+            let identity = Self::active_entry(&runtime).identity.clone();
+            let account = media_hub_library::catalog_namespace(
+                &self.key,
+                &identity,
+                self.legacy_owner.as_deref(),
+            );
+            ((identity, runtime.remote_revision), account)
         };
-        let profile=self.mapped_profile(&account,profile).await?;
-        let base_profile=self.mapped_profile(&account,base_profile).await?;
-        if self.remote_scope()!=scope{return Err("Portal changed while authorizing catalog".into());}
-        Ok(crate::state::CatalogBinding{scope,account,profile,base_profile})
+        let profile = self.mapped_profile(&account, profile).await?;
+        let base_profile = self.mapped_profile(&account, base_profile).await?;
+        if self.remote_scope() != scope {
+            return Err("Portal changed while authorizing catalog".into());
+        }
+        Ok(crate::state::CatalogBinding {
+            scope,
+            account,
+            profile,
+            base_profile,
+        })
     }
 
-    pub(crate) fn remote_scope(&self)->(String,u64) {
-        let runtime=self.read_runtime();
-        (Self::active_entry(&runtime).identity.clone(),runtime.remote_revision)
+    pub(crate) fn remote_scope(&self) -> (String, u64) {
+        let runtime = self.read_runtime();
+        (
+            Self::active_entry(&runtime).identity.clone(),
+            runtime.remote_revision,
+        )
     }
 
     /// Hold the runtime read guard through a catalog commit to prevent a switch
     /// or active configuration replacement between the generation check and write.
-    pub(crate) fn with_catalog_scope<T>(&self,expected:&(String,u64),write:impl FnOnce()->rusqlite::Result<T>)->rusqlite::Result<Option<T>> {
-        let runtime=self.read_runtime();
-        if Self::active_entry(&runtime).identity!=expected.0 || runtime.remote_revision!=expected.1 {return Ok(None);}
-        let result=write();
+    pub(crate) fn with_catalog_scope<T>(
+        &self,
+        expected: &(String, u64),
+        write: impl FnOnce() -> rusqlite::Result<T>,
+    ) -> rusqlite::Result<Option<T>> {
+        let runtime = self.read_runtime();
+        if Self::active_entry(&runtime).identity != expected.0
+            || runtime.remote_revision != expected.1
+        {
+            return Ok(None);
+        }
+        let result = write();
         drop(runtime);
         result.map(Some)
     }
 
     pub fn artwork_base(&self) -> String {
-        Self::active_entry(&self.read_runtime()).config.endpoint.to_string()
+        Self::active_entry(&self.read_runtime())
+            .config
+            .endpoint
+            .to_string()
     }
 
     pub fn browser_media_origins(&self) -> Vec<reqwest::Url> {
-        Self::active_entry(&self.read_runtime()).browser_media_origins.clone()
+        Self::active_entry(&self.read_runtime())
+            .browser_media_origins
+            .clone()
     }
 
     pub fn allow_http_media(&self) -> bool {
-        Self::active_entry(&self.read_runtime()).settings.allow_http_media
+        Self::active_entry(&self.read_runtime())
+            .settings
+            .allow_http_media
     }
 
     fn update_stream_limit(&self, runtime: &PortalRuntime) {
-        self.stream_limit.set_allow_multiple(Self::active_entry(runtime).settings.allow_multiple_streams.unwrap_or(true));
+        self.stream_limit.set_allow_multiple(
+            Self::active_entry(runtime)
+                .settings
+                .allow_multiple_streams
+                .unwrap_or(true),
+        );
     }
 
     pub fn has_entry(&self, id: &str) -> bool {
-        self.read_runtime().entries.iter().any(|entry| entry.id == id)
+        self.read_runtime()
+            .entries
+            .iter()
+            .any(|entry| entry.id == id)
     }
 
     pub fn identities(&self, exclude_entry: Option<&str>) -> Vec<String> {
@@ -586,7 +730,11 @@ impl Portal {
 
     pub(crate) async fn background_lock(&self) -> crate::scheduler::Guard<Connection> {
         loop {
-            if let Some(guard) = self.state.acquire(crate::scheduler::Priority::Background).await {
+            if let Some(guard) = self
+                .state
+                .acquire(crate::scheduler::Priority::Background)
+                .await
+            {
                 return guard;
             }
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
@@ -595,15 +743,26 @@ impl Portal {
 
     /// A catalog page waiting in the background queue is promoted immediately
     /// when a browsing client joins it. Dropping the old ticket removes it.
-    pub(crate) async fn catalog_lock(&self,key:&crate::catalog_jobs::Key,background:bool)
-        ->crate::api::Result<crate::scheduler::Guard<Connection>>{
-        use crate::{api::Error,scheduler::Priority};
-        loop{
-            let changed=self.catalog_jobs.changed();
-            if self.remote_scope()!=(key.0.clone(),key.1){return Err(Error::missing());}
-            if !self.catalog_jobs.demanded(key){return Err(Error::catalog_canceled());}
-            let priority=if background&&!self.catalog_jobs.interested(key){Priority::Background}else{Priority::Catalog};
-            tokio::select!{
+    pub(crate) async fn catalog_lock(
+        &self,
+        key: &crate::catalog_jobs::Key,
+        background: bool,
+    ) -> crate::api::Result<crate::scheduler::Guard<Connection>> {
+        use crate::{api::Error, scheduler::Priority};
+        loop {
+            let changed = self.catalog_jobs.changed();
+            if self.remote_scope() != (key.0.clone(), key.1) {
+                return Err(Error::missing());
+            }
+            if !self.catalog_jobs.demanded(key) {
+                return Err(Error::catalog_canceled());
+            }
+            let priority = if background && !self.catalog_jobs.interested(key) {
+                Priority::Background
+            } else {
+                Priority::Catalog
+            };
+            tokio::select! {
                 _=changed=>continue,
                 guard=self.state.acquire(priority)=>{
                     if let Some(guard)=guard{return Ok(guard);}
@@ -613,45 +772,85 @@ impl Portal {
             }
         }
     }
-    pub(crate) async fn watch_next_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
-        self.state.acquire(crate::scheduler::Priority::WatchNext).await.ok_or_else(crate::api::Error::busy)
+    pub(crate) async fn watch_next_lock(
+        &self,
+    ) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state
+            .acquire(crate::scheduler::Priority::WatchNext)
+            .await
+            .ok_or_else(crate::api::Error::busy)
     }
 
-    pub(crate) async fn interactive_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
-        self.state.acquire(crate::scheduler::Priority::Interactive).await.ok_or_else(crate::api::Error::busy)
+    pub(crate) async fn interactive_lock(
+        &self,
+    ) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state
+            .acquire(crate::scheduler::Priority::Interactive)
+            .await
+            .ok_or_else(crate::api::Error::busy)
     }
 
     pub async fn lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
-        self.state.acquire(crate::scheduler::Priority::Read).await.ok_or_else(crate::api::Error::busy)
+        self.state
+            .acquire(crate::scheduler::Priority::Read)
+            .await
+            .ok_or_else(crate::api::Error::busy)
     }
 
-    pub async fn playback_lock(&self) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
-        self.state.acquire(crate::scheduler::Priority::Playback).await.ok_or_else(crate::api::Error::busy)
+    pub async fn playback_lock(
+        &self,
+    ) -> Result<crate::scheduler::Guard<Connection>, crate::api::Error> {
+        self.state
+            .acquire(crate::scheduler::Priority::Playback)
+            .await
+            .ok_or_else(crate::api::Error::busy)
     }
 
     pub async fn connect(&self, state: &mut Connection, profile: i64) -> Result<(), String> {
-        let account=self.catalog_namespace();
+        let account = self.catalog_namespace();
         // The worker's physical account is the final provider-identity check.
-        let cached = self.catalog_profiles.lock().unwrap().iter().any(|((namespace,_),mapped)|namespace==&account && *mapped==profile);
-        let authorized=if cached {account.clone()}else{self.store.run(move|db|db.profile_account(profile)).await?};
-        if authorized!=account{return Err("Connect to this title's portal first".into());}
+        let cached = self
+            .catalog_profiles
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|((namespace, _), mapped)| namespace == &account && *mapped == profile);
+        let authorized = if cached {
+            account.clone()
+        } else {
+            self.store
+                .run(move |db| db.profile_account(profile))
+                .await?
+        };
+        if authorized != account {
+            return Err("Connect to this title's portal first".into());
+        }
         if state.connected {
             self.connected.store(true, Ordering::Release);
             return Ok(());
         }
         struct ConnectingGuard<'a>(&'a AtomicBool);
         impl Drop for ConnectingGuard<'_> {
-            fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
         }
         self.connecting.store(true, Ordering::Release);
         let _guard = ConnectingGuard(&self.connecting);
         let config = Self::active_entry(&self.read_runtime()).config.clone();
         let _trace = media_hub_core::diagnostics::Span::new("portal.connect");
-        self.commands.send(Command::Connect {
-            config, account: account.clone(), profile,
-        }).map_err(|_| "Portal worker unavailable")?;
+        self.commands
+            .send(Command::Connect {
+                config,
+                account: account.clone(),
+                profile,
+            })
+            .map_err(|_| "Portal worker unavailable")?;
         match state.events.recv().await {
-            Some(Event::Connected { account: connected_account, .. }) if connected_account == account => {
+            Some(Event::Connected {
+                account: connected_account,
+                ..
+            }) if connected_account == account => {
                 state.connected = true;
                 self.connected.store(true, Ordering::Release);
                 Ok(())
@@ -661,7 +860,11 @@ impl Portal {
         }
     }
 
-    pub async fn connect_entry(&self, id: &str, profile: i64) -> std::result::Result<(), PortalConfigError> {
+    pub async fn connect_entry(
+        &self,
+        id: &str,
+        profile: i64,
+    ) -> std::result::Result<(), PortalConfigError> {
         let mut state = self.try_lock().ok_or(PortalConfigError::Busy)?;
         let switching = {
             let runtime = self.read_runtime();
@@ -678,14 +881,19 @@ impl Portal {
                 runtime.active_id = previous;
                 return Err(PortalConfigError::Storage);
             }
-            runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+            runtime.remote_revision = runtime.remote_revision.wrapping_add(1);
             self.update_stream_limit(&runtime);
             let _ = self.commands.send(Command::Disconnect);
             state.connected = false;
             self.connected.store(false, Ordering::Release);
         }
-        let binding=self.bind_catalog(profile,profile).await.map_err(|_|PortalConfigError::Storage)?;
-        self.connect(&mut state, binding.profile).await.map_err(|_| PortalConfigError::Portal)
+        let binding = self
+            .bind_catalog(profile, profile)
+            .await
+            .map_err(|_| PortalConfigError::Storage)?;
+        self.connect(&mut state, binding.profile)
+            .await
+            .map_err(|_| PortalConfigError::Portal)
     }
 
     pub async fn disconnect_entry(&self, id: &str) -> std::result::Result<bool, PortalConfigError> {
@@ -705,7 +913,11 @@ impl Portal {
         Ok(false)
     }
 
-    pub fn create_entry(&self, input: PortalInput, other_identities: &HashSet<String>) -> std::result::Result<Value, PortalConfigError> {
+    pub fn create_entry(
+        &self,
+        input: PortalInput,
+        other_identities: &HashSet<String>,
+    ) -> std::result::Result<Value, PortalConfigError> {
         let mut runtime = self.runtime.write().unwrap_or_else(|e| e.into_inner());
         if runtime.entries.len() >= MAX_PORTALS_PER_ACCOUNT {
             return Err(PortalConfigError::Limit);
@@ -713,7 +925,10 @@ impl Portal {
         let id = new_portal_id(&runtime.entries)?;
         let entry = validate_entry(id.clone(), input, None, &runtime.allowed_media_origins)?;
         if other_identities.contains(&entry.identity)
-            || runtime.entries.iter().any(|existing| existing.identity == entry.identity)
+            || runtime
+                .entries
+                .iter()
+                .any(|existing| existing.identity == entry.identity)
         {
             return Err(PortalConfigError::Duplicate);
         }
@@ -736,7 +951,13 @@ impl Portal {
         Ok(summary)
     }
 
-    pub async fn update_entry(&self, id: &str, input: PortalInput, other_identities: &HashSet<String>, profile: i64) -> std::result::Result<Value, PortalConfigError> {
+    pub async fn update_entry(
+        &self,
+        id: &str,
+        input: PortalInput,
+        other_identities: &HashSet<String>,
+        profile: i64,
+    ) -> std::result::Result<Value, PortalConfigError> {
         let mut state = self.try_lock().ok_or(PortalConfigError::Busy)?;
         let (reconnect, mut summary) = {
             let mut runtime = self.runtime.write().unwrap_or_else(|e| e.into_inner());
@@ -770,7 +991,7 @@ impl Portal {
                 return Err(error);
             }
             if active {
-                runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+                runtime.remote_revision = runtime.remote_revision.wrapping_add(1);
                 self.update_stream_limit(&runtime);
             }
             if reconnect {
@@ -793,8 +1014,10 @@ impl Portal {
             (reconnect, summary)
         };
         if reconnect {
-            if let Ok(binding)=self.bind_catalog(profile,profile).await {
-                if self.connect(&mut state,binding.profile).await.is_ok(){summary["connected"]=json!(true);}
+            if let Ok(binding) = self.bind_catalog(profile, profile).await {
+                if self.connect(&mut state, binding.profile).await.is_ok() {
+                    summary["connected"] = json!(true);
+                }
             }
         }
         Ok(summary)
@@ -803,7 +1026,9 @@ impl Portal {
     pub fn remove_entry(&self, id: &str) -> std::result::Result<(), PortalConfigError> {
         let mut state = self.try_lock().ok_or(PortalConfigError::Busy)?;
         let mut runtime = self.runtime.write().unwrap_or_else(|e| e.into_inner());
-        if runtime.entries.len() <= 1 { return Err(PortalConfigError::Forbidden); }
+        if runtime.entries.len() <= 1 {
+            return Err(PortalConfigError::Forbidden);
+        }
         let Some(index) = runtime.entries.iter().position(|entry| entry.id == id) else {
             return Err(PortalConfigError::Forbidden);
         };
@@ -813,8 +1038,12 @@ impl Portal {
         let was_active = id == runtime.active_id;
         let was_primary = id == runtime.primary_id;
         runtime.entries.remove(index);
-        if was_primary { runtime.primary_id = runtime.entries[0].id.clone(); }
-        if was_active { runtime.active_id = runtime.entries[0].id.clone(); }
+        if was_primary {
+            runtime.primary_id = runtime.entries[0].id.clone();
+        }
+        if was_active {
+            runtime.active_id = runtime.entries[0].id.clone();
+        }
         if let Err(error) = persist_runtime(&runtime, was_primary) {
             runtime.entries = previous_entries;
             runtime.primary_id = previous_primary;
@@ -822,7 +1051,7 @@ impl Portal {
             return Err(error);
         }
         if was_active {
-            runtime.remote_revision=runtime.remote_revision.wrapping_add(1);
+            runtime.remote_revision = runtime.remote_revision.wrapping_add(1);
             self.update_stream_limit(&runtime);
         }
         if was_active && state.connected {

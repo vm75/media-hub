@@ -428,14 +428,27 @@ async fn ordered_lists_preserve_order_filter_kinds_and_reject_incomplete_hierarc
 
 #[tokio::test]
 async fn conflicting_catalog_identity_does_not_authorize_reconciliation() {
-    let fixture=Fixture::start(vec![
-        handshake("handshake"),profile("profile"),
-        ordered("vod",4,2,json!([{"id":"1","name":"One"},{"id":"2","name":"Two"}])),
-        ordered("vod",4,2,json!([{"id":"2","name":"Changed"},{"id":"3","name":"Three"}])),
+    let fixture = Fixture::start(vec![
+        handshake("handshake"),
+        profile("profile"),
+        ordered(
+            "vod",
+            4,
+            2,
+            json!([{"id":"1","name":"One"},{"id":"2","name":"Two"}]),
+        ),
+        ordered(
+            "vod",
+            4,
+            2,
+            json!([{"id":"2","name":"Changed"},{"id":"3","name":"Three"}]),
+        ),
     ]);
-    let mut portal=fixture.portal(Device::Generic);
-    assert!(matches!(portal.catalog_rows(Kind::Movie,"42").await,
-        Err(Error::Response("catalog duplicate identity"))));
+    let mut portal = fixture.portal(Device::Generic);
+    assert!(matches!(
+        portal.catalog_rows(Kind::Movie, "42").await,
+        Err(Error::Response("catalog duplicate identity"))
+    ));
     fixture.finish();
 }
 
@@ -480,14 +493,25 @@ async fn favorite_catalog_loads_live_and_vod_titles_without_browsing_categories(
         handshake("handshake"),
         profile("profile"),
         Step::api("itv", "get_fav_ids", json!(["9"])),
-        Step::api("itv", "get_all_fav_channels", json!({"data":[
-            {"id":"9","name":"News","tv_genre_id":"3"},
-            {"id":"10","name":"Unfavorited channel"}
-        ]})).check(|request| request.query(&[("fav", "1")])),
-        ordered("vod", 2, 14, json!([
-            {"id":"10","name":"Film","fav":1,"movie_id":"20"},
-            {"id":"11","name":"Series","fav":1,"is_series":1}
-        ])).check(|request| request.query(&[("category", "*"), ("fav", "1")])),
+        Step::api(
+            "itv",
+            "get_all_fav_channels",
+            json!({"data":[
+                {"id":"9","name":"News","tv_genre_id":"3"},
+                {"id":"10","name":"Unfavorited channel"}
+            ]}),
+        )
+        .check(|request| request.query(&[("fav", "1")])),
+        ordered(
+            "vod",
+            2,
+            14,
+            json!([
+                {"id":"10","name":"Film","fav":1,"movie_id":"20"},
+                {"id":"11","name":"Series","fav":1,"is_series":1}
+            ]),
+        )
+        .check(|request| request.query(&[("category", "*"), ("fav", "1")])),
     ]);
     let mut portal = fixture.portal(Device::Generic);
     let (ids, rows) = portal.favorite_catalog(Kind::Live).await.unwrap();
@@ -496,7 +520,10 @@ async fn favorite_catalog_loads_live_and_vod_titles_without_browsing_categories(
     assert_eq!(rows[0].1["name"], "News");
     let (ids, rows) = portal.favorite_catalog(Kind::Movie).await.unwrap();
     assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["11", "20"]);
-    assert!(matches!(rows.as_slice(), [(Kind::Movie, _), (Kind::Series, _)]));
+    assert!(matches!(
+        rows.as_slice(),
+        [(Kind::Movie, _), (Kind::Series, _)]
+    ));
     fixture.finish();
 }
 
@@ -579,14 +606,18 @@ async fn episode_file_fallback_and_cleanup_keep_the_signed_query_intact() {
 
 #[tokio::test]
 async fn live_favorite_replacement_preserves_provider_order() {
-    let fixture=Fixture::start(vec![
-        handshake("handshake"),profile("profile"),
-        Step::api("itv","get_fav_ids",json!(["22","9"])),
-        Step::api("itv","set_fav",json!(true)).check(|r| r.query(&[("fav_ch","22,9,7")])),
-        Step::api("itv","get_fav_ids",json!(["22","9","7"])),
+    let fixture = Fixture::start(vec![
+        handshake("handshake"),
+        profile("profile"),
+        Step::api("itv", "get_fav_ids", json!(["22", "9"])),
+        Step::api("itv", "set_fav", json!(true)).check(|r| r.query(&[("fav_ch", "22,9,7")])),
+        Step::api("itv", "get_fav_ids", json!(["22", "9", "7"])),
     ]);
-    let mut portal=fixture.portal(Device::Generic);
-    assert_eq!(portal.toggle_favorite(Kind::Live,"7").await.unwrap().len(),3);
+    let mut portal = fixture.portal(Device::Generic);
+    assert_eq!(
+        portal.toggle_favorite(Kind::Live, "7").await.unwrap().len(),
+        3
+    );
     fixture.finish();
 }
 
@@ -605,12 +636,29 @@ async fn favorite_sync_yields_between_pages_writes_and_verification() {
     let mut portal = fixture.portal(Device::Generic);
     let mut sync = media_hub_providers::stalker::FavoriteSync::default();
     let desired = ["9".to_owned(), "11".to_owned()].into_iter().collect();
-    assert!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap().is_none());
-    assert!(portal.favorite_ids(Kind::Live).await.unwrap().contains("33"));
+    assert!(sync
+        .advance(&mut portal, Kind::Movie, &desired)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(portal
+        .favorite_ids(Kind::Live)
+        .await
+        .unwrap()
+        .contains("33"));
     for _ in 0..3 {
-        assert!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap().is_none());
+        assert!(sync
+            .advance(&mut portal, Kind::Movie, &desired)
+            .await
+            .unwrap()
+            .is_none());
     }
-    assert_eq!(sync.advance(&mut portal, Kind::Movie, &desired).await.unwrap(), Some((desired, true)));
+    assert_eq!(
+        sync.advance(&mut portal, Kind::Movie, &desired)
+            .await
+            .unwrap(),
+        Some((desired, true))
+    );
     fixture.finish();
 }
 
@@ -619,16 +667,25 @@ async fn movie_details_unwraps_single_object_array_and_marks_empty_unavailable()
     let fixture = Fixture::start(vec![
         handshake("handshake"),
         profile("profile"),
-        Step::api("vod", "get_movie_details", json!([{"id":"7","name":"Movie","plot":"Wrapped"}]))
-            .check(|r| r.query(&[("movie_id", "7")])),
-        Step::api("vod", "get_movie_details", json!([]))
-            .check(|r| r.query(&[("movie_id", "8")])),
+        Step::api(
+            "vod",
+            "get_movie_details",
+            json!([{"id":"7","name":"Movie","plot":"Wrapped"}]),
+        )
+        .check(|r| r.query(&[("movie_id", "7")])),
+        Step::api("vod", "get_movie_details", json!([])).check(|r| r.query(&[("movie_id", "8")])),
         Step::api("vod", "get_movie_details", json!(false))
             .check(|r| r.query(&[("movie_id", "9")])),
     ]);
     let mut portal = fixture.portal(Device::Generic);
     assert_eq!(portal.movie_details("7").await.unwrap()["plot"], "Wrapped");
-    assert!(matches!(portal.movie_details("8").await, Err(Error::Response("movie details unavailable"))));
-    assert!(matches!(portal.movie_details("9").await, Err(Error::Response("movie details unavailable"))));
+    assert!(matches!(
+        portal.movie_details("8").await,
+        Err(Error::Response("movie details unavailable"))
+    ));
+    assert!(matches!(
+        portal.movie_details("9").await,
+        Err(Error::Response("movie details unavailable"))
+    ));
     fixture.finish();
 }

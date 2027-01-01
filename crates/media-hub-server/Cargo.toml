@@ -1,12 +1,12 @@
 [package]
 name = "media-hub-server"
-version = "0.2.14"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
 dotenvy = "0.15.7"
 axum = { version = "0.8", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time", "io-util", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time", "io-util", "fs", "process"] }
 media-hub-core = { path = "../media-hub-core" }
 media-hub-library = { path = "../media-hub-library" }
 media-hub-providers = { path = "../media-hub-providers" }

@@ -81,19 +81,42 @@ impl Transfers {
     }
 
     /// Server workers are permanently scoped to a portal and share its playback permit.
-    pub fn open_scoped(root: PathBuf, store: Store, portal: PortalSender, account: String,
-        permit: std::sync::Arc<crate::playback::StreamLimit>) -> Result<Self, String> {
+    pub fn open_scoped(
+        root: PathBuf,
+        store: Store,
+        portal: PortalSender,
+        account: String,
+        permit: std::sync::Arc<crate::playback::StreamLimit>,
+    ) -> Result<Self, String> {
         Self::open_inner(root, store, portal, Some(account), None, Some(permit))
     }
 
-    pub fn open_catalog_scoped(root:PathBuf,store:Store,portal:PortalSender,account:String,
-        permit:std::sync::Arc<crate::playback::StreamLimit>)->Result<Self,String>{
-        let prefix=media_hub_library::catalog_namespace_prefix(&account);
-        Self::open_inner(root,store,portal,Some(account),Some(prefix),Some(permit))
+    pub fn open_catalog_scoped(
+        root: PathBuf,
+        store: Store,
+        portal: PortalSender,
+        account: String,
+        permit: std::sync::Arc<crate::playback::StreamLimit>,
+    ) -> Result<Self, String> {
+        let prefix = media_hub_library::catalog_namespace_prefix(&account);
+        Self::open_inner(
+            root,
+            store,
+            portal,
+            Some(account),
+            Some(prefix),
+            Some(permit),
+        )
     }
 
-    fn open_inner(root: PathBuf, store: Store, portal: PortalSender, scope: Option<String>, namespace_prefix:Option<String>,
-        permit: Option<std::sync::Arc<crate::playback::StreamLimit>>) -> Result<Self, String> {
+    fn open_inner(
+        root: PathBuf,
+        store: Store,
+        portal: PortalSender,
+        scope: Option<String>,
+        namespace_prefix: Option<String>,
+        permit: Option<std::sync::Arc<crate::playback::StreamLimit>>,
+    ) -> Result<Self, String> {
         let mut directory = fs::DirBuilder::new();
         directory.recursive(true);
         #[cfg(unix)]
@@ -107,7 +130,9 @@ impl Transfers {
         let lock_name = if let Some(account) = &scope {
             use sha2::{Digest, Sha256};
             format!(".lock-{:x}", Sha256::digest(account.as_bytes()))
-        } else { ".lock".into() };
+        } else {
+            ".lock".into()
+        };
         let lock = OpenOptions::new()
             .read(true)
             .write(true)
@@ -378,7 +403,7 @@ struct Worker {
     store: Store,
     portal: PortalSender,
     scope: Option<String>,
-    namespace_prefix:Option<String>,
+    namespace_prefix: Option<String>,
     permit: Option<std::sync::Arc<crate::playback::StreamLimit>>,
 }
 
@@ -386,11 +411,15 @@ impl Worker {
     async fn recover(&self) -> Result<(), String> {
         let root = self.root.clone();
         let scope = self.scope.clone();
-        let prefix=self.namespace_prefix.clone();
+        let prefix = self.namespace_prefix.clone();
         self.store
             .run(move |db| {
                 for (account, job) in db.interrupted_transfers()? {
-                    if scope.as_ref().is_some_and(|scope| scope != &account) && !prefix.as_ref().is_some_and(|p|account.starts_with(p)){continue;}
+                    if scope.as_ref().is_some_and(|scope| scope != &account)
+                        && !prefix.as_ref().is_some_and(|p| account.starts_with(p))
+                    {
+                        continue;
+                    }
                     let bytes = published_size(&root, &job);
                     if bytes > 0 {
                         db.recover_published_transfer(job.id, bytes)?;
@@ -406,8 +435,15 @@ impl Worker {
                     }
                     let _ = fs::remove_file(partial_path(&root, job.id));
                 }
-                if let Some(scope) = scope { if let Some(prefix)=prefix{db.cancel_catalog_recordings(&scope,&prefix)}else{db.cancel_account_recordings(&scope)} }
-                else { db.cancel_pending_recordings(None) }
+                if let Some(scope) = scope {
+                    if let Some(prefix) = prefix {
+                        db.cancel_catalog_recordings(&scope, &prefix)
+                    } else {
+                        db.cancel_account_recordings(&scope)
+                    }
+                } else {
+                    db.cancel_pending_recordings(None)
+                }
             })
             .await
     }
@@ -419,19 +455,37 @@ impl Worker {
                 return;
             }
             if let Some(account) = current.account {
-                if self.scope.as_ref().is_some_and(|scope| scope != &account) && !self.namespace_prefix.as_ref().is_some_and(|p|account.starts_with(p)){tokio::time::sleep(POLL).await;continue;}
+                if self.scope.as_ref().is_some_and(|scope| scope != &account)
+                    && !self
+                        .namespace_prefix
+                        .as_ref()
+                        .is_some_and(|p| account.starts_with(p))
+                {
+                    tokio::time::sleep(POLL).await;
+                    continue;
+                }
                 let _permit = if let Some(permit) = &self.permit {
                     // Never interrupt a Play request just to poll an empty queue.
                     let scope = account.clone();
-                    if !self.store.run(move |db| db.has_queued_transfer(&scope,live)).await.unwrap_or(false) {
+                    if !self
+                        .store
+                        .run(move |db| db.has_queued_transfer(&scope, live))
+                        .await
+                        .unwrap_or(false)
+                    {
                         tokio::time::sleep(POLL).await;
                         continue;
                     }
                     match permit.try_acquire() {
                         Some(permit) => Some(permit),
-                        None => { tokio::time::sleep(POLL).await; continue; }
+                        None => {
+                            tokio::time::sleep(POLL).await;
+                            continue;
+                        }
                     }
-                } else { None };
+                } else {
+                    None
+                };
                 let scoped = self.scope.is_some();
                 let scope = account.clone();
                 match self
@@ -594,7 +648,12 @@ impl Worker {
                         .await?,
                 )
             }
-            TransferTarget::Catchup { channel, date, program, .. } => Some(Item {
+            TransferTarget::Catchup {
+                channel,
+                date,
+                program,
+                ..
+            } => Some(Item {
                 id: channel.clone(),
                 kind: "catchup".into(),
                 title: job.title.clone(),

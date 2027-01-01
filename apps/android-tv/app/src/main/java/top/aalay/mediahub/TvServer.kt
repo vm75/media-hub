@@ -494,8 +494,20 @@ internal class TvServer(private val context: Context, private val remote: Remote
     fun artwork(uri: Uri): WebResourceResponse? = try {
         val grantId = uri.getQueryParameter("grant") ?: ""
         val grant = grants().getJSONObject(grantId)
+        val source = uri.getQueryParameter("source")
         val channel = uri.getQueryParameter("channel")
-        if (channel != null) {
+        if (source == "local") {
+            val kind = uri.getQueryParameter("kind") ?: ""
+            require(kind in setOf("movie", "series", "season", "episode"))
+            val id = uri.getQueryParameter("id") ?: ""
+            require(id.isNotEmpty() && id.length <= 512)
+            val role = uri.getQueryParameter("role") ?: "poster"
+            require(role in setOf("poster", "backdrop", "thumb"))
+            val profile = uri.getQueryParameter("profile")
+            if (profile != null) grant.put("profileId", requireNotNull(profile.toLongOrNull()).also { require(it > 0) })
+            val parameters = "source=local&kind=${Uri.encode(kind)}&id=${Uri.encode(id)}&role=${Uri.encode(role)}"
+            http.newCall(request(grant, "/api/v1/artwork?$parameters").build()).execute().use { artworkResponse(it) }
+        } else if (channel != null) {
             require(channel.isNotEmpty() && channel.length <= 512)
             val profile = uri.getQueryParameter("profile")
             if (profile != null) grant.put("profileId", requireNotNull(profile.toLongOrNull()).also { require(it > 0) })

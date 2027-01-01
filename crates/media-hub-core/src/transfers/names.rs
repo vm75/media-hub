@@ -9,7 +9,11 @@ pub(super) fn reserve(
 ) -> Result<String, String> {
     let (title, suffix) = match &job.target {
         TransferTarget::Movie(_) => (job.title.clone(), String::new()),
-        TransferTarget::Catchup { channel_title, date, .. } => (
+        TransferTarget::Catchup {
+            channel_title,
+            date,
+            ..
+        } => (
             format!("{channel_title} - {}", job.title),
             format!("-{date}"),
         ),

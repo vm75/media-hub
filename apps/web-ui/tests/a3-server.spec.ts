@@ -114,8 +114,10 @@ test.beforeEach(async ({ page }) => {
       let data: any = {};
       let status = 200;
       if (path === 'health') data = { api: 1, status: 'ready', version: localStorage.getItem('test-server-version') === 'legacy' ? undefined : localStorage.getItem('test-server-version') ?? '1.2.3' };
-      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!(localStorage.getItem('test-live-window') || localStorage.getItem('test-catchup-window')),
+      else if (path === 'capabilities') data = { api: 1, transfers: true, catchup: true, remote_control: true, local_library: localStorage.getItem('test-local-library') !== null, local_library_manage: localStorage.getItem('test-local-library') === 'manage', catalog_index: !!(localStorage.getItem('test-compact-catalog')||localStorage.getItem('test-oversized-catalog')), catalog_window: !!(localStorage.getItem('test-oversized-catalog')||localStorage.getItem('test-live-window')), catchup_window: !!(localStorage.getItem('test-live-window') || localStorage.getItem('test-catchup-window')),
         catchup_tools: !localStorage.getItem('test-legacy-catchup') };
+      else if (path === 'local-library/roots') data = {items:[{id:'films',label:'Family films',kind:'movie',available:true,count:1,state:'idle',examined:0,skipped:0,last_success:null,code:null}]};
+      else if (path === 'local-library/roots/films/scan') data = {job:'local-films',state:'complete',count:1,examined:1,skipped:0};
       else if (path === 'collections') data = [];
       else if (path === 'password') {
         if (request.method === 'PUT') {
@@ -1725,6 +1727,18 @@ test('settings tabs transfer focus to the active panel and back', async ({ page 
   await expect(library).toBeDisabled();
   await expect(page.getByRole('heading', { name: 'Local Library', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '+ Add Folder', exact: true })).toHaveCount(0);
+});
+
+test('Local Library settings lists permitted roots and lets managers scan', async ({page}) => {
+  await page.addInitScript(()=>localStorage.setItem('test-local-library','manage'));
+  await page.goto('/');
+  await page.getByRole('link',{name:'Settings',exact:true}).click();
+  const tab=page.locator('.settings-nav').getByRole('button',{name:'Local Library',exact:true});
+  await expect(tab).toBeEnabled();await tab.click();
+  await expect(page.getByRole('heading',{name:'Family films',exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Scan',exact:true}).click();
+  await expect(page.getByRole('status')).toContainText('Scan ');
+  await expect.poll(()=>page.evaluate(()=>(window as any).a3Test.requests)).toContainEqual(expect.objectContaining({method:'POST',path:'/api/v1/local-library/roots/films/scan'}));
 });
 
 test('profile menu opens on current profile and Down selects the next profile', async ({ page }) => {

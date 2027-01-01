@@ -1,27 +1,30 @@
 mod api;
-mod catalog_jobs;
-mod browser;
-mod artwork;
-mod browser_media;
-mod config;
-mod channel_logos;
-mod portals;
-mod scheduler;
-mod state;
-mod media;
 mod archive;
-mod sessions;
-mod youtube;
+mod artwork;
+mod browser;
+mod browser_media;
+mod catalog_jobs;
+mod channel_logos;
+mod config;
+mod local_library;
 mod login;
+mod media;
 mod parental;
-mod transfers;
+mod portals;
 mod remote;
+mod scheduler;
+mod sessions;
+mod state;
+mod transfers;
+mod youtube;
 
 fn main() {
     // Read the project .env before Tokio starts worker threads. Explicit
     // process variables win; a missing file is normal in a container.
     let result = load_environment().and_then(|()| {
-        tokio::runtime::Builder::new_multi_thread().enable_all().build()
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
             .map_err(|_| "Cannot initialize server runtime".to_string())?
             .block_on(run())
     });
@@ -41,42 +44,70 @@ fn load_environment() -> Result<(), String> {
 }
 
 async fn run() -> Result<(), String> {
-    let path = std::env::args_os().nth(1).ok_or("Usage: media-hub-server CONFIG.json")?;
+    let path = std::env::args_os()
+        .nth(1)
+        .ok_or("Usage: media-hub-server CONFIG.json")?;
     if path == "--hash-password" {
         use std::io::Read;
         let mut password = String::new();
-        std::io::stdin().take(259).read_to_string(&mut password).map_err(|_| "Cannot read password")?;
-        if password.ends_with('\n') { password.pop(); if password.ends_with('\r') { password.pop(); } }
+        std::io::stdin()
+            .take(259)
+            .read_to_string(&mut password)
+            .map_err(|_| "Cannot read password")?;
+        if password.ends_with('\n') {
+            password.pop();
+            if password.ends_with('\r') {
+                password.pop();
+            }
+        }
         println!("{}", login::hash_password(&password)?);
         return Ok(());
     }
     if path == "--remote-admin" {
-        let config_path=std::env::args_os().nth(2).ok_or("Usage: media-hub-server --remote-admin CONFIG.json")?;
+        let config_path = std::env::args_os()
+            .nth(2)
+            .ok_or("Usage: media-hub-server --remote-admin CONFIG.json")?;
         return remote::operator::run(std::path::Path::new(&config_path));
     }
     let config = config::Config::load(std::path::Path::new(&path))?;
     // The development launcher owns the browser port and proxies API requests.
-    let dev_api = std::env::args_os().nth(2).is_some_and(|arg| arg == "--dev-api");
+    let dev_api = std::env::args_os()
+        .nth(2)
+        .is_some_and(|arg| arg == "--dev-api");
     let listen = config.listen;
-    let address = if dev_api { ([127, 0, 0, 1], 0).into() } else { listen };
-    let browser = if dev_api { None } else { config.web_ui.as_deref().map(browser::routes).transpose()? };
+    let address = if dev_api {
+        ([127, 0, 0, 1], 0).into()
+    } else {
+        listen
+    };
+    let browser = if dev_api {
+        None
+    } else {
+        config.web_ui.as_deref().map(browser::routes).transpose()?
+    };
     let startup = media_hub_core::diagnostics::Span::new("server.startup");
     let logo_index = config.database.with_extension("channel-logos.json");
     // Bulk archive probing is opt-in. Normal browsing refreshes only the selected guide.
     let archive_time = if std::env::var_os("MEDIA_HUB_CATCHUP_REFRESH_TIME").is_some() {
         Some(archive::refresh_time()?)
-    } else { None };
+    } else {
+        None
+    };
     let app = state::App::new(config)?;
-    let listener = tokio::net::TcpListener::bind(address).await
+    let listener = tokio::net::TcpListener::bind(address)
+        .await
         .map_err(|error| format!("Cannot bind listener at {address}: {error}"))?;
     let shutdown = app.shutdown.clone();
     let logos_task = tokio::spawn(channel_logos::maintain(app.clone(), logo_index));
     let youtube_task = tokio::spawn(youtube::maintain(app.clone()));
     let reaper = tokio::spawn(sessions::reap(app.clone()));
+    crate::local_library::prune_and_startup_scan(&app).await;
     for grant in app.default_grants() {
-        if app.transfers.contains_key(&grant.account) { tokio::spawn(transfers::maintain(app.clone(),grant.clone())); }
+        if app.transfers.contains_key(&grant.account) {
+            tokio::spawn(transfers::maintain(app.clone(), grant.clone()));
+        }
         tokio::spawn(api::maintain_catalog(app.clone(), grant.clone()));
-        if let Some(time)=archive_time.as_ref() {
+        if let Some(time) = archive_time.as_ref() {
             tokio::spawn(archive::maintain(app.clone(), grant.clone(), time.clone()));
         }
         tokio::spawn(media::maintain_favorites(app.clone(), grant));
@@ -84,29 +115,55 @@ async fn run() -> Result<(), String> {
     drop(startup);
     eprintln!(
         "media-hub-server ready (youtube: {}, downloads: {}, performance trace: {})",
-        if app.youtube.is_configured() { "configured" } else { "not configured" },
-        if app.transfers.is_empty() { "disabled" } else { "enabled" },
-        if media_hub_core::diagnostics::enabled() { "enabled" } else { "disabled" }
+        if app.youtube.is_configured() {
+            "configured"
+        } else {
+            "not configured"
+        },
+        if app.transfers.is_empty() {
+            "disabled"
+        } else {
+            "enabled"
+        },
+        if media_hub_core::diagnostics::enabled() {
+            "enabled"
+        } else {
+            "disabled"
+        }
     );
     if dev_api {
         let addr = listener.local_addr().map_err(|e| e.to_string())?;
         // Share only the routing settings with Vite, never the private config or dotenv.
-        let origin = std::env::var("MEDIA_HUB_DEV_ORIGIN").ok().filter(|s| !s.is_empty())
-            .or_else(|| app.remote.settings.host.as_ref().map(|host| format!("https://{host}")));
-        println!("{}", serde_json::json!({
-            "target": format!("http://{addr}"),
-            "host": listen.ip(),
-            "port": listen.port(),
-            "origin": origin,
-        }));
+        let origin = std::env::var("MEDIA_HUB_DEV_ORIGIN")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                app.remote
+                    .settings
+                    .host
+                    .as_ref()
+                    .map(|host| format!("https://{host}"))
+            });
+        println!(
+            "{}",
+            serde_json::json!({
+                "target": format!("http://{addr}"),
+                "host": listen.ip(),
+                "port": listen.port(),
+                "origin": origin,
+            })
+        );
     }
     let mut router = api::router(app.clone());
-    if let Some(browser) = browser { router = router.merge(browser); }
+    if let Some(browser) = browser {
+        router = router.merge(browser);
+    }
     let result = axum::serve(listener, router)
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
             shutdown.send_replace(true);
-        }).await;
+        })
+        .await;
     app.shutdown.send_replace(true);
     let _ = reaper.await;
     let _ = logos_task.await;
@@ -117,7 +174,9 @@ async fn run() -> Result<(), String> {
 
 async fn shutdown_signal() {
     #[cfg(unix)]
-    if let Ok(mut terminate) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+    if let Ok(mut terminate) =
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+    {
         tokio::select! { _ = tokio::signal::ctrl_c() => {}, _ = terminate.recv() => {} }
         return;
     }
