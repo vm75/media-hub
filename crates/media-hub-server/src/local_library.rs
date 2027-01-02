@@ -942,6 +942,35 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=-16", 1024), Some((1008, 1023)));
         assert_eq!(parse_byte_range("bytes=50-40", 1024), None);
     }
+
+    #[test]
+    fn build_batch_keeps_episode_ids_when_inferred_numbers_shift() {
+        let dir = std::env::temp_dir().join(format!("mh_shift_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let season = dir.join("Show/Season 01");
+        std::fs::create_dir_all(&season).unwrap();
+        std::fs::write(season.join("Part 2.mkv"), b"video-two").unwrap();
+        std::fs::write(season.join("Part 3.mkv"), b"video-three").unwrap();
+
+        let d1 = local_library::discover(&dir, "series", None, 100).unwrap();
+        let b1 = build_batch("tv", "series", d1, &[]);
+        assert_eq!(b1.episodes.len(), 2);
+        let id_part2 = b1.episodes.iter().find(|e| e.title == "Part 2").unwrap().episode_id.clone();
+        let id_part3 = b1.episodes.iter().find(|e| e.title == "Part 3").unwrap().episode_id.clone();
+
+        // Insert an earlier file so inferred episode numbers shift from [1, 2] to [2, 3].
+        std::fs::write(season.join("Part 1.mkv"), b"video-one").unwrap();
+        let d2 = local_library::discover(&dir, "series", None, 100).unwrap();
+        let b2 = build_batch("tv", "series", d2, &b1.files);
+        let e2 = b2.episodes.iter().find(|e| e.title == "Part 2").unwrap();
+        let e3 = b2.episodes.iter().find(|e| e.title == "Part 3").unwrap();
+        assert_eq!(e2.ep_start, 2);
+        assert_eq!(e3.ep_start, 3);
+        assert_eq!(e2.episode_id, id_part2);
+        assert_eq!(e3.episode_id, id_part3);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 use crate::state::Grant;
@@ -1074,8 +1103,19 @@ async fn change(app:Shared,headers:HeaderMap,id:String,data:Edit,remove:bool)->R
         let (job,state)=app.local_scanner.queue(&app,&account,root,Some(def));
         return Ok(Json(json!({"id":id,"job":job,"state":state})))
     }
+    let art_files = if remove {
+        let ns = local_library_namespace(&account);
+        let root_id = id.clone();
+        let kind_copy = def.kind.clone();
+        app.store.run(move|db| db.local_edit_art_files(&ns, &kind_copy, &root_id)).await.unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     let changed=app.store.run(move|db|db.save_category(&account,&def,remove)).await.map_err(|_|Error::internal())?;
     if !changed{return Err(Error::library_conflict())}
+    for name in art_files {
+        app.artwork.remove_local(&name);
+    }
     {
         let mut all=app.local_libraries.write().unwrap();
         let roots=all.entry(g.account.clone()).or_default();
@@ -1120,4 +1160,79 @@ pub async fn combined(app:&Shared,g:&Grant,q:media_hub_library::CombinedQuery,ex
 
 pub fn enabled(app:&App,g:&Grant,kind:Option<&str>)->bool{
     g.local_library!=LocalLibraryAccess::None && app.local_libraries.read().unwrap().get(&g.account).is_some_and(|roots|roots.iter().any(|r|kind.is_none_or(|k|r.kind==k)))
+}
+
+pub async fn read_details(State(app):State<Shared>, headers:HeaderMap, Path(key):Path<(String,String)>)->Result<Json<Value>> {
+    edit_details(app,headers,key,None).await
+}
+
+pub async fn save_details(State(app):State<Shared>, headers:HeaderMap, Path(key):Path<(String,String)>, Json(data):Json<Value>)->Result<Json<Value>> {
+    edit_details(app,headers,key,Some(data)).await
+}
+
+pub fn uploaded_image(value:&str)->Option<(Vec<u8>, &'static str)> {
+    use base64::Engine;
+    let (prefix,encoded)=value.split_once(',')?;
+    let bytes=base64::engine::general_purpose::STANDARD.decode(encoded).ok()?;
+    let mime=media_hub_core::local_library::artwork_mime(&bytes)?;
+    (bytes.len()<=2*1024*1024 && prefix==format!("data:{mime};base64")).then_some((bytes,mime))
+}
+
+async fn edit_details(app:Shared,headers:HeaderMap,(kind,id):(String,String),mut data:Option<Value>)->Result<Json<Value>> {
+    let g=manager(&app,&headers).await?;
+    if !matches!(kind.as_str(),"movie"|"series"){return Err(Error::invalid())}
+    let mut created_art = Vec::new();
+    if let Some(fields)=data.as_mut() {
+        let obj = fields.as_object_mut().ok_or_else(Error::invalid)?;
+        let mut updates = Vec::new();
+        for (key,value) in obj.iter() {
+            let valid=match key.as_str(){
+                "title"=>value.as_str().is_some_and(|s|!s.trim().is_empty() && s.len()<=512),
+                "plot"=>value.as_str().is_some_and(|s|s.len()<=16384),
+                "year"=>value.as_u64().is_some_and(|y|(1..=9999).contains(&y)),
+                "genres"=>value.as_array().is_some_and(|a|a.len()<=64 && a.iter().all(|v|v.as_str().is_some_and(|s|s.len()<=128))),
+                "poster"|"backdrop"=>{
+                    if value.is_boolean() {
+                        value.as_bool() == Some(true)
+                    } else if value.is_null() {
+                        true
+                    } else if let Some((bytes, mime)) = value.as_str().and_then(uploaded_image) {
+                        let name = app.artwork.save_local(&bytes, mime).map_err(|_| Error::internal())?;
+                        created_art.push(name.clone());
+                        updates.push((key.clone(), Value::String(name)));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _=>false,
+            };
+            if !valid{
+                for name in created_art { app.artwork.remove_local(&name); }
+                return Err(Error::invalid())
+            }
+        }
+        for (key, val) in updates {
+            obj.insert(key, val);
+        }
+    }
+    let ns=local_library_namespace(&g.account);
+    let save=data.is_some();
+    let res = app.store.run(move|db|db.local_edit(&ns,&kind,&id,data)).await;
+    let (result, removed_art) = match res {
+        Ok((Some(v), removed)) => (v, removed),
+        Ok((None, _)) => {
+            for name in created_art { app.artwork.remove_local(&name); }
+            return Err(Error::missing());
+        }
+        Err(_) => {
+            for name in created_art { app.artwork.remove_local(&name); }
+            return Err(Error::internal());
+        }
+    };
+    for name in removed_art {
+        app.artwork.remove_local(&name);
+    }
+    if save {publish_event(&app,&g.account);}
+    Ok(Json(result))
 }

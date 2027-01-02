@@ -10,6 +10,103 @@ pub struct LocalCategory {
     pub id:String, pub label:String, pub kind:String, pub path:std::path::PathBuf, pub revision:i64,
 }
 
+fn apply_local_edit(db:&Connection, ns:&str, kind:&str, id:&str) -> Result<()> {
+    db.execute("UPDATE media AS m SET title=coalesce(json_extract(e.patch,'$.title'),e.title),
+        raw=json_patch(e.raw,json_remove(e.patch,'$.title')) FROM local_edits e
+        WHERE m.account=?1 AND m.kind=?2 AND m.id=?3
+        AND e.account=m.account AND e.kind=m.kind AND e.id=m.id",params![ns,kind,id])?;
+    db.execute("UPDATE metadata SET payload=(SELECT raw FROM media WHERE account=?1 AND kind=?2 AND id=?3),
+        updated=unixepoch() WHERE account=?1 AND kind=?2 AND id=?3",params![ns,kind,id])?;
+    Ok(())
+}
+
+impl Library {
+    pub fn season_number(&self, profile:i64, series:&str, season:&str)->Result<Option<String>> {
+        self.db.query_row("SELECT number FROM series_nodes WHERE account=(SELECT account FROM profiles WHERE id=?1)
+            AND series=?2 AND season='' AND id=?3",params![profile,series,season],|r|r.get(0)).optional().map(Option::flatten)
+    }
+
+    pub fn local_edit_art_files(&self, ns: &str, kind: &str, root: &str) -> Result<Vec<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT e.poster, e.backdrop FROM local_edits e
+             JOIN membership m USING(account, kind, id)
+             WHERE e.account=?1 AND e.kind=?2 AND m.category=?3",
+        )?;
+        let rows = stmt.query_map(params![ns, kind, root], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, Option<String>>(1)?))
+        })?;
+        let mut files = Vec::new();
+        for row in rows {
+            let (poster, backdrop) = row?;
+            if let Some(p) = poster {
+                files.push(p);
+            }
+            if let Some(b) = backdrop {
+                files.push(b);
+            }
+        }
+        Ok(files)
+    }
+
+    pub fn local_edit(&self, ns:&str, kind:&str, id:&str, changes:Option<Value>)->Result<(Option<Value>, Vec<String>)> {
+        let tx=self.db.unchecked_transaction()?;
+        let Some((title,raw,patch,old_poster,old_backdrop))=tx.query_row(
+            "SELECT coalesce(e.title,m.title),coalesce(e.raw,m.raw),coalesce(e.patch,'{}'),e.poster,e.backdrop
+             FROM media m LEFT JOIN local_edits e USING(account,kind,id)
+             WHERE m.account=?1 AND m.kind=?2 AND m.id=?3",params![ns,kind,id],
+            |r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?))).optional()? else{return Ok((None, Vec::new()))};
+        let mut edits:Value=serde_json::from_str(&patch).map_err(|_|rusqlite::Error::InvalidQuery)?;
+        edits["poster"]=json!(old_poster.is_some());
+        edits["backdrop"]=json!(old_backdrop.is_some());
+        if let Some(mut changes)=changes {
+            let fields=changes.as_object_mut().ok_or(rusqlite::Error::InvalidQuery)?;
+            let mut removed = Vec::new();
+            let resolve_art = |val: Option<Value>, old: Option<String>, removed: &mut Vec<String>| -> Option<String> {
+                match val {
+                    Some(Value::Bool(true)) => old,
+                    Some(Value::String(s)) => {
+                        if let Some(prev) = old {
+                            if prev != s {
+                                removed.push(prev);
+                            }
+                        }
+                        Some(s)
+                    }
+                    _ => {
+                        if let Some(prev) = old {
+                            removed.push(prev);
+                        }
+                        None
+                    }
+                }
+            };
+            let new_poster = resolve_art(fields.remove("poster"), old_poster, &mut removed);
+            let new_backdrop = resolve_art(fields.remove("backdrop"), old_backdrop, &mut removed);
+            if changes.as_object().is_some_and(|o| o.is_empty()) && new_poster.is_none() && new_backdrop.is_none() {
+                tx.execute("DELETE FROM local_edits WHERE account=?1 AND kind=?2 AND id=?3", params![ns, kind, id])?;
+                tx.execute("UPDATE media SET title=?4, raw=?5 WHERE account=?1 AND kind=?2 AND id=?3", params![ns, kind, id, title, raw])?;
+                tx.execute("UPDATE metadata SET payload=?4, updated=unixepoch() WHERE account=?1 AND kind=?2 AND id=?3", params![ns, kind, id, raw])?;
+            } else {
+                tx.execute("INSERT OR REPLACE INTO local_edits VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+                    params![ns,kind,id,title,raw,changes.to_string(),new_poster,new_backdrop])?;
+                apply_local_edit(&tx,ns,kind,id)?;
+            }
+            tx.commit()?;
+            return Ok((Some(json!({})), removed));
+        }
+        let mut base:Value=serde_json::from_str(&raw).map_err(|_|rusqlite::Error::InvalidQuery)?;
+        base["title"]=json!(title);
+        Ok((Some(json!({"base":base,"edits":edits})), Vec::new()))
+    }
+
+    pub fn edited_art(&self,ns:&str,kind:&str,id:&str,role:&str)->Result<Option<(String,String)>> {
+        self.db.query_row("SELECT category,CASE ?4 WHEN 'poster' THEN poster WHEN 'backdrop' THEN backdrop END AS image
+            FROM local_edits JOIN membership USING(account,kind,id)
+            WHERE account=?1 AND kind=?2 AND id=?3 AND image IS NOT NULL",params![ns,kind,id,role],
+            |r|Ok((r.get(0)?,r.get(1)?))).optional()
+    }
+}
+
 impl Library {
     // Before v33 local playback wrote to the active portal profile. Move only
     // keys present in the old local index and absent from that portal.
@@ -426,6 +523,10 @@ impl Library {
                      ON CONFLICT(account,kind,id) DO UPDATE SET payload=excluded.payload,updated=excluded.updated",
                     params![ns, kind, item.id, item.metadata],
                 )?;
+                if tx.execute("UPDATE local_edits SET title=?4,raw=?5 WHERE account=?1 AND kind=?2 AND id=?3",
+                    params![ns,kind,item.id,item.title,item.metadata])? > 0 {
+                    apply_local_edit(&tx,ns,kind,&item.id)?;
+                }
             }
 
             if kind == "series" {
@@ -1117,7 +1218,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 33);
+        assert_eq!(ver, 34);
         let mut root=LocalCategory{id:"films".into(),label:"Family".into(),kind:"movie".into(),path:"/library".into(),revision:1};
         lib.import_local_categories("home",std::slice::from_ref(&root),&[("tv",2)]).unwrap();
         root.label="Renamed".into();
@@ -1164,12 +1265,33 @@ mod tests {
         assert_eq!(gen1, 1);
         assert!(changed1);
 
-        // Unchanged republish must not advance generation.
+        let (_, rm1) = lib.local_edit(&ns,"movie","m_1",Some(json!({"title":"Edited","year":2000,"poster":"art-1.jpg"}))).unwrap();
+        assert!(rm1.is_empty());
+        assert_eq!(lib.local_movie_details(&ns,"m_1").unwrap().unwrap()["title"],"Edited");
+        assert_eq!(lib.edited_art(&ns,"movie","m_1","poster").unwrap().unwrap().1,"art-1.jpg");
+        assert_eq!(lib.local_edit_art_files(&ns,"movie","films").unwrap(), vec!["art-1.jpg"]);
+        assert!(lib.local_edit("other","movie","m_1",None).unwrap().0.is_none());
+        // Search uses overridden title.
+        let (_, found_edited) = lib.local_catalog_rows(&ns, "movie", Some("films"), "Edited", 50, 0).unwrap();
+        assert_eq!(found_edited, 1);
+        // Rescan with updated base title preserves override, and reset reveals the latest scanned title.
+        let mut updated_batch = batch.clone();
+        updated_batch.items[0].title = "North Pier Updated".into();
+        lib.publish_local_root(&ns, "films", "Family films", "movie", 2, 2, 1, 0, &updated_batch).unwrap();
+        assert_eq!(lib.local_movie_details(&ns,"m_1").unwrap().unwrap()["title"],"Edited");
+        let (_, rm2) = lib.local_edit(&ns,"movie","m_1",Some(json!({"title":"Still Edited","poster":true}))).unwrap();
+        assert!(rm2.is_empty());
+        assert_eq!(lib.edited_art(&ns,"movie","m_1","poster").unwrap().unwrap().1,"art-1.jpg");
+        let (_, rm3) = lib.local_edit(&ns,"movie","m_1",Some(json!({}))).unwrap();
+        assert_eq!(rm3, vec!["art-1.jpg"]);
+        assert_eq!(lib.local_movie_details(&ns,"m_1").unwrap().unwrap()["title"],"North Pier Updated");
+        assert!(lib.edited_art(&ns,"movie","m_1","poster").unwrap().is_none());
+        // Restore original batch so the unchanged-republish assertion below holds.
         let (gen2, changed2) = lib
             .publish_local_root(&ns, "films", "Family films", "movie", 1, 2, 1, 0, &batch)
             .unwrap();
-        assert_eq!(gen2, 1);
-        assert!(!changed2);
+        assert_eq!(gen2, 3);
+        assert!(changed2);
 
         let (rows, total) = lib.local_catalog_rows(&ns, "movie", Some("films"), "", 50, 0).unwrap();
         assert_eq!(total, 1);

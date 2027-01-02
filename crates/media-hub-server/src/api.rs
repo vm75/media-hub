@@ -79,6 +79,9 @@ pub fn router(app: Shared) -> Router {
             get(crate::local_library::roots).post(crate::local_library::save),
         )
         .route("/api/v1/local-library/folders",get(crate::local_library::folders))
+        .route("/api/v1/local-library/details/{kind}/{id}",
+            get(crate::local_library::read_details).put(crate::local_library::save_details)
+                .layer(axum::extract::DefaultBodyLimit::max(6 * 1024 * 1024)))
         .route("/api/v1/local-library/access",get(crate::local_library::access).put(crate::local_library::set_access))
         .route("/api/v1/local-library/roots/{id}",put(crate::local_library::edit).delete(crate::local_library::remove),
         )
@@ -2624,7 +2627,11 @@ async fn history(
             };
             let mut item=entry_with_extras(&app,row.entry,&artwork_base,&portal,progress,None);
             if Some(profile)==local{item["source"]=json!("local");}
-            rows.push(json!({"item": item, "episode": row.episode,
+            let season_number = match &row.episode {
+                Some(e) => db.season_number(profile,&e.0,&e.1)?,
+                None => None,
+            };
+            rows.push(json!({"item": item, "episode": row.episode, "season_number":season_number,
                 "catalog_id": catalog_id, "episode_title": episode_title, "last_played": row.last_played}));
             if rows.len() == (if paged { 51 } else { 50 }) { break; }
         }

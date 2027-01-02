@@ -14,11 +14,15 @@ use axum::{
 use media_hub_core::artwork::ArtworkCache;
 use reqwest::Url;
 use serde::Deserialize;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub struct ArtworkRelay {
     portal: ArtworkCache,
     public: ArtworkCache,
+    local_dir: PathBuf,
 }
 
 impl ArtworkRelay {
@@ -54,7 +58,41 @@ impl ArtworkRelay {
                 128 * 1024 * 1024,
                 public,
             ),
+            local_dir: root.join("local-artwork"),
         })
+    }
+
+    pub(crate) fn save_local(&self, bytes: &[u8], mime: &str) -> std::io::Result<String> {
+        let ext = match mime {
+            "image/png" => "png",
+            "image/webp" => "webp",
+            _ => "jpg",
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("{nanos:x}-{seq:x}.{ext}");
+        std::fs::create_dir_all(&self.local_dir)?;
+        std::fs::write(self.local_dir.join(&name), bytes)?;
+        Ok(name)
+    }
+
+    pub(crate) fn read_local(&self, name: &str) -> Option<(Vec<u8>, &'static str)> {
+        if name.contains(['/', '\\']) || name.starts_with('.') {
+            return None;
+        }
+        let bytes = std::fs::read(self.local_dir.join(name)).ok()?;
+        let mime = media_hub_core::local_library::artwork_mime(&bytes)?;
+        Some((bytes, mime))
+    }
+
+    pub(crate) fn remove_local(&self, name: &str) {
+        if !name.is_empty() && !name.contains(['/', '\\']) && !name.starts_with('.') {
+            let _ = std::fs::remove_file(self.local_dir.join(name));
+        }
     }
 
     async fn load(&self, url: &Url, origins: &[Url]) -> Result<Response> {
@@ -140,14 +178,21 @@ pub async fn get(
         let found = app
             .reads
             .run(move |db| {
-                let Some(pair)=db.local_artwork_file(&ns,&kind,&id,&role)? else{return Ok::<_,rusqlite::Error>(None)};
                 let parent_kind=if kind=="movie"{"movie"}else{"series"};
+                if let Some((root,image))=db.edited_art(&ns,&kind,&id,&role)? {
+                    if !db.cached_categories(profile,parent_kind)?.iter().any(|r|r.id==root&&!r.hidden){return Ok(None)}
+                    return Ok(Some((root,String::new(),Some(image))));
+                }
+                let Some(pair)=db.local_artwork_file(&ns,&kind,&id,&role)? else{return Ok::<_,rusqlite::Error>(None)};
                 if !db.cached_categories(profile,parent_kind)?.iter().any(|r|r.id==pair.0&&!r.hidden){return Ok(None)}
-                Ok(Some(pair))
+                Ok(Some((pair.0,pair.1,None)))
             })
             .await
             .map_err(|_| Error::internal())?
             .ok_or_else(Error::missing)?;
+        let (bytes,mime) = if let Some(image)=found.2 {
+            app.artwork.read_local(&image).ok_or_else(Error::missing)?
+        } else {
         let root_path = app
             .local_libraries.read().unwrap()
             .get(&grant.account)
@@ -155,15 +200,16 @@ pub async fn get(
             .map(|r| r.path.clone())
             .ok_or_else(Error::missing)?;
         let rel = found.1;
-        let (bytes, mime) = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             media_hub_core::local_library::read_artwork(&root_path, &rel)
         })
         .await
         .map_err(|_| Error::internal())?
-        .map_err(|_| Error::missing())?;
+        .map_err(|_| Error::missing())?
+        };
         return Ok(Response::builder()
             .header(header::CONTENT_TYPE, mime)
-            .header(header::CACHE_CONTROL, "private, max-age=300")
+            .header(header::CACHE_CONTROL, "private, no-cache")
             .header(header::VARY, "Authorization, X-Profile-ID")
             .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
             .body(Body::from(bytes))

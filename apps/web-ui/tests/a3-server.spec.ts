@@ -50,6 +50,7 @@ test.beforeEach(async ({ page }) => {
     // Playwright does not guarantee the order of multiple addInitScript callbacks.
     const historyEpisode = (second = false) => ({ item: { ...series, kind: 'episode', title: second ? 'Following test episode' : 'Next test episode', id: second ? 'episode-watch-id-2' : 'episode-watch-id' },
       episode: ['show', 'season/1', second ? 'episode/2' : 'episode/1', localStorage.getItem('test-watch-next-number')], catalog_id: 's1',
+      season_number: localStorage.getItem('test-watch-next-number') ? '0' : undefined,
       episode_title: localStorage.getItem('test-watch-next-preview') ?? undefined });
     w.a3Test = { requests, commands, holdRemote() { holdRemote = true; }, failYouTube(value: boolean) { ytFail = value; }, connectYouTube(tracked = true) { ytConnected = true; ytChannelTracked = tracked; },
       requireYouTubeReauthorization() { ytReauthorizationRequired = true; }, useHttp() { mediaScheme = 'http'; }, emit(generation: number, patch: Partial<PlayerState>) {
@@ -809,7 +810,7 @@ test('player arrows navigate without cycling and episode buttons and media keys 
   await emitLoaded(1);
   const heading = page.locator('.overlay-header h1');
   await expect(heading).toContainText('Authorized test series');
-  await expect(heading).toContainText('S1 E2 · Episode two');
+  await expect(heading).toContainText('S01E02 · Episode two');
   await expect(backButton).toHaveAttribute('tabindex', '-1');
   await expect(pause).toBeFocused();
 
@@ -819,11 +820,11 @@ test('player arrows navigate without cycling and episode buttons and media keys 
   await expect(seek).toBeFocused();
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
-  await expect(heading).toContainText('S1 E2 · Episode two');
+  await expect(heading).toContainText('S01E02 · Episode two');
   expect((await commands()).filter(c => c.type === 'load')).toHaveLength(2);
   await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackPrevious'));
   await emitLoaded(2);
-  await expect(heading).toContainText('S1 E1 · Episode one');
+  await expect(heading).toContainText('S01E01 · Episode one');
   await expect(pause).toBeFocused();
 
   await expect(page.getByRole('button', { name: 'Previous episode' })).toBeVisible();
@@ -834,7 +835,7 @@ test('player arrows navigate without cycling and episode buttons and media keys 
   await page.keyboard.press('ArrowUp');
   await expect(seek).toBeFocused();
   await page.keyboard.press('ArrowUp');
-  await expect(heading).toContainText('S1 E1 · Episode one');
+  await expect(heading).toContainText('S01E01 · Episode one');
   expect((await commands()).filter(c => c.type === 'load')).toHaveLength(3);
 
   // Jumps across seasons and clamps at last episode.
@@ -842,14 +843,14 @@ test('player arrows navigate without cycling and episode buttons and media keys 
   await expect(pause).toBeFocused();
   await page.evaluate(() => window.mediaHubRemoteKey?.('MediaTrackNext'));
   await emitLoaded(3);
-  await expect(heading).toContainText('S1 E2 · Episode two');
+  await expect(heading).toContainText('S01E02 · Episode two');
   await page.keyboard.press('ArrowRight');
   await expect(page.getByRole('button', { name: 'Next episode' })).toBeFocused();
   await page.keyboard.press('Enter');
   await emitLoaded(4);
-  await expect(heading).toContainText('S2 E1 · Season two premiere');
+  await expect(heading).toContainText('S02E01 · Season two premiere');
   await page.getByRole('button', { name: 'Next episode' }).click();
-  await expect(heading).toContainText('S2 E1 · Season two premiere');
+  await expect(heading).toContainText('S02E01 · Season two premiere');
   expect((await commands()).filter(c => c.type === 'load')).toHaveLength(5);
 
   // Back returns directly to series details, skipping cycled episodes.
@@ -865,7 +866,7 @@ test('player arrows navigate without cycling and episode buttons and media keys 
   await page.getByRole('button', { name: 'Next episode' }).click();
   await emitLoaded(6);
   await expect(heading).toContainText('Authorized test series');
-  await expect(heading).toContainText('S1 E2 · Episode two');
+  await expect(heading).toContainText('S01E02 · Episode two');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('heading', { name: 'Home', exact: true })).toBeVisible();
   await expect(nextCard).toBeFocused();
@@ -1002,7 +1003,7 @@ for (const [description, number, expected] of [
   ['Episode 12. 45 min|A mystery unfolds.', '', ['Episode 12. 45 min', 'A mystery unfolds.']],
   ['Episode 12. 45 min||', '', ['Episode 12. 45 min']],
   ['Episode 12. 45 min', '', ['Episode 12. 45 min']],
-  ['', '12', ['Episode 12']],
+  ['', '12', ['S00E12']],
 ] as const) {
   test(`Watch Next preview displays only available fields: ${description || 'episode number fallback'}`, async ({page}) => {
     await page.addInitScript(({description, number}) => {

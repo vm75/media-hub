@@ -45,6 +45,13 @@ private const val PAGE = "$ORIGIN/assets/ui/index.html"
 
 @UnstableApi
 class TvActivity : ComponentActivity() {
+    private var imageCallback: android.webkit.ValueCallback<Array<android.net.Uri>>? = null
+    private val chooseImage = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val callback = imageCallback
+        imageCallback = null
+        callback?.onReceiveValue(uri?.takeIf { it.scheme == "content" }?.let { arrayOf(it) })
+    }
+
     private val updates = TvUpdates(this)
     private val remote by lazy { RemoteHost(this) }
     private var web: WebView? = null
@@ -100,6 +107,20 @@ class TvActivity : ComponentActivity() {
             // Size the reference 1440px canvas against the actual TV viewport.
             settings.useWideViewPort = true
             settings.loadWithOverviewMode = true
+            webChromeClient = object : android.webkit.WebChromeClient() {
+                override fun onShowFileChooser(view: WebView, callback: android.webkit.ValueCallback<Array<android.net.Uri>>, params: FileChooserParams): Boolean {
+                    if (view !== web || imageCallback != null) return false
+                    imageCallback = callback
+                    try {
+                        chooseImage.launch(arrayOf("image/jpeg", "image/png", "image/webp"))
+                    } catch (_: android.content.ActivityNotFoundException) {
+                        imageCallback = null
+                        callback.onReceiveValue(null)
+                        Toast.makeText(this@TvActivity, "No image picker available", Toast.LENGTH_SHORT).show()
+                    }
+                    return true
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                     !request.isForMainFrame || request.url.buildUpon().fragment(null).build().toString() != PAGE
@@ -144,8 +165,14 @@ class TvActivity : ComponentActivity() {
                 if (sender === web && mainFrame && source.host == DOMAIN && source.scheme == "https" &&
                     message.type == WebMessageCompat.TYPE_STRING) {
                     val raw = message.data
-                    if (raw != null && raw.length <= 8192) {
-                        try { server.receive(JSONObject(raw), reply) } catch (_: JSONException) { }
+                    if (raw != null && raw.length <= 6 * 1024 * 1024) {
+                        try {
+                            val command = JSONObject(raw)
+                            if (raw.length <= 8192 || (command.optString("method") == "PUT" &&
+                                    command.optString("path").startsWith("/api/v1/local-library/details/"))) {
+                                server.receive(command, reply)
+                            }
+                        } catch (_: JSONException) { }
                     }
                 }
             }
@@ -205,6 +232,8 @@ class TvActivity : ComponentActivity() {
     }
 
     private fun destroyWebView() {
+        imageCallback?.onReceiveValue(null)
+        imageCallback = null
         val view = web ?: return
         web = null
         handlingBack = false

@@ -708,6 +708,18 @@ function Connected({ bridge, grant, chooseGrant, signInAgain, profileId, chooseP
     const selection = current.selection;
     cyclingEpisode.current = true;
     try {
+      if (selection.source === 'local') {
+        const details = await api.localDetails('series',selection.id);
+        if (routeRef.current !== current) return;
+        const episodes = details.seasons?.flatMap(s=>s.episodes.map(e=>({e,number:s.number}))) ?? [];
+        const index = episodes.findIndex(({e})=>e.id===selection.episode && e.season===selection.season);
+        const target = episodes[index+direction];
+        if(index<0 || !target)return;
+        replaceRoute({...current,item:{...current.item,title:details.title},
+          selection:{kind:'series',source:'local',id:selection.id,season:target.e.season,episode:target.e.id},
+          episode:episodeHeading(target.number,target.e.episode_start??target.e.number,target.e.title)});
+        return;
+      }
       const [series, show] = await Promise.all([
         api.series(selection.id),
         current.item.kind === 'series' ? Promise.resolve(current.item) : api.watch('series', selection.id).catch(() => undefined),
@@ -1092,9 +1104,19 @@ function ServerHome({ bridge, grant, completion, openYouTube, ...actions }: Acti
 }
 
 // Prefer the standalone episode title so separators in the series name are harmless.
+function episodeHeading(season?:string|number|null, episode?:string|number|null, title='') {
+  const part = (prefix:string,n?:string|number|null) => /^\d+$/.test(String(n)) ? prefix+String(n).padStart(2,'0') : '';
+  const code = part('S',season)+part('E',episode);
+  if (!code) return title;
+  const rest = !part('E',episode) ? title : title.replace(/^(?:S\d+\s*E\d+|(?:Episode|Ep\.?|E)\s*\d+)\b[.\s·:-]*/i,'');
+  return rest ? code+' · '+rest : code;
+}
+
 function homeEpisodeInfo(row: HistoryRow): EpisodePreview | undefined {
   if (row.item.kind !== 'episode') return undefined;
-  return episodeInfo(row.episode_title ?? row.item.title.split(' · ').slice(1).join(' · '), row.episode?.[3]?.trim());
+  const info = episodeInfo(row.episode_title ?? row.item.title.split(' · ').slice(1).join(' · '), row.episode?.[3]?.trim());
+  if(info) info.label=episodeHeading(row.season_number,row.episode?.[3],info.label);
+  return info;
 }
 
 function episodeInfo(raw: string, number?: string): EpisodePreview | undefined {
@@ -1116,7 +1138,7 @@ function homeCardCaption(view: 'live' | 'resume' | 'next', row: HistoryRow): str
   if (view === 'resume') {
     const pct = item.progress != null && item.progress > 0 && item.progress < 1 ? `${Math.round(item.progress * 100)}%` : undefined;
     if (item.kind === 'episode') {
-      const epPart = episode?.[3] ? `E${episode[3]}` : item.title.includes(' · ') ? item.title.split(' · ').slice(1).join(' · ') : 'Episode';
+      const epPart = episodeHeading(row.season_number,episode?.[3]) || (item.title.includes(' · ') ? item.title.split(' · ').slice(1).join(' · ') : 'Episode');
       return pct ? `${epPart} · ${pct}` : item.position > 0 ? `${epPart} · ${clock(item.position)}` : epPart;
     }
     if (item.kind === 'movie') {
@@ -1192,7 +1214,11 @@ function HomeShelf({ api, grantId, revisions, result, onHide, retry, refreshTopi
           if (row.item.kind === 'episode' && row.episode) {
             const [, season, episode] = row.episode;
             if (!row.catalog_id) { notice('Series is not available in the visible catalog'); return; }
-            play(row.item, { kind: 'series', id: row.catalog_id, season, episode });
+            play(
+              { ...row.item, title: row.item.title.split(' · ')[0] },
+              { kind: 'series', id: row.catalog_id, season, episode, ...(row.item.source === 'local' ? { source: 'local' as const } : {}) },
+              homeEpisodeInfo(row)?.label
+            );
           } else if (row.item.kind === 'live' || (view === 'resume' && row.item.kind === 'movie')) play(row.item);
           else open(row.item);
         }} />)
@@ -2528,10 +2554,10 @@ function groupSeriesSeasons(episodes: Series['episodes']) {
   return seasons;
 }
 
-function formatEpisodeLabel(seasons: Map<string, Series['episodes']>, episode: { season: string; id: string; title: string; season_order?: number; episode_order?: number }) {
-  const seasonIndex = (episode.season_order ?? [...seasons.keys()].indexOf(episode.season)) + 1;
-  const episodeIndex = (episode.episode_order ?? (seasons.get(episode.season) ?? []).findIndex(entry => entry.id === episode.id)) + 1;
-  return `S${seasonIndex} E${episodeIndex} · ${episode.title}`;
+function formatEpisodeLabel(seasons: Map<string, Series['episodes']>, episode: { season: string; id: string; title: string; season_order?: number; episode_order?: number; season_number?: string | number | null; episode_number?: string | number | null }) {
+  const seasonIndex = episode.season_number ?? ((episode.season_order ?? [...seasons.keys()].indexOf(episode.season)) + 1);
+  const episodeIndex = episode.episode_number ?? ((episode.episode_order ?? (seasons.get(episode.season) ?? []).findIndex(entry => entry.id === episode.id)) + 1);
+  return episodeHeading(seasonIndex, episodeIndex, episode.title);
 }
 
 type Episode = Series['episodes'][number];
@@ -2648,10 +2674,74 @@ function CatalogTitleMenu({ item, grantId, api, revisions, transfers, play, favo
     ]} />;
 }
 
+function LocalEditor({api,kind,id,close,saved}:{api:ServerApi;kind:string;id:string;close:()=>void;saved:()=>void}) {
+  const [revision,reload]=useState(0);
+  const result=useLoad('edit-'+id,revision,()=>api.localEdits(kind,id));
+  const [draft,setDraft]=useState<Record<string,unknown>>({});
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const cancel=()=>{if(!busy)close();};
+  useBackLayer(true,cancel);
+  const edits={...result.value?.edits,...draft};
+  const set=(key:string,value:unknown)=>setDraft(prev=>({...prev,[key]:value}));
+  async function save(){
+    setBusy(true);
+    try {
+      const body=Object.fromEntries(Object.entries(edits).filter(([,v])=>v!=null && v!==false && v!==''));
+      if(typeof body.genres==='string')body.genres=body.genres.split(',').map(g=>g.trim()).filter(Boolean);
+      if(body.year!=null)body.year=Number(body.year);
+      await api.saveLocalEdits(kind,id,body);
+      saved();
+    } catch(e){setError(errorText(e));setBusy(false);}
+  }
+  function upload(key:string,file?:File){
+    if(!file)return;
+    if(file.size>2097152 || !['image/png','image/jpeg','image/webp'].includes(file.type)){
+      setError('Choose a JPEG, PNG or WebP up to 2 MiB.');return;
+    }
+    const reader=new FileReader();
+    setBusy(true);
+    reader.onload=()=>{set(key,reader.result);setError('');};
+    reader.onerror=()=>setError('Cannot read image.');
+    reader.onloadend=()=>setBusy(false);
+    reader.readAsDataURL(file);
+  }
+  return <Dialog title="Edit details" className="local-library-dialog" close={cancel}>
+    <Status result={result} retry={()=>reload(n=>n+1)}/>
+    {result.value && <div className="metadata-fields">
+      {['title','year','plot','genres','poster','backdrop'].map(key=>{
+        const isArt=key==='poster'||key==='backdrop';
+        const label=key==='plot'?'Synopsis':key[0].toUpperCase()+key.slice(1);
+        const fieldId=`metadata-field-${key}`;
+        const edited=edits[key];
+        const hasEdit=isArt ? (edited===true || typeof edited==='string') : edited!=null;
+        const value=isArt ? edited : (edited??result.value?.base[key]??'');
+        const props={id:fieldId,value:Array.isArray(value)?value.join(', '):String(value),onChange:(e:{target:{value:string}})=>set(key,e.target.value)};
+        return <div className="metadata-field" key={key}>
+          <div className="metadata-field-head">
+            <label htmlFor={fieldId} className="editor-field-label">{label}</label>
+            <Button className="metadata-reset" aria-label={`Reset ${label}`} disabled={busy||!hasEdit} onClick={()=>set(key,null)}>Reset</Button>
+          </div>
+          {isArt?<>
+            {typeof value==='string' && value.startsWith('data:') && <img className="metadata-preview" src={value} alt={label+' preview'}/>}
+            {value===true && <span className="muted metadata-saved-note">Custom {key} saved</span>}
+            <input id={fieldId} type="file" accept="image/png,image/jpeg,image/webp" disabled={busy} onChange={e=>upload(key,e.target.files?.[0])}/>
+          </>:key==='plot'?<textarea rows={3} {...props}/>:<input {...props} type={key==='year'?'number':'text'}/>}
+        </div>;
+      })}
+    </div>}
+    {error && <p role="alert">{error}</p>}
+    <footer><Button disabled={busy} onClick={cancel}>Cancel</Button><Button primary disabled={busy||!result.value} onClick={save}>Save</Button></footer>
+  </Dialog>;
+}
+
 function LocalTitleDetails({api,grantId,item,play,favorite,back,revisions,retry,refreshTopic,notice,episodeOrderKey}:Actions & {item:ServerItem;episodeOrderKey:string}){
   const isFavorite=useFavoriteState();
   const kind=item.kind==='movie'?'movie':'series';
-  const result=useLoad('local-details-'+item.id,revisions.series,()=>api.localDetails(kind,item.id));
+  const manager=useLoad('edit-capability',revisions.catalog,()=>api.capabilities());
+  const [editing,setEditing]=useState(false);
+  const [saved,setSaved]=useState(0);
+  const result=useLoad('local-details-'+item.id,revisions.series+revisions.catalog+saved,()=>api.localDetails(kind,item.id));
   const title=result.value;
   const [busy,setBusy]=useState(false);
   const busyRef=useRef(false);
@@ -2701,10 +2791,10 @@ function LocalTitleDetails({api,grantId,item,play,favorite,back,revisions,retry,
   }
   function start(selection:Selection,versions:ServerItem['versions'],label?:string){
     if(versions&&versions.length>1){setChoice({selection,versions,label});return;}
-    play(item,selection,label);
+    play(current,selection,label);
   }
   function playEpisode(e:LocalEpisode){
-    start({kind:'series',id:item.id,season:e.season,episode:e.id,source:'local'},e.versions,e.title);
+    start({kind:'series',id:item.id,season:e.season,episode:e.id,source:'local'},e.versions,episodeHeading(seasons.find(s=>s.id===e.season)?.number,e.episode_start??e.number,e.title));
   }
   function playPrimary(){
     if(!available)return;
@@ -2739,14 +2829,17 @@ function LocalTitleDetails({api,grantId,item,play,favorite,back,revisions,retry,
     setShowTitleInfo(true);
   }}>
     <Heading title={displayTitle} back={back}/>
+    {editing && <LocalEditor api={api} kind={kind} id={item.id} close={()=>setEditing(false)}
+      saved={()=>{setEditing(false);setSaved(n=>n+1);retry();}}/>}
     <section data-tv-color-scope className={'detail-hero '+(kind==='movie'?'movie-hero':'')}>
-      <Artwork item={presentation}/>
+      <Artwork key={saved+revisions.catalog} item={presentation}/>
       <div>
         <h2>{displayTitle}</h2>
         <p className="muted">{[year,totals,!available?'Offline':undefined,presentation.meta].filter(Boolean).join(' · ')}</p>
         <div className="actions detail-actions">
           <IconButton autoFocus data-focus-id="detail-play" className="detail-icon-action" label={playLabel}
             aria-disabled={!available||(kind==='series'&&!nextEpisode)} onClick={playPrimary}><Play fill="currentColor"/></IconButton>
+          {manager.value?.local_categories===true && <IconButton data-focus-id="detail-edit" className="detail-icon-action" label="Edit details" onClick={()=>setEditing(true)}><Edit3/></IconButton>}
           <IconButton data-tv-color="yellow" data-focus-id="detail-favorite" className={`favorite detail-icon-action ${highlighted?'is-favorite':''}`}
             label={highlighted?`Remove ${displayTitle} from favourites`:`Add ${displayTitle} to favourites`} aria-pressed={highlighted}
             onClick={()=>favorite(current)}><Heart fill={highlighted?'currentColor':'none'}/></IconButton>

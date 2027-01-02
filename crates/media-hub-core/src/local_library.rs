@@ -793,6 +793,34 @@ fn parse_season_dir(name: &str) -> Option<u32> {
 /// Parses `SxxEyy`, `SxxEyy-Ezz`, `SxxEyyEzz`, `SxxEyy-zz` (case-insensitive).
 /// Returns `Ok(Some((season, ep_start, ep_end, title_and_version)))`, `Ok(None)` if not matched,
 /// or `Err(())` for a conflicting range (e.g. `S01E03-E01` or `S01E01-S02E02`).
+fn natural_filename(left: &str, right: &str) -> std::cmp::Ordering {
+    let (mut a, mut b) = (left.as_bytes(), right.as_bytes());
+    while let (Some(x), Some(y)) = (a.first(), b.first()) {
+        if x.is_ascii_digit() && y.is_ascii_digit() {
+            let digits = |s: &[u8]| s.iter().take_while(|c| c.is_ascii_digit()).count();
+            fn trim_zeros(s: &[u8]) -> &[u8] {
+                let i = s.iter().position(|&c| c != b'0').unwrap_or(s.len());
+                &s[i..]
+            }
+            let (n, m) = (digits(a), digits(b));
+            let (da, db) = (trim_zeros(&a[..n]), trim_zeros(&b[..m]));
+            let order = da.len().cmp(&db.len()).then_with(|| da.cmp(db));
+            if !order.is_eq() {
+                return order;
+            }
+            a = &a[n..];
+            b = &b[m..];
+        } else {
+            if x != y {
+                return x.cmp(y);
+            }
+            a = &a[1..];
+            b = &b[1..];
+        }
+    }
+    a.len().cmp(&b.len()).then_with(|| left.cmp(right))
+}
+
 fn parse_episode_stem(stem: &str) -> Result<Option<(u32, u32, u32, String)>, ()> {
     let bytes = stem.as_bytes();
     for i in 0..bytes.len() {
@@ -1513,7 +1541,13 @@ fn discover_season_folder(
     let mut grouped: BTreeMap<(u32, u32), DiscoveredEpisode> = BTreeMap::new();
     let mut synthetic_special = 10_000u32;
 
-    for (_name, stem, rel, mime) in video_files {
+    let parse = |stem: &str| {
+        if stem.starts_with(['E','e']) && stem.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+            parse_episode_stem(&format!("S{season_num}{stem}"))
+        } else { parse_episode_stem(stem) }
+    };
+    let mut files = Vec::new();
+    for (name, stem, rel, mime) in video_files {
         out.examined += 1;
         if out.examined > max_entries {
             return Err("Library exceeds entry limit".into());
@@ -1525,9 +1559,15 @@ fn discover_season_folder(
             out.skipped += 1;
             continue;
         }
-        let (ep_start, ep_end, raw_title) = match if stem.starts_with(['E','e']) && stem.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
-            parse_episode_stem(&format!("S{season_num}{stem}"))
-        } else { parse_episode_stem(&stem) } {
+        let parsed = parse(&stem);
+        files.push((name, stem, rel, mime, parsed));
+    }
+    // Process numbered ranges first so inferred episodes never split a range.
+    files.sort_by(|a,b| a.4.as_ref().is_ok_and(Option::is_none).cmp(&b.4.as_ref().is_ok_and(Option::is_none))
+        .then_with(|| natural_filename(&a.0,&b.0)));
+    let mut inferred = 1;
+    for (_, stem, rel, mime, parsed) in files {
+        let (ep_start, ep_end, raw_title) = match parsed {
             Ok(Some((s_file, start, end, rest))) => {
                 if s_file != season_num {
                     out.skipped += 1;
@@ -1540,7 +1580,16 @@ fn discover_season_folder(
                 synthetic_special += 1;
                 (num, num, stem.clone())
             }
-            Ok(None) | Err(()) => {
+            Ok(None) => {
+                while let Some((&(start,end),_)) = grouped.range((inferred,0)..).next() {
+                    if start != inferred { break; }
+                    inferred = end.checked_add(1).ok_or("Episode number overflow")?;
+                }
+                let n = inferred;
+                inferred = inferred.checked_add(1).ok_or("Episode number overflow")?;
+                (n,n,stem.clone())
+            }
+            Err(()) => {
                 out.skipped += 1;
                 continue;
             }
@@ -1743,6 +1792,71 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         root
+    }
+
+    #[test]
+    fn local_library_infers_gaps() {
+        let root = temp_dir("inferred");
+        let dir = root.join("Show/Season 01");
+        fs::create_dir_all(&dir).unwrap();
+        for file in [
+            "Part 10.mkv",
+            "Part 2.mkv",
+            "Part 002.mkv",
+            "S01E02-E03 - 1080p.mkv",
+            "S01E02-E03 - 720p.mkv",
+            "E05 - Explicit.mkv",
+            "S02E01 - Wrong Season.mkv",
+            "S01E04-E02 - Bad Range.mkv",
+            "Part 1-sample.mkv",
+        ] {
+            fs::write(dir.join(file), b"video").unwrap();
+        }
+        fs::write(
+            dir.join("Part 2.nfo"),
+            "<episodedetails><title>Custom Two</title></episodedetails>",
+        )
+        .unwrap();
+        fs::write(dir.join("Part 2-thumb.jpg"), b"img").unwrap();
+
+        let scan1 = discover(&root, "series", None, 100).unwrap();
+        let scan2 = discover(&root, "series", None, 100).unwrap();
+        let episodes = &scan1.shows[0].seasons[0].episodes;
+        let eps2 = &scan2.shows[0].seasons[0].episodes;
+        assert_eq!(
+            episodes.iter().map(|e| e.episode_start).collect::<Vec<_>>(),
+            vec![1, 2, 4, 5, 6]
+        );
+        assert_eq!(
+            eps2.iter().map(|e| (e.episode_start, e.title.as_str())).collect::<Vec<_>>(),
+            episodes.iter().map(|e| (e.episode_start, e.title.as_str())).collect::<Vec<_>>()
+        );
+        assert_eq!(episodes[0].title, "Part 002");
+        assert_eq!(episodes[1].versions.len(), 2);
+        assert_eq!(episodes[2].title, "Custom Two");
+        assert!(episodes[2].art.thumb.is_some());
+        assert_eq!(episodes[3].title, "Explicit");
+        assert_eq!(episodes[4].title, "Part 10");
+        assert!(scan1.skipped >= 2);
+    }
+
+    #[test]
+    fn local_library_infers_unnumbered_season_natural_order() {
+        let root = temp_dir("inferred_unnumbered");
+        let dir = root.join("Anthology/Season 01");
+        fs::create_dir_all(&dir).unwrap();
+        for file in ["Part 10.mkv", "Part 2.mkv", "Part 1.mkv"] {
+            fs::write(dir.join(file), b"video").unwrap();
+        }
+        let scan = discover(&root, "series", None, 100).unwrap();
+        let episodes = &scan.shows[0].seasons[0].episodes;
+        assert_eq!(
+            episodes
+                .iter()
+                .map(|e| (e.episode_start, e.title.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(1, "Part 1"), (2, "Part 2"), (3, "Part 10")]
+        );
     }
 
     #[test]

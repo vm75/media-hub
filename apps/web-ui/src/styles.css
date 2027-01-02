@@ -1373,3 +1373,15 @@ html.tv .catchup-channel-rows::-webkit-scrollbar { display:none; }
   .youtube-choices > .button { flex: none; }
   .youtube-tabs > .library-selector { min-height: 38px; padding: 6px 10px; font-size: 14px; }
 }
+
+.metadata-fields { display:grid; gap:14px; max-height:58dvh; overflow:auto; padding:2px 4px 2px 2px; scrollbar-width:thin; }
+.metadata-field { display:grid; gap:6px; }
+.metadata-field-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.local-library-dialog .metadata-field-head .editor-field-label { margin-bottom:0; }
+.metadata-reset { min-height:28px; padding:4px 10px; font-size:13px; }
+.metadata-fields input, .metadata-fields textarea { width:100%; min-width:0; box-sizing:border-box; padding:9px 11px; font:inherit; color:inherit; background:#171c26; border:1px solid var(--line); border-radius:6px; }
+.metadata-fields textarea { resize:vertical; }
+.metadata-fields input[type="file"] { padding:7px 9px; font-size:13px; color:var(--muted); }
+.metadata-fields input[type="file"]::file-selector-button { margin-right:10px; padding:4px 10px; font:inherit; font-size:13px; color:var(--text); background:#232a36; border:1px solid var(--line); border-radius:4px; cursor:pointer; }
+.metadata-preview { max-height:110px; max-width:100%; width:auto; border-radius:6px; border:1px solid var(--line); object-fit:cover; }
+.metadata-saved-note { font-size:13px; }
