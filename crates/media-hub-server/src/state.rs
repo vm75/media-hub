@@ -321,7 +321,14 @@ impl App {
         for (account,(key,_,_,_,_,_,roots)) in &accounts {
             library.migrate_local_playback(account,key).map_err(|_|"Cannot migrate local playback")?;
             let defs=roots.iter().map(|r|media_hub_library::LocalCategory{id:r.id.clone(),label:r.label.clone(),kind:r.kind.clone(),path:r.path.clone(),revision:1}).collect::<Vec<_>>();
-            let access=config.clients.iter().filter(|c|&c.account==account).map(|c|(c.id.as_str(),c.local_library as u8)).collect::<Vec<_>>();
+            let access=config.clients.iter()
+                .filter(|c|&c.account==account && c.local_library!=crate::config::LocalLibraryAccess::None)
+                .map(|c|(c.id.as_str(),match c.local_library{
+                    crate::config::LocalLibraryAccess::Read=>1,
+                    crate::config::LocalLibraryAccess::Manage=>3,
+                    crate::config::LocalLibraryAccess::None=>0,
+                }))
+                .collect::<Vec<_>>();
             library.import_local_categories(account,&defs,&access).map_err(|_|"Cannot import local categories")?;
         }
         for client in &mut config.clients {
