@@ -321,12 +321,22 @@ impl App {
         for (account,(key,_,_,_,_,_,roots)) in &accounts {
             library.migrate_local_playback(account,key).map_err(|_|"Cannot migrate local playback")?;
             let defs=roots.iter().map(|r|media_hub_library::LocalCategory{id:r.id.clone(),label:r.label.clone(),kind:r.kind.clone(),path:r.path.clone(),revision:1}).collect::<Vec<_>>();
-            let access=config.clients.iter().filter(|c|&c.account==account).map(|c|(c.id.as_str(),c.local_library as u8)).collect::<Vec<_>>();
+            let access=config.clients.iter()
+                .filter_map(|c| {
+                    if &c.account != account { return None; }
+                    let level = match c.local_library? {
+                        crate::config::LocalLibraryAccess::None => 0,
+                        crate::config::LocalLibraryAccess::Read => 1,
+                        crate::config::LocalLibraryAccess::Manage => 3,
+                    };
+                    Some((c.id.as_str(), level))
+                })
+                .collect::<Vec<_>>();
             library.import_local_categories(account,&defs,&access).map_err(|_|"Cannot import local categories")?;
         }
         for client in &mut config.clients {
             use crate::config::LocalLibraryAccess::*;
-            client.local_library=match library.local_access(&client.account,&client.id).map_err(|_|"Cannot load library access")? {1=>Read,2|3=>Manage,_=>None};
+            client.local_library=match library.local_access(&client.account,&client.id).map_err(|_|"Cannot load library access")? {1=>Some(Read),2|3=>Some(Manage),_=>Some(None)};
         }
         let mut legacy_owners = HashMap::new();
         for (id, (key, _, _, _, _, entries, _)) in &accounts {
@@ -371,7 +381,7 @@ impl App {
                 session_key: None,
                 adult_session: None,
                 catalog: None,
-                local_library: client.local_library,
+                local_library: client.local_library.unwrap_or(crate::config::LocalLibraryAccess::Manage),
             });
         }
         let mut migrated = HashSet::new();

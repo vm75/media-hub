@@ -171,9 +171,9 @@ def main():
                               {"id": "shows", "label": "Favourite Hindi", "kind": "series", "path": str(root / "shows")},
                           ]}],
             "clients": [
-                {"id": "browser", "token": "a" * 64, "account": "home", "profile": "Default"},
+                {"id": "browser", "token": "a" * 64, "account": "home", "profile": "Default", "local_library": "none"},
                 {"id": "library", "token": "c" * 64, "account": "home", "profile": "Library", "local_library": "manage"},
-                {"id": "reader", "token": "b" * 64, "account": "home", "profile": "Other grant"},
+                {"id": "reader", "token": "b" * 64, "account": "home", "profile": "Other grant", "local_library": "none"},
             ],
         }
         settings = {

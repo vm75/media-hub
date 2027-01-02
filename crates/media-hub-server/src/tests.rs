@@ -98,7 +98,7 @@ fn client(id: &str, token: &str, account: &str, profile: &str) -> Client {
         account: account.into(),
         profile: profile.into(),
         profile_id: None,
-        local_library: crate::config::LocalLibraryAccess::None,
+        local_library: None,
     }
 }
 
@@ -109,9 +109,9 @@ async fn local_library_manager_selects_folder_and_edits_first_category() {
     let config=fixture.config("https://portal.example.invalid/stalker_portal/server/load.php");
     let app=App::new_for_test(config,None).unwrap();
     let router=api::router(app.clone());
-    app.store.run(|db|db.set_local_access("one","a",3)).await.unwrap();
     let (_,caps)=request(&router,"GET","/api/v1/capabilities",Some(A),None).await;
     assert_eq!(caps["local_categories"],true);
+    app.store.run(|db|db.set_local_access("one","b",0)).await.unwrap();
     let mut path="/api/v1/local-library/folders".to_owned();
     let mut folder=String::new();
     for component in media.dir.iter().skip(1){
@@ -169,7 +169,7 @@ async fn local_library_read_and_manage_grants_scope_roots_and_scan_results() {
             kind: "movie".into(),
             path: root.clone(),
         });
-    config.clients[0].local_library = crate::config::LocalLibraryAccess::Manage;
+    config.clients[0].local_library = Some(crate::config::LocalLibraryAccess::Manage);
     let app = App::new_for_test(config, None).unwrap();
     let router = api::router(app.clone());
 
@@ -256,6 +256,7 @@ async fn local_library_read_and_manage_grants_scope_roots_and_scan_results() {
     assert_eq!(status,StatusCode::OK);
     let (_, starred)=request(&router,"GET","/api/v1/catalog?kind=movie&source=local&category=films",Some(A),None).await;
     assert_eq!(starred["items"][0]["favorite"],true);
+    app.store.run(|db|db.set_local_access("one","a",2)).await.unwrap();
     let (status,_) = request(&router,"GET","/api/v1/local-library/folders",Some(A),None).await;
     assert_eq!(status,StatusCode::FORBIDDEN);
 

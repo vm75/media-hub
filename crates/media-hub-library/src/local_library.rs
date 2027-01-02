@@ -168,7 +168,7 @@ impl Library {
         Ok(changed==1)
     }
     pub fn local_access(&self,account:&str,client:&str)->Result<u8>{
-        self.db.query_row("SELECT COALESCE((SELECT level FROM local_access WHERE account=?1 AND client=?2),0)",params![account,client],|r|r.get(0))
+        self.db.query_row("SELECT COALESCE((SELECT level FROM local_access WHERE account=?1 AND client=?2),3)",params![account,client],|r|r.get(0))
     }
     pub fn set_local_access(&self,account:&str,client:&str,level:u8)->Result<()> {
         self.db.execute("INSERT INTO local_access VALUES(?1,?2,?3) ON CONFLICT(account,client) DO UPDATE SET level=excluded.level",params![account,client,level])?;
@@ -1218,7 +1218,7 @@ mod tests {
             .db
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(ver, 34);
+        assert_eq!(ver, 35);
         let mut root=LocalCategory{id:"films".into(),label:"Family".into(),kind:"movie".into(),path:"/library".into(),revision:1};
         lib.import_local_categories("home",std::slice::from_ref(&root),&[("tv",2)]).unwrap();
         root.label="Renamed".into();
