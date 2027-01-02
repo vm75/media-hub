@@ -98,7 +98,7 @@ fn client(id: &str, token: &str, account: &str, profile: &str) -> Client {
         account: account.into(),
         profile: profile.into(),
         profile_id: None,
-        local_library: crate::config::LocalLibraryAccess::None,
+        local_library: None,
     }
 }
 
@@ -169,7 +169,7 @@ async fn local_library_read_and_manage_grants_scope_roots_and_scan_results() {
             kind: "movie".into(),
             path: root.clone(),
         });
-    config.clients[0].local_library = crate::config::LocalLibraryAccess::Manage;
+    config.clients[0].local_library = Some(crate::config::LocalLibraryAccess::Manage);
     let app = App::new_for_test(config, None).unwrap();
     let router = api::router(app.clone());
 

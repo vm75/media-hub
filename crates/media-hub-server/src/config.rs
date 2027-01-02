@@ -55,7 +55,7 @@ pub struct Client {
     pub profile: String,
     pub profile_id: Option<i64>,
     #[serde(default)]
-    pub local_library: LocalLibraryAccess,
+    pub local_library: Option<LocalLibraryAccess>,
 }
 
 pub(crate) fn private_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
