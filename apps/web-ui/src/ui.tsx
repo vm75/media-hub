@@ -690,7 +690,7 @@ export function Dialog({ title, children, close, className = '', initialFocus, h
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, [initialFocus]);
-  return <dialog ref={dialog} data-tv-color-scope className={className} aria-label={title} onCancel={event => { event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
+  return <dialog ref={dialog} data-tv-color-scope className={className} aria-label={title} onCancel={event => { if (event.target !== dialog.current) return; event.preventDefault(); close(); }} onClick={event => { if (event.target === dialog.current) close(); }}>
     <div className="dialog-inner"><header><h2>{title}</h2><div className="dialog-header-actions">{headerActions}<IconButton label="Close" onClick={close}><X /></IconButton></div></header>{children}</div>
   </dialog>;
 }

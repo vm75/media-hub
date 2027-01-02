@@ -26,7 +26,7 @@ export type ServerCategory = { id: string; name: string; hidden: boolean };
 export type CatalogJobStatus = {state:'idle'|'queued'|'running'|'completed'|'failed'|'canceled'; available?:number; complete?:boolean; count?:number; error?:string; code?:string; retryable?:boolean; retry_after?:number|null; last_success?:number|null; observed_rows?:number|null; reported_rows?:number|null; last_progress?:number|null};
 
 export type LocalEpisode = {id:string;title:string;season:string;number:string;versions:ServerItem['versions'];position?:number;watched?:boolean;plot?:string|null;runtime?:string|number|null;episode_start?:number|null;episode_end?:number|null;is_special?:boolean};
-export type LocalTitle = Omit<ServerItem,'seasons'> & {plot?:string|null;runtime?:string|number|null;genres?:string[];seasons?:{id:string;title:string;is_special?:boolean;episodes:LocalEpisode[]}[]};
+export type LocalTitle = Omit<ServerItem,'seasons'> & {plot?:string|null;runtime?:string|number|null;genres?:string[];seasons?:{id:string;number?:string;title:string;is_special?:boolean;episodes:LocalEpisode[]}[]};
 export type LocalLibraryRoot = {hidden?:boolean;revision?:number;location?:string;id:string;label:string;kind:'movie'|'series';available:boolean;count:number;last_success:number|null;state:string;examined:number;skipped:number;code:string|null;job?:string};
 export type CatalogTitle = { id: string; title: string; channel_number?: number | null };
 export type CatalogIndex = { bounded: boolean; complete: boolean; revision?: string; available?: number; offset?: number; next_offset?: number | null; items: CatalogTitle[] };
@@ -105,7 +105,7 @@ export type Lease = { id: number; url: string; user_agent?: string; resume: numb
 export type Checkpoint = { position: number; duration: number; played: number; finished: boolean };
 export type CatalogScope = { kind: ServerKind | 'local-library'; category?: string | null };
 export type ServerEvent = { topic: string; catalog_scope?: CatalogScope; item?: Pick<ServerItem, 'kind' | 'id'>; account?: string; profile?: number; revision?: number };
-export type HistoryRow = { item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null; episode_title?: string | null };
+export type HistoryRow = { season_number?: string|null; item: ServerItem; episode: [string, string, string, string | null] | null; last_played: number; catalog_id?: string | null; episode_title?: string | null };
 export type YouTubeStatus = { configured: boolean; connected: boolean; can_manage: boolean; pending: boolean; reauthorization_required?: boolean };
 export type YouTubeChannel = { played_at?: number | null; id: string; title: string; artwork?: string | null; favorite?: boolean; watch_next_tracked?: boolean; video_count?: number | null };
 export type YouTubePlaylist = Pick<YouTubeChannel, 'id' | 'title' | 'artwork' | 'favorite' | 'video_count'> & { linked?: boolean };
@@ -335,6 +335,12 @@ export class ServerApi {
   capabilities() { return this.call<Record<string, boolean | number>>('GET', endpoint('capabilities')); }
   localFolders(handle?:string,offset=0) {
     return this.call<{location:string;selectable:boolean;more:boolean;items:{name:string;handle:string}[]}>('GET',endpoint('local-library/folders',{...(handle?{handle}:{}),offset}));
+  }
+  localEdits(kind:string,id:string) {
+    return this.call<{base:Record<string,unknown>;edits:Record<string,unknown>}>('GET',endpoint('local-library/details/'+kind+'/'+encodeURIComponent(id)));
+  }
+  saveLocalEdits(kind:string,id:string,body:Record<string,unknown>) {
+    return this.call('PUT',endpoint('local-library/details/'+kind+'/'+encodeURIComponent(id)),body);
   }
   localAccess(){return this.call<{items:{client:string;level:number}[]}>('GET',endpoint('local-library/access'));}
   setLocalAccess(client:string,level:number){return this.call('PUT',endpoint('local-library/access'),{client,level});}

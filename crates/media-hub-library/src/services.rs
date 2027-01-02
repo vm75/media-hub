@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn migrate(db: &Connection) -> Result<()> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version > 33 {
+    if version > 34 {
         return Err(rusqlite::Error::InvalidQuery);
     }
     if version == 0 {
@@ -398,6 +398,18 @@ INSERT INTO local_library_files SELECT * FROM local_files_v32;
                 level INTEGER NOT NULL CHECK(level BETWEEN 0 AND 3),
                 PRIMARY KEY(account,client));
             PRAGMA user_version=33;")?;
+        tx.commit()?;
+    }
+    if version < 34 {
+        let tx = db.unchecked_transaction()?;
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS local_edits(
+            account TEXT, kind TEXT, id TEXT, title TEXT NOT NULL, raw TEXT NOT NULL,
+            patch TEXT NOT NULL, poster TEXT, backdrop TEXT,
+            PRIMARY KEY(account,kind,id));
+            CREATE TRIGGER IF NOT EXISTS discard_local_edits AFTER DELETE ON media BEGIN
+                DELETE FROM local_edits WHERE account=OLD.account AND kind=OLD.kind AND id=OLD.id;
+            END;
+            PRAGMA user_version=34;")?;
         tx.commit()?;
     }
     Ok(())
@@ -974,7 +986,7 @@ mod migration_tests {
             lib.db
                 .query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),
-            33
+            34
         );
     }
     #[test]

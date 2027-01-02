@@ -300,6 +300,16 @@ impl Youtube {
             }
             return Err(Error::portal());
         }
+        if let Some(rotated) = value["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 8192 && *s != refresh)
+        {
+            if save_token(config, profile, rotated).is_ok() {
+                account.refresh = Some(rotated.into());
+            } else {
+                eprintln!("YouTube profile {profile}: failed to save rotated refresh token");
+            }
+        }
         let token = access_from(&value)?;
         let result = token.token.clone();
         account.access = Some(token);
